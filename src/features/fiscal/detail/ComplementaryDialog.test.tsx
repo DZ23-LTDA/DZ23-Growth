@@ -58,6 +58,28 @@ describe("ComplementaryDialog — nota complementar (F4-E4)", () => {
     expect(await within(dialog).findByRole("status", { name: "Resultado da complementar" })).toHaveTextContent(/Nota complementar autorizada/u);
   });
 
+  it("R-27-25: o aviso do servidor de que a complementar não vai sair aparece antes de confirmar", async () => {
+    const notice = "Este documento (NF-e) não vai sair pelo DZ23: a data da nota original é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    const post = mockedApi.post.getMockImplementation()!;
+    mockedApi.post.mockImplementation(async (...args: Parameters<typeof post>) => {
+      const answer = await post(...args) as { data: { preview: { blocked?: true; preview: { warnings: string[] } } } };
+      if (String(args[0]).endsWith("/complementary/preview")) Object.assign(answer.data.preview, { blocked: true, preview: { ...answer.data.preview.preview, warnings: [notice] } });
+      return answer;
+    });
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Nota complementar" });
+    await user.selectOptions(await within(dialog).findByLabelText("Item que teve o valor a menor"), "linha-1");
+    await user.type(within(dialog).getByLabelText(/Motivo do complemento/u), REASON);
+    await user.type(within(dialog).getByLabelText("Valor que faltou (R$)"), "50,00");
+    expect(within(await within(dialog).findByRole("list", { name: "Avisos" })).getByText(notice)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Confirmar complementar" })).not.toBeInTheDocument();
+    detail.forced.set(`POST /api/fiscal/v2/documents/${detail.detail.id}/complementary`, () => { throw apiError(409, "FISCAL_RELEASE_BLOCKED", "O complemento ficou guardado em Tarefas.", { taskId: "tarefa-SINTETICA" }); });
+    await user.click(within(dialog).getByRole("button", { name: "Guardar e avisar o contador" }));
+    expect(await within(dialog).findByRole("status", { name: "Complemento guardado" })).toHaveTextContent("O complemento ficou guardado em Tarefas.");
+    expect(within(dialog).getByRole("link", { name: "Abrir Tarefas" })).toHaveAttribute("href", "/tasks");
+  });
+
   it("FIX-O9 (a): emissão recusada por remoção do certificado pendente (details.providerCode) leva a concluir a remoção", async () => {
     const user = userEvent.setup();
     detail.forced.set(`POST /api/fiscal/v2/documents/${detail.detail.id}/complementary`, () => {

@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
 import { draftSignature } from "@/features/drafts/useDraftForm";
-import { useBusinessDayField } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { financeErrorInfo, type CreateRecurrenceBody, type FinanceDirection, type FinancePaymentMethod, type RecurrenceEnd, type RecurrenceFrequency } from "./api";
@@ -107,7 +107,7 @@ function RecurrenceFormBody({ open, onOpenChange }: RecurrenceFormProps) {
   const footer = (
     <>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Cancelar</Button>
-      <Button type="button" disabled={busy} onClick={() => void submit()}>
+      <Button type="button" disabled={busy || awaitingDay(startField.day, startField.value)} onClick={() => void submit()}>
         {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
         Salvar conta fixa
       </Button>

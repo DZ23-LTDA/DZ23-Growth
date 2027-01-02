@@ -33,6 +33,7 @@ import {
   type ApiFieldError,
 } from "@/lib/http/ApiError";
 import { askStepUp, stepUpChallengeFrom, stepUpMark, type StepUpChallenge } from "@/lib/http/stepUp";
+import { notifySecondFactorBlock } from "@/lib/http/secondFactorBlock";
 import { emitGlobalError } from "@/lib/http/errorEvents";
 import { logDebug } from "@/lib/logger";
 
@@ -481,6 +482,7 @@ export async function apiRequest<T = unknown>(
         details: { serverCode: "AUTH_STEP_UP_CANCELLED" },
       });
     }
+    notifySecondFactorBlock(apiErr);
     handleGlobalError(apiErr, options, method);
     throw apiErr;
   }

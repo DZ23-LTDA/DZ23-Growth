@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -125,6 +125,50 @@ describe("DRE gerencial — o que o dono vê", () => {
     expect(within(despesas).getAllByRole("link")).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "Caixa" }));
     await waitFor(async () => expect(within(await rowOf(/Despesas operacionais/)).queryAllByRole("link")).toHaveLength(0));
+  });
+
+  it("mês fechado com o modelo de antes: a tela diz quais meses e não leva para uma classificação que não é a dele", async () => {
+    calls = serve(api, { dre: () => dre("competencia", { closedLayoutMonths: ["2026-12"] }) });
+    renderWithClient(<DreView />);
+    expect(await screen.findByText("Com o modelo de DRE de antes da última mudança, porque o mês já estava fechado: dez/2026.")).toBeInTheDocument();
+    expect(within(await rowOf(/Despesas operacionais/)).queryAllByRole("link")).toHaveLength(0);
+  });
+
+  it("receita líquida: a tela diz quanto das deduções veio das notas de venda e quantas vendas estão sem nota", async () => {
+    const saleTaxes = (salesWithoutNote: number, addedCents = 12_793, postedCents = 0) => ({ saleTaxes: { included: true, addedCents, months: {}, notesCents: 38_378, purchaseCreditCents: 25_585, postedCents, salesWithoutNote } });
+    calls = serve(api, { dre: () => dre("competencia", saleTaxes(2)) });
+    const { unmount } = renderWithClient(<DreView />);
+    expect(await screen.findByText(/As deduções incluem R\$\s383,78 de ICMS, PIS e Cofins das notas de venda, menos R\$\s255,85 de crédito das compras/u)).toBeInTheDocument();
+    expect(screen.getByText("2 vendas do período estão sem nota autorizada: o imposto delas não foi descontado.")).toBeInTheDocument();
+    unmount();
+    calls = serve(api, { dre: () => dre("competencia", saleTaxes(1, 0)) });
+    renderWithClient(<DreView />);
+    expect(await screen.findByText("1 venda do período está sem nota autorizada: o imposto dela não foi descontado.")).toBeInTheDocument();
+    expect(screen.queryByText(/As deduções incluem/u)).toBeNull();
+    expect(screen.queryByText(/Confira as deduções/u)).toBeNull();
+    cleanup();
+    calls = serve(api, { dre: () => dre("competencia", saleTaxes(0, 2_793, 10_000)) });
+    renderWithClient(<DreView />);
+    expect(await screen.findByText(/Confira as deduções: foram lançados R\$\s100,00 .* a DRE acertou R\$\s27,93\. Se no lançado há outra dedução/u)).toBeInTheDocument();
+    expect(screen.queryByText(/As deduções incluem/u)).toBeNull();
+  });
+
+  it("filtro por centro de custo: a tela avisa que o imposto das notas ficou fora; sem a regra, nenhum aviso", async () => {
+    calls = serve(api, { dre: () => dre("competencia", { saleTaxes: { included: false, addedCents: 0, months: {}, notesCents: 0, purchaseCreditCents: 0, postedCents: 0, salesWithoutNote: 0 } }) });
+    const { unmount } = renderWithClient(<DreView />);
+    expect(await screen.findByText(/a nota não se divide por centro/u)).toBeInTheDocument();
+    unmount();
+    calls = serve(api);
+    renderWithClient(<DreView />);
+    await grid();
+    expect(screen.queryByText(/notas de venda/u)).toBeNull();
+  });
+
+  it("sem mês guardado, o aviso do modelo de antes não aparece", async () => {
+    calls = serve(api);
+    renderWithClient(<DreView />);
+    await grid();
+    expect(screen.queryByText(/modelo de DRE de antes/u)).toBeNull();
   });
 
   it("perfil restrito: 'Você vê só parte da empresa'", async () => {

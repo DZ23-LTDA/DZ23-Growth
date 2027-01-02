@@ -377,8 +377,8 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     const crossed = await call('aprovA', 'POST', `/api/agents/${fix18.agent}/tools/deals.apply_discount/execute`, {
       payload: { dealId: fix18.dealB, discountPercent: 10, reason: 'invasão FIX18' }, idempotencyKey: `fix18-${randomUUID()}`,
     });
-    expect(crossed.statusCode, crossed.body).toBe(403);
-    expect(crossed.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(crossed.statusCode, crossed.body).toBe(404);
+    expect(crossed.json().error.code).toMatch(/_NOT_FOUND$/u);
 
     // Item 2: a lista do vendedor A só traz a ação dele (nada do colega: id, quem pediu, explicação).
     const listA = await call('aprovA', 'GET', '/api/agent-tool-operations');
@@ -392,10 +392,10 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     };
     expect(await statusOf(opB)).toBe('pending_approval');
 
-    // Item 1: A não cancela a ação do negócio de B (403 pelo perfil do banco), e ela segue pendente.
+    // Item 1: A não cancela a ação do negócio de B (404 pelo perfil do banco), e ela segue pendente.
     const cancelB = await call('aprovA', 'POST', `/api/agent-tool-operations/${opB}/cancel`);
-    expect(cancelB.statusCode, cancelB.body).toBe(403);
-    expect(cancelB.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(cancelB.statusCode, cancelB.body).toBe(404);
+    expect(cancelB.json().error.code).toMatch(/_NOT_FOUND$/u);
     expect(await statusOf(opB)).toBe('pending_approval');
     // Cancela a própria; o negócio de B segue sem desconto.
     const cancelA = await call('aprovA', 'POST', `/api/agent-tool-operations/${opA}/cancel`);
@@ -427,8 +427,8 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     const opB = await ask('aprovB', fix18.dealB);
     for (const action of ['approve', 'cancel', 'resume'] as const) {
       const denied = await call('sofiaPropria', 'POST', `/api/agent-tool-operations/${opB}/${action}`);
-      expect(denied.statusCode, `${action}: ${denied.body}`).toBe(403);
-      expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
+      expect(denied.statusCode, `${action}: ${denied.body}`).toBe(404);
+      expect(denied.json().error.code).toMatch(/_NOT_FOUND$/u);
     }
     expect(await statusOf(opB)).toBe('pending_approval');
     // A lista dela não traz a ação do colega.

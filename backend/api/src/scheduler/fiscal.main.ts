@@ -23,6 +23,7 @@ import { DatabaseService } from '../database/index.js';
 import { useFiscalArchiveProviders } from '../fiscal/archive/archive-pending.job.js';
 import { useCorrectionLetterRecheckProviders } from '../fiscal/events/correction-letter-recheck.job.js';
 import { useNumberVoidRecheckProviders } from '../fiscal/events/void-numbers-recheck.job.js';
+import { startProductionGates } from '../fiscal/homologation-replies.js';
 import { useFiscalRecheckProviders } from '../fiscal/issuance/recheck.job.js';
 import { useFiscalAutoIssueRuntime } from '../fiscal/origins/auto-issue.job.js';
 import { postgresFiscalAutoIssueRuntime } from '../fiscal/origins/auto-issue.runtime.js';
@@ -80,6 +81,7 @@ try {
 }
 
 const config = ConfigService.fromEnv();
+startProductionGates(config.get('FISCAL_RETORNOS_HOMOLOGACAO_DIR'), logger);
 const database = new DatabaseService(config);
 // F4-D5: a reconsulta usa o roteador de provedores (o provedor e o ambiente que emitiram a nota).
 const integrationConnections = new IntegrationConnectionService({

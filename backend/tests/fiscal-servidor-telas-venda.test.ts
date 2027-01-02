@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { OriginFiscalService } from '../api/src/fiscal/origins/index.js';
 import { MATRIZ } from './helpers/fiscal-cenarios.js';
-import { salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
+import { NOW, salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
 
 import type { FiscalScope } from '../api/src/fiscal/issuance/index.js';
 import type { SalesFiscalHarness } from './helpers/sales-fiscal-harness.js';
@@ -21,7 +21,7 @@ const key = () => `chave-srv-telas-venda-${++seq}-sintetico`;
 function withIssuer(h: SalesFiscalHarness) {
   const calls: Array<{ type: string; establishmentId: string }> = [];
   const service = new OriginFiscalService({
-    backend: h.fiscal, origins: h.origins, drafts: h.drafts, preview: h.preview, issuance: h.issuance, links: h.links,
+    backend: h.fiscal, origins: h.origins, drafts: h.drafts, preview: h.preview, issuance: h.issuance, links: h.links, clock: { now: () => new Date(NOW) },
     issuer: async (_scope, input) => {
       calls.push(input);
       return input.type === 'nfse'

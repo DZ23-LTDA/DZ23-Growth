@@ -12,6 +12,7 @@ import {
   presetAllows,
   sendAs,
 } from './helpers/access-members.js';
+import { FiscalReleaseBlockedError } from '../api/src/fiscal/release-gates/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { fiscalReturnHarness } from './helpers/fiscal-return-harness.js';
 import { receivedNfeXml, staticReceivedSource } from './helpers/fiscal-return-received.js';
@@ -72,7 +73,7 @@ describe('F4-E4: inventário e acesso', () => {
     const { app } = await buildFixture();
     const declared = Object.keys(fiscalReturnRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && /^\/api\/fiscal\/v2\/.*\/(returns|complementary)(\/preview)?$/u.test(route.path))
+      .filter((route) => route.method !== 'HEAD' && /^\/api\/fiscal\/v2\/.*\/(?:returns|complementary)(?:\/preview)?$|^\/api\/fiscal\/v2\/returns\//u.test(route.path))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
     expect(declared).toEqual([
@@ -83,6 +84,9 @@ describe('F4-E4: inventário e acesso', () => {
       'POST /api/fiscal/v2/documents/:id/returns/preview',
       'POST /api/fiscal/v2/received/:id/returns',
       'POST /api/fiscal/v2/received/:id/returns/preview',
+      'POST /api/fiscal/v2/returns/:id/cancel',
+      'POST /api/fiscal/v2/returns/:id/issue',
+      'POST /api/fiscal/v2/returns/:id/preview',
     ]);
   });
 
@@ -139,6 +143,40 @@ describe('F4-E4: rotas', () => {
     const over = await fixture.send('dono-1', 'POST', `${BASE}/${document.id}/returns/preview`, { lines: [{ itemId: mesa, quantity: '6' }] });
     expect(over.statusCode).toBe(409);
     expect(errorCode(over.body)).toBe('FISCAL_RETURN_EXCEEDS_ORIGINAL');
+  });
+
+  it('R27: devolução guardada pela rota: 409 com o que foi feito e o que falta, desfazer uma vez só, trilha com quem fez', async () => {
+    const fixture = await buildFixture();
+    const { document, items: [mesa] } = await fixture.h.invoicedSale();
+    const held = { requestId: UNKNOWN_ID, taskId: UNKNOWN_ID, done: ['feito'], missing: ['falta'], waiting: true };
+    vi.spyOn(fixture.h.returns, 'issue').mockRejectedValueOnce(new FiscalReleaseBlockedError({ open: false, gateId: 'x', message: 'Travada.', nextStep: 'Espere.' } as never,
+      { model: 'nfe', factDate: '2027-01-15' } as never, { taskId: UNKNOWN_ID, notice: 'Guardada.', held }));
+    const refused = await fixture.send('dono-1', 'POST', `${BASE}/${document.id}/returns`, { lines: [{ itemId: mesa, quantity: '1' }], previewHash: 'a'.repeat(64), idempotencyKey: 'chave-endpoint-guardada-01', settledByHandCents: 100 });
+    expect(refused.statusCode).toBe(409);
+    expect(JSON.parse(refused.body).error).toMatchObject({ code: 'FISCAL_RELEASE_BLOCKED', details: { held } });
+    const guardada = `/api/fiscal/v2/returns/${UNKNOWN_ID}`;
+    for (const [path, payload] of [['preview', {}], ['issue', { previewHash: 'a'.repeat(64), idempotencyKey: 'chave-endpoint-guardada-02' }], ['cancel', { reason: 'Engano do pedido' }]] as const) {
+      const missing = await fixture.send('dono-1', 'POST', `${guardada}/${path}`, payload);
+      expect([missing.statusCode, errorCode(missing.body)], path).toEqual([404, 'FISCAL_RETURN_HOLD_NOT_FOUND']);
+      expect((await fixture.send('dono-1', 'POST', `${guardada}/${path}`, { ...payload, tenantId: SCOPE.tenantId })).statusCode, path).toBe(400);
+    }
+    expect((await fixture.send('dono-1', 'POST', `${guardada}/cancel`, { reason: 'abc' })).statusCode).toBe(400);
+  });
+
+  it('R27: valor já acertado por fora só em centavos inteiros, e só na devolução de nota emitida', async () => {
+    const fixture = await buildFixture();
+    const body = { lines: [{ itemId: '1', quantity: '1' }], previewHash: 'a'.repeat(64), idempotencyKey: 'chave-endpoint-guardada-03' };
+    for (const settledByHandCents of [1.5, -1, '100']) expect((await fixture.send('dono-1', 'POST', `${BASE}/${UNKNOWN_ID}/returns`, { ...body, settledByHandCents })).statusCode).toBe(400);
+    expect((await fixture.send('dono-1', 'POST', `/api/fiscal/v2/received/${UNKNOWN_ID}/returns`, { ...body, settledByHandCents: 100 })).statusCode).toBe(400);
+  });
+
+  it('R27: desfazer a devolução guardada exige notas fiscais: excluir', async () => {
+    const fixture = await buildFixture();
+    const access = preset('dono-1');
+    vi.spyOn(fixture.app.access, 'forRequest').mockResolvedValue({ ...access, isOwner: false, grants: [{ resource: 'fiscal', actions: ['view', 'create', 'edit'], ownOnly: false }] } as EffectiveAccess);
+    const answer = (path: string, payload: unknown) => fixture.send('dono-1', 'POST', `/api/fiscal/v2/returns/${UNKNOWN_ID}/${path}`, payload);
+    expect((await answer('cancel', { reason: 'Engano do pedido' })).statusCode).toBe(403);
+    expect((await answer('preview', {})).statusCode).toBe(404);
   });
 
   it('complementar: prévia e emissão; valor zero → 400 do esquema (só aumenta)', async () => {

@@ -120,26 +120,28 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
     await shot(dono, info, "contratos");
   });
 
-  await test.step("Indicadores: margem 94,68 %, inadimplência 15,00 %, PMR 31 e PMP 30 dias", async () => {
+  await test.step("Indicadores: margem sem base com o aviso do que ficou de fora, inadimplência 15,00 %, PMR 31 e PMP 30 dias", async () => {
     const weighted = (direction: string) => `SELECT round(sum(s.principal_cents * (s.paid_on - d.competence_date))::numeric / sum(s.principal_cents))::text AS n
       FROM public.fin_settlements s JOIN public.fin_installments i ON i.id = s.installment_id JOIN public.fin_documents d ON d.id = i.document_id
       WHERE d.direction = '${direction}' AND s.kind = 'baixa' AND s.paid_on BETWEEN $1 AND $2 AND s.paid_on >= d.competence_date AND s.bank_account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.fin_settlements r WHERE r.reversal_of = s.id)`;
     const [pmr, pmp] = [await db(weighted("receber"), DEC), await db(weighted("pagar"), DEC)];
     const due = await db("SELECT sum(i.amount_cents)::text AS n FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND i.status <> 'cancelada' AND i.due_date BETWEEN $1 AND $2", DEC);
     const late = await db("SELECT sum(i.amount_cents)::text AS n FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND i.status NOT IN ('cancelada', 'paga') AND i.due_date BETWEEN $1 AND '2026-12-20'", [DEC[0]]);
-    // (62000 − 3300) ÷ 62000 = 94,677… → 94,68 %.
-    expect({ pmr, pmp, due, late, margin: Math.round(((62_000 - 3_300) * 10_000) / 62_000) }).toEqual({ pmr: 31, pmp: 30, due: 100_000, late: 15_000, margin: 9_468 });
+    expect({ pmr, pmp, due, late }).toEqual({ pmr: 31, pmp: 30, due: 100_000, late: 15_000 });
     const result = await openAndCapture(page, "indicadores", "Indicadores");
     const text = (await page.locator("main").innerText()).replace(/\s+/gu, " ");
     numbers.indicadores = { pmr, pmp, due, late, totais: result.totals, conferencia: result.reconciliation };
-    for (const expected of [/94,68 ?%/u, /15,00 ?%/u, /31 dias/u, /30 dias/u]) expect.soft(text).toMatch(expected);
+    // Nenhum item vendido tem custo lançado (o CMV do mês é de outro produto): não há margem, e a tela diz quanto ficou de fora (PEND-330).
+    const leftOut = /R\$\s620,00 vendidos \(100,00\s?% do faturamento líquido\) ficaram de fora/u;
+    for (const expected of [leftOut, /15,00 ?%/u, /31 dias/u, /30 dias/u]) expect.soft(text).toMatch(expected);
     await reconciles(page);
     expect(differences(result).every((value) => value === 0)).toBe(true);
     await shot(dono, info, "indicadores", true);
     // O PDF escreve o percentual como a tela, com espaço (FIX-W10).
     const pdf = await raw(dono, "/api/reports/library/indicadores/export?format=pdf&preset=mes_atual");
     expect(pdf.status).toBe(200);
-    expect(pdfText(pdf.body)).toMatch(/94,68[ \u00a0]%/u);
+    expect(pdfText(pdf.body).replace(/\s+/gu, " ")).toMatch(leftOut);
+    expect(pdfText(pdf.body)).toMatch(/15,00[ \u00a0]%/u);
   });
 
   await test.step("DRE e fluxo: os números da tela do Financeiro na mesma sessão", async () => {

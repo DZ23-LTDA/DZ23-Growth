@@ -62,15 +62,27 @@ export interface ReceivedPage {
   items: ReceivedDistributionItem[];
   /** Cursor opaco para a próxima página; null = não há outro agora. */
   nextCursor: string | null;
+  /** Fim da fila: de onde a próxima rodada recomeça. Ausente = do cursor que já estava. */
+  resumeCursor?: string | null;
   /** Lacunas de NSU declaradas pelo emissor (ONB-220). */
   gaps: number;
   /** true só quando não há lacuna de NSU (ONB-220). */
   complete: boolean;
 }
 
+/** JUNCAO-R27-W1: o que aconteceu ao mandar o emissor buscar na SEFAZ. */
+export interface ReceivedSyncResult {
+  /** Quando a SEFAZ deixa consultar de novo (o maior entre os modelos); null = sem espera informada. */
+  nextAllowedAt: string | null;
+  /** Modelos cuja busca falhou: o que o emissor já tinha é lido mesmo assim, e a falha não some. */
+  failures: Array<{ model: ReceivedModel; code: string }>;
+}
+
 /** Porta da fonte de distribuição (o `open_notas_br` v2 implementa em `open-notas-received.client.ts`). */
 export interface ReceivedDistributionClient {
   readonly providerId: FiscalProviderId;
+  /** Manda o emissor buscar os documentos novos. O `open_notas_br` só os traz quando alguém pede; ausente = a fonte busca sozinha. */
+  synchronize?(ctx: ProviderContext): Promise<ReceivedSyncResult>;
   listReceivedPage(ctx: ProviderContext, req: { cursor: string | null; limit: number }): Promise<ReceivedPage>;
   /** XML completo do recebido (ONB-224), conferido pelo hash do emissor. */
   downloadReceivedXml(ctx: ProviderContext, req: { accessKey: string }): Promise<Uint8Array>;
@@ -296,7 +308,7 @@ const ERRORS = {
   },
   FISCAL_RECEIVED_SOURCE_UNAVAILABLE: {
     status: 503,
-    message: 'O emissor fiscal (open_notas_br) não está ligado ou não respondeu para buscar as notas recebidas. Nada foi alterado; confira a conexão em Configurações fiscais.',
+    message: 'O emissor fiscal não está ligado ou não respondeu para buscar as notas recebidas. Nada foi alterado; confira a conexão em Configurações fiscais.',
   },
   FISCAL_RECEIVED_FILE_NOT_FOUND: { status: 404, message: 'Arquivo não encontrado nesta nota recebida. Abra a nota e confira os arquivos guardados.' },
   FISCAL_RECEIVED_DOWNLOAD_TTL_INVALID: { status: 400, message: 'O prazo do link de download vai de 1 a 900 segundos.' },

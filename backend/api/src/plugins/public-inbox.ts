@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DrizzleInboxRepository, InboxError, InboxService, InMemoryInboxRepository } from '../inbox/index.js';
 import { CallbackChannelProvider, createOmnichannelOutboxProcessor, DrizzleOmnichannelRepository, InboxIntelligenceService, InboxQualityService, InMemoryOmnichannelRepository, OMNICHANNEL_OUTBOX_DISPATCH_ROUTE, OMNICHANNEL_WORKER_SERVICE_NAME, OmnichannelError, OmnichannelOutboundDispatcher, OmnichannelOutboxWorker, OmnichannelService } from '../omnichannel/index.js';
 import { isArchivedAddress } from '../omnichannel/previous-owner.js';
+import type { InboxScope } from '../inbox/index.js';
 import type { InboxQualitySample, OmnichannelOutboxLeaseStore } from '../omnichannel/index.js';
 import { errorResponse } from '../core/responses.js';
 import { requireInternalNetwork } from '../security/index.js';
@@ -11,8 +12,9 @@ import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { requireValidLicense } from '../billing/index.js';
-import { canViewAllOf, filterByAccess, requireAccess } from '../access-control/require-access.js';
-import type { AccessTarget } from '../access-control/access-policy.js';
+import { requireAssetAccess } from '../access-control/asset-access.js';
+import { canViewAllOf, filterByAccess, requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
+import type { ActionTarget } from '../access-control/require-access.js';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -20,6 +22,8 @@ import type { ProtectedRoutePolicy } from '../security/index.js';
 import { postgresCommercialContextReaders, searchCommercialContext } from '../commercial-context/commercial-context.js';
 import type { CommercialContextReaders } from '../commercial-context/commercial-context.js';
 import { financeReadBackendOf, listVisibleTitles } from '../finance/finance-read-backend.js';
+import { requireRecordAccess } from '../access-control/record-access.js';
+import { conversationNotFound } from '../inbox/inbox.types.js';
 import type { FinanceReadBackend } from '../finance/finance-read-backend.js';
 
 declare module 'fastify' {
@@ -30,8 +34,8 @@ declare module 'fastify' {
     omnichannelDispatch: OmnichannelOutboundDispatcher;
   }
 }
-const inboxTarget = (action: AccessAction): AccessTarget => ({ resource: 'inbox', action });
-const setupTarget: AccessTarget = { resource: 'settings', action: 'edit' };
+const inboxTarget = (action: AccessAction): ActionTarget => ({ resource: 'inbox', action });
+const setupTarget: ActionTarget = { resource: 'settings', action: 'edit' };
 const query = z.object({ companyId: z.string().trim().min(1).optional() }).strict();
 const params = z.object({ id: z.string().uuid() }).strict();
 const resendParams = z.object({ id: z.string().uuid(), messageId: z.string().uuid() }).strict();
@@ -152,6 +156,10 @@ const labelBody = z
 const macroBody = z
   .object({ title: z.string().trim().min(1).max(120), body: z.string().trim().min(1).max(10_000) })
   .strict();
+const notEmpty = (value: object) => Object.keys(value).length > 0;
+const holidayPatch = holidayBody.partial().refine(notEmpty);
+const labelPatch = labelBody.partial().refine(notEmpty);
+const macroPatch = macroBody.partial().extend({ active: z.boolean().optional() }).refine(notEmpty);
 const auditQuery = query
   .extend({
     conversationId: z.string().uuid().optional(),
@@ -233,17 +241,28 @@ export async function registerPublicInboxRoutes(
   // `inbox`; a estrutura do atendimento (fila, equipe, membro, horário, feriado) é configuração da
   // empresa e exige `settings.edit`, como os catálogos do financeiro.
   // Tirar a pessoa da fila de atendimento é tirar acesso: não depende da assinatura (billing/licenses/license-gate.ts).
-  const removable = async (request: FastifyRequest, target: AccessTarget) => {
+  const removable = async (request: FastifyRequest, target: ActionTarget) => {
     const scope = resolve(request, 'workspace:data:write');
     await requireAccess(request, target);
     return scope;
   };
-  const writable = async (request: FastifyRequest, target: AccessTarget) => {
+  const writable = async (request: FastifyRequest, target: ActionTarget) => {
     const scope = await removable(request, target);
     await requireValidLicense(app.billing.licenses, scope);
     return scope;
   };
-  const readable = async (request: FastifyRequest, target: AccessTarget = inboxTarget('view')) => {
+  /**
+   * Etiquetas e respostas prontas servem à empresa inteira: quem só tem as suas conversas usa todas, e muda ou apaga só as que criou. A que
+   * não existe responde a ele como a que não é dele.
+   */
+  const sharedItem = async (request: FastifyRequest, action: 'edit' | 'delete', list: (scope: InboxScope) => Promise<ReadonlyArray<{ id: string; createdBy: string | null }>>) => {
+    const scope = await writable(request, inboxTarget(action));
+    const { id } = params.parse(request.params);
+    const item = (await list(scope)).find((candidate) => candidate.id === id);
+    if (item?.createdBy !== requireAuthentication(request).id) await requireCompanyWideAccess(request, inboxTarget(action));
+    return { ...scope, id };
+  };
+  const readable = async (request: FastifyRequest, target: ActionTarget = inboxTarget('view')) => {
     const scope = resolve(request, 'workspace:data:read');
     await requireAccess(request, target);
     return scope;
@@ -256,10 +275,10 @@ export async function registerPublicInboxRoutes(
     const actorId = request.actor?.id ?? '';
     return { conversations: conversations.filter((item) => item.assigneeActorId === actorId), all: false };
   };
-  // A ação vale para a conversa: com "só as suas", só a atribuída a quem pede (ACCESS_OWN_ONLY).
+  // A ação vale para a conversa: com "só as suas", só a atribuída a quem pede; as outras respondem como inexistentes.
   const conversationFor = async (request: FastifyRequest, scope: { tenantId: string; companyId: string }, id: string, action: AccessAction) => {
     const conversation = await app.inbox.findConversation(scope, id);
-    await requireAccess(request, { resource: 'inbox', action, record: conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {} });
+    await requireRecordAccess(request, { resource: 'inbox', action, record: conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {} }, conversationNotFound);
     return conversation;
   };
   app.get('/api/inbox/queues', async (request) => {
@@ -457,7 +476,7 @@ export async function registerPublicInboxRoutes(
       await app.inbox.updateHoliday({
         ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
-        ...holidayBody.partial().parse(request.body),
+        ...holidayPatch.parse(request.body),
         actorId: actor.id,
       }),
       request.id,
@@ -495,9 +514,8 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateLabel({
-        ...(await writable(request, inboxTarget('edit'))),
-        ...params.parse(request.params),
-        ...labelBody.partial().parse(request.body),
+        ...(await sharedItem(request, 'edit', (scope) => app.inbox.listLabels(scope))),
+        ...labelPatch.parse(request.body),
         actorId: actor.id,
       }),
       request.id,
@@ -507,8 +525,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteLabel({
-        ...(await writable(request, inboxTarget('delete'))),
-        ...params.parse(request.params),
+        ...(await sharedItem(request, 'delete', (scope) => app.inbox.listLabels(scope))),
         actorId: actor.id,
       }),
       request.id,
@@ -535,9 +552,8 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateMacro({
-        ...(await writable(request, inboxTarget('edit'))),
-        ...params.parse(request.params),
-        ...macroBody.partial().extend({ active: z.boolean().optional() }).parse(request.body),
+        ...(await sharedItem(request, 'edit', (scope) => app.inbox.listMacros(scope))),
+        ...macroPatch.parse(request.body),
         actorId: actor.id,
       }),
       request.id,
@@ -547,8 +563,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteMacro({
-        ...(await writable(request, inboxTarget('delete'))),
-        ...params.parse(request.params),
+        ...(await sharedItem(request, 'delete', (scope) => app.inbox.listMacros(scope))),
         actorId: actor.id,
       }),
       request.id,
@@ -740,7 +755,8 @@ export async function registerPublicInboxRoutes(
     }
     const key = idempotency.parse(request.headers['idempotency-key']);
     if (body.mediaAssetId) {
-      const asset = await app.assets.get(scope, body.mediaAssetId);
+      // O anexo enviado precisa estar ao alcance de quem envia (o de conversa alheia responde como inexistente).
+      const asset = await requireAssetAccess(app, request, scope, body.mediaAssetId, 'read');
       if (asset.status !== 'ready' || asset.purpose !== 'attachment')
         throw new InboxError('INBOX_MEDIA_ASSET_INVALID', 'Attachment is not ready for delivery.', 409);
     }

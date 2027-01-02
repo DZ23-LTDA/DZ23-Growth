@@ -309,6 +309,10 @@ describe('contrato do link de cartão (Stripe Checkout em conta conectada, simul
     expect(check(eventBody('charge.refunded', { id: 'ch_3', object: 'charge', payment_intent: 'pi_3r', metadata: { dz23CheckoutSessionId: 'cs_test_ref' } }))).toEqual([
       { eventId: expect.any(String), type: 'charge.refunded', providerChargeId: 'cs_test_ref', occurredAt: '2027-01-15T08:00:00.000Z' },
     ]);
+    // REQ-F3-020: o total já estornado vem junto; parcial sem o total fica marcado como desconhecido.
+    for (const [fields, refundedTotalCents] of [[{ amount_refunded: 1_500, refunded: false }, 1_500], [{ amount_refunded: 9_000, refunded: true }, 9_000], [{ refunded: false }, null]] as const) {
+      expect(check(eventBody('charge.refunded', { id: 'ch_p', object: 'charge', payment_intent: 'pi_p', metadata: {}, ...fields }))).toMatchObject([{ type: 'charge.refunded', refundedTotalCents }]);
+    }
     expect(check(eventBody('charge.refunded', { id: 'ch_4', object: 'charge', payment_intent: 'pi_4r', metadata: {} }))).toEqual([
       { eventId: expect.any(String), type: 'charge.refunded', providerChargeId: 'pi_4r', occurredAt: '2027-01-15T08:00:00.000Z' },
     ]);
@@ -333,7 +337,7 @@ describe('contrato do link de cartão (Stripe Checkout em conta conectada, simul
     expect(refund.body).not.toContain('dz23CheckoutSessionId');
     expect(refund.body).not.toContain(created.providerChargeId);
     expect(provider.verifyWebhook(Buffer.from(refund.body), { 'stripe-signature': refund.signature })).toEqual([
-      { eventId: refund.eventId, type: 'charge.refunded', providerChargeId: expect.stringMatching(/^pi_/u), chargeId: charge.chargeId, occurredAt: expect.any(String) },
+      { eventId: refund.eventId, type: 'charge.refunded', providerChargeId: expect.stringMatching(/^pi_/u), chargeId: charge.chargeId, occurredAt: expect.any(String), refundedTotalCents: expect.any(Number) },
     ]);
   });
 

@@ -206,7 +206,7 @@ function PreviewBody({ origin, type, nonce, itemLabels, issued, onClose, onRefre
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
-        <Button type="button" disabled={issue.isPending} aria-busy={issue.isPending} onClick={() => void confirm(data)}>
+        <Button type="button" disabled={issue.isPending || data.blocked === true} aria-busy={issue.isPending} onClick={() => void confirm(data)}>
           {issue.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           Confirmar e emitir
         </Button>
@@ -315,9 +315,15 @@ function Totals({ data }: { data: OriginPreview }) {
           </div>
         ))}
         <div className="contents">
-          <dt className="font-semibold">Valor da nota</dt>
+          <dt className="font-semibold">{totals.payableCents === undefined ? "Valor da nota" : "Valor sem CBS e IBS"}</dt>
           <dd className="text-right font-semibold">{brl(totals.documentCents)}</dd>
         </div>
+        {totals.payableCents === undefined ? null : (
+          <div className="contents">
+            <dt className="font-semibold">Total que o cliente paga</dt>
+            <dd className="text-right font-semibold">{brl(totals.payableCents)}</dd>
+          </div>
+        )}
         {totals.withheldCents > 0 ? (
           <div className="contents">
             <dt className="text-muted-foreground">Retenções</dt>

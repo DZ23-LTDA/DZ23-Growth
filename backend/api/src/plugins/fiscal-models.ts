@@ -81,7 +81,7 @@ const schemas = {
     security: [{ bearerAuth: [] }],
     summary: 'Modelos de documento fiscal da empresa (ramo, subtipo e emissor)',
     description: 'Query opcional establishmentId: as capacidades vêm do emissor que atende cada modelo NAQUELE estabelecimento (ponte da Focus por '
-      + 'modelo); sem ele, do open_notas_br. Cada modelo com motor traz issuer { id, label, simulated } e actions { cancel, correctionLetter, voidNumbers, '
+      + 'modelo); sem ele, do emissor fiscal. Cada modelo com motor traz issuer { id, label, simulated } e actions { cancel, correctionLetter, voidNumbers, '
       + 'pdf, eventXml, returnNote, complementary, deliveryProof, cancelDeliveryProof, close, includeDriver, includeDfe } (sem motor: null; devolução e '
       + 'complementar pela capacidade da NF-e no emissor; comprovante de entrega e o cancelamento dele no CT-e; encerrar, incluir condutor e incluir '
       + 'DF-e no MDF-e — cada um só quando o emissor oferece). '

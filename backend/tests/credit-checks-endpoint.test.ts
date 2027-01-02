@@ -133,10 +133,10 @@ describe('F2-B5: POST /api/parties/:id/credit-checks', () => {
     expect(fixture.store.checks()).toHaveLength(0);
   });
 
-  it('quem consulta crédito mas não vê a pessoa: 403, nada cobrado', async () => {
+  it('quem consulta crédito mas não vê a pessoa: 404, nada cobrado', async () => {
     const fixture = await buildFixture();
     const response = await post(fixture, 'contador-1', { confirmCost: true, idempotencyKey: key() });
-    expect(response.statusCode).toBe(403);
+    expect(response.statusCode).toBe(404);
     expect(fixture.calls.count).toBe(0);
   });
 
@@ -246,10 +246,10 @@ describe('F2-B5: GET /api/parties/:id/credit-checks', () => {
     }
   });
 
-  it('quem tem credit_checks.view mas não vê a pessoa: 403; a situação resumida continua na pessoa para quem vê clientes', async () => {
+  it('quem tem credit_checks.view mas não vê a pessoa: 404; a situação resumida continua na pessoa para quem vê clientes', async () => {
     const fixture = await buildFixture();
     await post(fixture, 'financeiro-1', { confirmCost: true, idempotencyKey: key() });
-    expect((await sendAs(fixture.app, 'contador-1', { method: 'GET', url: url(fixture.customer.id) })).statusCode).toBe(403);
+    expect((await sendAs(fixture.app, 'contador-1', { method: 'GET', url: url(fixture.customer.id) })).statusCode).toBe(404);
     const party = await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `/api/parties/${fixture.customer.id}` });
     expect(party.statusCode).toBe(200);
     expect(body(party).data.creditStatus).toBe('ok');

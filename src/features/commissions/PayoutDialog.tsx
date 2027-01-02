@@ -12,7 +12,7 @@ import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError } from "@/features/catalog/fields";
 import { formatMoneyCents } from "@/features/pricing/api";
 import { formatDateBR } from "@/features/pricing/pricing-hooks";
-import { useBusinessDayField } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import {
@@ -210,7 +210,7 @@ export function PayoutDialog({ open, onOpenChange, row, period, onChanged }: Pay
           ) : (
             <>
               <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Cancelar</Button>
-              <Button type="button" disabled={busy || nothingToPay} onClick={() => void confirm()}>
+              <Button type="button" disabled={busy || nothingToPay || awaitingDay(dayField.day, dayField.value)} onClick={() => void confirm()}>
                 {pay.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
                 Confirmar pagamento
               </Button>

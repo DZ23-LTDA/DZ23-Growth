@@ -330,6 +330,11 @@ export class ServiceOrderService<Tx> {
     return this.core.repository;
   }
 
+  private async reachesCustomer(tx: Tx, ctx: ServiceOrderContext, partyId: string): Promise<boolean> {
+    const party = await this.repository.findCustomer(tx, ctx, partyId);
+    return party !== null && ctx.reachesParty?.(party) !== false;
+  }
+
   /** Abre a OS (service_orders: criar). Mesma chave + mesmo corpo = a mesma OS (`replayed`). */
   async open(ctx: ServiceOrderContext, input: ServiceOrderInput, idempotencyKey: string): Promise<ServiceOrderResult> {
     const keyHash = this.core.keyHash(idempotencyKey);
@@ -364,7 +369,7 @@ export class ServiceOrderService<Tx> {
         if (!row) throw new ServiceOrderError('SERVICE_ORDER_IDEMPOTENCY_CONFLICT');
         return { order: await this.core.toOrder(tx, ctx, row), replayed: true };
       }
-      if (!(await this.repository.customerExists(tx, ctx, customerPartyId))) throw new ServiceOrderError('SERVICE_ORDER_CUSTOMER_NOT_FOUND');
+      if (!(await this.reachesCustomer(tx, ctx, customerPartyId))) throw new ServiceOrderError('SERVICE_ORDER_CUSTOMER_NOT_FOUND');
       if (businessUnitId !== null && !(await this.repository.businessUnitExists(tx, ctx, businessUnitId))) throw new ServiceOrderError('SERVICE_ORDER_BUSINESS_UNIT_NOT_FOUND');
       await this.assertMembers(tx, ctx, [technicianMemberId, vendorMemberId]);
       await this.assertProducts(tx, ctx, items);
@@ -424,7 +429,7 @@ export class ServiceOrderService<Tx> {
         changes.vendorMemberId !== row.vendorMemberId ? changes.vendorMemberId : null,
       ]);
       if (changes.customerPartyId !== undefined && changes.customerPartyId !== row.customerPartyId
-        && !(await this.repository.customerExists(tx, ctx, changes.customerPartyId))) {
+        && !(await this.reachesCustomer(tx, ctx, changes.customerPartyId))) {
         throw new ServiceOrderError('SERVICE_ORDER_CUSTOMER_NOT_FOUND');
       }
       // R-SEG-19: as fotos da ordem seguem o cliente dela; com processo aberto, a troca as deixaria sem guarda.

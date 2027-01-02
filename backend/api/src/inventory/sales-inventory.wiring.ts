@@ -7,8 +7,8 @@
  *     T5) e `releaseForOrder` libera (a E4 liga as duas chamadas no serviço de vendas);
  *   - venda cancelada: estorno pelo valor exato e liberação das reservas da venda.
  *
- * Venda gerada pelo contrato recorrente (`scheduler/recurring-contracts.main.ts`) continua com o `NoopInventoryPort`:
- * decisão da junção da onda 3 (registrada no LEDGER), até o contrato com produto ter regra própria de depósito.
+ * Venda gerada pelo contrato recorrente (PEND-328): a mesma baixa, do mesmo depósito, feita pelo gerador (`recurring-contracts/contract-stock.ts`),
+ * porque lá a falta de saldo não pode impedir a cobrança do mês.
  */
 import { PostgresInventoryHoldRepository } from './reservations/reservation.repository.js';
 import { InventoryReservationService } from './reservations/reservation.service.js';

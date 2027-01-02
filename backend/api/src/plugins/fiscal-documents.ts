@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PUBLIC_BUYER_CODES } from '../../../shared/src/public-buyer.js';
 import { PAYMENT_METHODS } from '../../../shared/src/sales.js';
 
 import { AccessContextError } from '../access-control/access.service.js';
@@ -28,6 +29,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { fiscalIssueQuota } from './public-fiscal-focus.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -65,6 +67,7 @@ import type {
  *                                                              cada evento e o protocolo do cancelamento (F4-SRV-TELAS)
  *   GET  /api/fiscal/v2/documents/:id/calculation fiscal: ver  impostos por item e fonte de cada alíquota (snapshot do cálculo)
  *   POST /api/fiscal/v2/documents/:id/refresh  fiscal: editar  reconsulta no provedor que emitiu; nunca reenvia
+ *   POST /api/fiscal/v2/documents/:id/authority-divergences/review  fiscal: editar  F4-102: diferença do valor da autoridade conferida
  *   POST /api/fiscal/v2/documents/:id/retry    fiscal: criar   tentativa nova depois de rejeição (attempt + 1, referência nova
  *                                                              e substitui_referencia)
  *
@@ -247,7 +250,7 @@ const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, codesWith(404), 'Nota, origem ou estabelecimento não encontrado nesta empresa');
 // Junção O4: a emissão repassa os erros dos compositores do CT-e (M1) e da DC-e (M4).
-const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_CAPABILITY_UNAVAILABLE',
+const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_RELEASE_BLOCKED', ...PUBLIC_BUYER_CODES, 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_CAPABILITY_UNAVAILABLE',
   'FISCAL_TRANSPORT_MODEL_MISMATCH', 'FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED', 'MDFE_RNTRC_NOT_CONFIGURED',
   // FIX-O16: o emissor não pôde ser perguntado agora (RNTRC do transportador; papel da DC-e) — falha fechada, mensagem própria.
   'FISCAL_TRANSPORT_EMITTER_UNAVAILABLE', 'MDFE_EMITTER_UNAVAILABLE', 'DCE_EMITTER_UNAVAILABLE'],
@@ -283,12 +286,16 @@ const schemas = {
     + 'inteiros, mesmos filtros menos o estado) e reformTaxesCents (IBS e CBS das notas de todos os filtros). Exige notas fiscais: ver ("só os '
     + 'seus" pelo dono da operação).', response: read },
   get: { tags, security, params, summary: 'Nota fiscal com a linha do tempo', description: 'Cada evento traz actorName (nome de exibição de quem fez; null '
-    + 'para o sistema e para pessoa sem nome — nunca o e-mail). Nota cancelada traz cancellationProtocol (protocolo do evento de cancelamento). '
+    + 'para o sistema e para pessoa sem nome — nunca o e-mail). authorityDivergences traz, por campo, o valor do DZ23 e o apurado pela autoridade quando '
+    + 'diferem (centavos), e quem conferiu. Nota cancelada traz cancellationProtocol (protocolo do evento de cancelamento). '
     + 'Exige notas fiscais: ver.', response: read },
   calculation: { tags, security, params, summary: 'Impostos por item e totais da nota (snapshot do cálculo)', description: 'Lido do snapshot gravado na '
     + 'emissão (nada é recalculado): itens (com a descrição, quando o cálculo a guarda) com as linhas de imposto (base, alíquota em ppm, valor em centavos, destaque/retido), a regra (id@versão) e a '
     + 'fonte de cada alíquota (ato, artigo, URL, SHA-256, quem validou); totais e regras. Exige notas fiscais: ver ("só os seus").', response: read },
   refresh: { tags, security, params, summary: 'Reconsulta a nota no emissor', description: 'Só consulta; nunca reenvia. Exige notas fiscais: editar.', response: write },
+  reviewAuthority: { tags, security, params, summary: 'Marca como conferida a diferença entre o valor do DZ23 e o da autoridade',
+    description: 'Corpo vazio. Registra quem conferiu e quando; repetir devolve o mesmo registro. Não muda a nota, o título nem o cálculo. Exige notas '
+      + 'fiscais: editar.', response: { ...read, 503: E503 } },
   retry: { tags, security, params, summary: 'Nova tentativa depois de rejeição',
     description: 'Corpo { idempotencyKey, previewHash, manual? }. Só da última tentativa rejeitada, denegada ou com erro de envio; referência nova com '
       + 'substitui_referencia. F4-E5: a nota com erro de envio que o emissor disse não ter recebido (sameReferenceResend) é reenviada ELA MESMA, '
@@ -368,6 +375,7 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
       actorKind: 'pessoa',
       requestId: request.id,
       ownOnly: await ownOnlyFor(request, action),
+      reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction as Parameters<typeof hook>[1]);
@@ -441,6 +449,13 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
     const id = idOf(request);
     refreshBody.parse(request.body ?? {});
     return successResponse({ document: await service.refresh(await contextOf(request, session, 'edit'), id) }, request.id);
+  });
+
+  app.post('/api/fiscal/v2/documents/:id/authority-divergences/review', { schema: schemas.reviewAuthority, preValidation: accessFirst('edit') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const id = idOf(request);
+    refreshBody.parse(request.body ?? {});
+    return successResponse({ authorityDivergences: await service.reviewAuthorityDivergences(await contextOf(request, session, 'edit'), id) }, request.id);
   });
 
   app.post('/api/fiscal/v2/documents/:id/retry', { schema: schemas.retry, preValidation: accessFirst('create') }, async (request, reply) => {

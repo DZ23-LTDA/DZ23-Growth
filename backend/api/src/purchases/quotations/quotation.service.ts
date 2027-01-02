@@ -8,6 +8,7 @@ import { purchaseViewIsOwnOnly } from '../purchase-access.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
 import { PurchaseError, isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { PurchaseOrderService } from '../orders/order.service.js';
@@ -156,8 +157,9 @@ export class PurchaseQuotationService<Tx = unknown> {
     return this.run(ctx.scope, async (tx) => {
       const existing = await this.backend.quotations.findByIdempotencyKey(tx, ctx.scope, key, ctx.actorId);
       if (existing) return this.replay(ctx, existing, fingerprint);
+      const reaches = partyReach(ctx.actorId, ctx.access, ctx.scope);
       const suppliers = await this.backend.references.suppliers(tx, ctx.scope, supplierIds);
-      if (supplierIds.some((id) => { const supplier = suppliers.get(id); return !supplier || !supplier.isSupplier || !supplier.active; })) {
+      if (supplierIds.some((id) => { const supplier = suppliers.get(id); return !supplier || !supplier.isSupplier || !supplier.active || !reaches(supplier); })) {
         throw new PurchaseError('PURCHASE_SUPPLIER_INVALID');
       }
       const products = await this.backend.references.products(tx, ctx.scope, items.map((item) => item.productId));

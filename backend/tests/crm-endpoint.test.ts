@@ -181,7 +181,7 @@ describe('F2-C7: funil e oportunidades pela API', () => {
     expect(f.auditStore.rows.filter((row) => row.action === 'crm.pipeline.create_default')).toHaveLength(1);
   });
 
-  it('vendedor só vê as dele (lista e total) e não move a do colega (403 ACCESS_OWN_ONLY)', async () => {
+  it('vendedor só vê as dele (lista e total) e não move a do colega (404, como inexistente)', async () => {
     const f = await buildFixture();
     const [standard] = await pipelines(f);
     const own = await createOpportunity(f, 'vendedor', { title: 'Minha', valueCents: 1000 });
@@ -196,8 +196,8 @@ describe('F2-C7: funil e oportunidades pela API', () => {
     expect(all.body.data.total).toBe(2);
 
     const moved = await call(f.app, 'vendedor', 'POST', `/api/crm/opportunities/${other.id}/move`, { stageId: standard!.stages[1]!.id });
-    expect(moved.status).toBe(403);
-    expect(moved.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(moved.status).toBe(404);
+    expect(moved.body.error?.code).toMatch(/_NOT_FOUND$/u);
     const after = await call(f.app, 'dono', 'GET', `/api/crm/opportunities/${other.id}`);
     expect(after.body.data.opportunity.stageId).toBe(other.stageId);
 

@@ -80,6 +80,17 @@ describe('F4-H1: NFC-e da venda do PDV', () => {
     expect(h.provider.issued).toHaveLength(0);
   });
 
+  it('venda que não está no caixa: o espelho sozinho não tira nota, nem na prévia nem na emissão', async () => {
+    await h.posSale(POS_SALE, [{ itemId: h.mesa.id, quantity: '1', unitPriceCents: 100000 }]);
+    const origin = { kind: 'pdv' as const, id: POS_SALE };
+    const { previewHash } = await h.service.preview(h.actor(), origin, { type: 'nfce' });
+    h.forgetAtCashier(POS_SALE);
+    const recusa = { code: 'SALE_NOT_CONFIRMED', statusCode: 409, details: { status: null, source: 'caixa' } };
+    expect(await failure(h.service.preview(h.actor(), origin, { type: 'nfce' }))).toMatchObject(recusa);
+    expect(await failure(h.service.issue(h.actor(), origin, { type: 'nfce', previewHash, idempotencyKey: 'chave-pdv-sem-caixa-SINTETICO' }))).toMatchObject(recusa);
+    expect(h.provider.issued).toHaveLength(0);
+  });
+
   it('cancelar no caixa a venda com NFC-e viva → 409 SALE_LOCKED_BY_FISCAL_DOCUMENT (trava o espelho e confere a nota)', async () => {
     const executed: string[] = [];
     const answers: Array<{ rows: unknown[] }> = [{ rows: [] }, { rows: [{ id: 'nota', status: 'autorizada' }] }];

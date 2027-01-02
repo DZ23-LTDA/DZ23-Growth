@@ -2,7 +2,7 @@ import { platformSender } from '../../email/sender-policy.js';
 import { securityNoticeText } from '../account-changes/security-notice.js';
 
 import type { ConfigService } from '../../config/config.service.js';
-import type { OutboxEmailDispatcher, SecurityNoticeDelivery } from './password-reset-outbox.worker.js';
+import type { OutboxEmailDispatcher, ResetLinkDelivery, SecurityNoticeDelivery } from './password-reset-outbox.worker.js';
 
 const WHEN = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' });
 
@@ -12,8 +12,18 @@ type EmailDelivery = { status: 'sent' | 'skipped' | 'failed'; reasonCode?: strin
 export class ResendPasswordResetEmailDispatcher implements OutboxEmailDispatcher {
   constructor(private readonly config: ConfigService) {}
 
-  async dispatch(input: { to: string; token: string }): Promise<EmailDelivery> {
+  async dispatch(input: ResetLinkDelivery): Promise<EmailDelivery> {
     const resetUrl = `${this.publicUrl()}/auth/reset?token=${encodeURIComponent(input.token)}`;
+    if (input.emailProof) {
+      return this.send(input.to, 'Comprove o seu e-mail no DZ23', [
+        'A sua empresa pediu que você comprove este e-mail para proteger a sua conta no DZ23.',
+        '',
+        `Abra este link e defina a sua senha de novo: ${resetUrl}`,
+        '',
+        'Depois entre no DZ23 e ative a chave de acesso ou o aplicativo autenticador. Ninguém da empresa vê a sua senha nem faz isso no seu lugar.',
+        'O link vale 30 minutos. Se vencer, peça outro em Esqueci minha senha.',
+      ]);
+    }
     return this.send(input.to, 'Redefinição de senha DZ23', [
       'Recebemos um pedido para redefinir sua senha no DZ23.',
       '',
@@ -28,6 +38,7 @@ export class ResendPasswordResetEmailDispatcher implements OutboxEmailDispatcher
     return this.send(input.to, 'Mudança nos dados de acesso da sua conta DZ23', [
       securityNoticeText(input.event) ?? 'Um dado de acesso da sua conta DZ23 mudou ou houve um pedido de revisão do segundo fator.',
       '',
+      ...(input.dueAt ? [`Data: ${WHEN.format(input.dueAt)} (horário de Brasília)`, ''] : []),
       `Quando: ${WHEN.format(input.at)} (horário de Brasília)`,
       ...(input.device ? [`Aparelho usado: ${input.device}`] : []),
       '',

@@ -65,7 +65,8 @@ async function toolsFor({ admin, database, dist, scope, company }) {
     return (await admin.query('SELECT id::text AS id FROM public.users WHERE lower(email) = lower($1)', [company.users[key].email])).rows[0].id;
   };
   const stock = new stockModule.StockLedgerService(new stockModule.PostgresStockLedgerRepository(), { today: () => '2026-12-21' });
-  const finance = new ledgerModule.FinanceLedgerService(ledgerModule.postgresFinanceLedgerDeps({ audit: async () => undefined }));
+  // O estorno entra no dia em que é feito: no cenário, o dia do relógio do plano, nunca o do computador.
+  const finance = new ledgerModule.FinanceLedgerService(ledgerModule.postgresFinanceLedgerDeps({ audit: async () => undefined, now: () => new Date('2026-12-21T11:00:00.000Z') }));
   const financeActor = { actorId: ACTOR, access: 'system', via: 'api' };
   let number = 9000;
 

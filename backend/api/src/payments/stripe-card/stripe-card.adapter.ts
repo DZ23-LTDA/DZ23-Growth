@@ -274,7 +274,11 @@ export class StripeCardLinkAdapter implements PaymentProvider {
         const sessionId = typeof metadata.dz23CheckoutSessionId === 'string' ? metadata.dz23CheckoutSessionId : null;
         const providerChargeId = chargeId ? paymentIntentId ?? sessionId : sessionId ?? paymentIntentId;
         if (!providerChargeId) throw invalidResponse();
-        return [{ eventId, type: 'charge.refunded', providerChargeId, ...(chargeId ? { chargeId } : {}), occurredAt }];
+        // REQ-F3-020: o Stripe avisa também o estorno parcial; `amount_refunded` é o total já estornado e `refunded` só é true no valor todo.
+        // https://docs.stripe.com/api/charges/object (01/01/2027)
+        const total = object.amount_refunded;
+        const refundedTotalCents = typeof total === 'number' && Number.isSafeInteger(total) && total > 0 ? total : object.refunded === false ? null : undefined;
+        return [{ eventId, type: 'charge.refunded', providerChargeId, ...(chargeId ? { chargeId } : {}), occurredAt, ...(refundedTotalCents === undefined ? {} : { refundedTotalCents }) }];
       }
       default:
         return [];

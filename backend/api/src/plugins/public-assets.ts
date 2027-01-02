@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { assetTarget, requireAssetAccess } from '../access-control/asset-access.js';
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
-import type { AccessTarget } from '../access-control/access-policy.js';
-import type { AssetPurpose, AssetService } from '../assets/index.js';
+import type { ActionTarget } from '../access-control/require-access.js';
+import type { AssetService } from '../assets/index.js';
 import { successResponse } from '../core/responses.js';
 import { eraseAssetUnlessHeld } from '../privacy/subject-requests/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
@@ -30,19 +31,5 @@ export async function registerPublicAssetRoutes(app: FastifyInstance, config: Co
 function resolveScope(request: FastifyRequest, permission: 'storage:upload' | 'workspace:data:read') { const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, permission, { ...scope, scope: 'company' }); return scope; }
 function view(asset: Awaited<ReturnType<AssetService['complete']>>) { return { id: asset.id, purpose: asset.purpose, filename: asset.filename, mimeType: asset.mimeType, sizeBytes: asset.sizeBytes, status: asset.status, createdAt: asset.createdAt.toISOString(), ...(asset.completedAt ? { completedAt: asset.completedAt.toISOString() } : {}), ...(asset.deletedAt ? { deletedAt: asset.deletedAt.toISOString() } : {}) }; }
 
-type AssetUse = 'read' | 'write' | 'delete';
-const ANY_WRITE: readonly AccessTarget[] = [{ resource: 'settings', action: 'edit' }, { resource: 'inbox', action: 'create' }];
-const ANY_DELETE: readonly AccessTarget[] = [{ resource: 'settings', action: 'edit' }, { resource: 'inbox', action: 'delete' }];
-
-/** F1-FIX14: ação do perfil que o uso do arquivo exige; `null` = todo membro (só baixar o logo). */
-export function assetTarget(purpose: AssetPurpose, use: AssetUse): AccessTarget | null {
-  if (purpose === 'attachment') return { resource: 'inbox', action: use === 'read' ? 'view' : use === 'delete' ? 'delete' : 'create' };
-  if (purpose === 'logo' && use === 'read') return null;
-  return { resource: 'settings', action: use === 'read' ? 'view' : 'edit' };
-}
-
-async function requireAssetAccess(app: FastifyInstance, request: FastifyRequest, scope: { tenantId: string; companyId: string }, id: string, use: AssetUse): Promise<void> {
-  const asset = await app.assets.get(scope, id);
-  const target = assetTarget(asset.purpose, use);
-  if (target) await requireAccess(request, target);
-}
+const ANY_WRITE: readonly ActionTarget[] = [{ resource: 'settings', action: 'edit' }, { resource: 'inbox', action: 'create' }];
+const ANY_DELETE: readonly ActionTarget[] = [{ resource: 'settings', action: 'edit' }, { resource: 'inbox', action: 'delete' }];

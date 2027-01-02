@@ -1,14 +1,16 @@
 import { z } from 'zod';
 
-import { DocumentService, DrizzleDocumentRepository, InMemoryDocumentRepository } from '../documents/index.js';
+import { DocumentService, documentNotFound, documentShareNotFound, documentUploadNotFound, DrizzleDocumentRepository, InMemoryDocumentRepository } from '../documents/index.js';
 import { FiscalArchiveService, postgresFiscalArchiveBackend } from '../fiscal/archive/index.js';
 import { planStorageQuota } from '../billing/index.js';
-import { requireAccess } from '../access-control/require-access.js';
+import { requireRecordAccess } from '../access-control/record-access.js';
+import { canViewAllOf, requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { eraseDocumentUnlessHeld } from '../privacy/subject-requests/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
+import type { AccessAction } from '../access-control/access.types.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
@@ -49,7 +51,8 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:read');
     await requireAccess(request, { resource: 'documents', action: 'view' });
-    return successResponse((await service.listDocuments(scope)).map(documentView), request.id);
+    const onlyMine = (await canViewAllOf(request, 'documents')) ? undefined : requireAuthentication(request).id;
+    return successResponse((await service.listDocuments(scope, onlyMine)).map(documentView), request.id);
   });
 
   app.post('/api/documents/uploads', { config: mutation }, async (request) => {
@@ -66,6 +69,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'storage:upload');
     await requireAccess(request, { resource: 'documents', action: 'create' });
     const { uploadSessionId } = uploadParamsSchema.parse(request.params);
+    await requireOwnerAccess(request, 'create', () => service.getUpload({ ...scope, uploadSessionId }), documentUploadNotFound);
     return successResponse(documentView(await service.completeUpload({ ...scope, uploadSessionId, actorId: actor.id, requestId: request.id })), request.id);
   });
 
@@ -77,6 +81,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'storage:upload');
     await requireAccess(request, { resource: 'documents', action: 'create' });
     const { uploadSessionId } = uploadParamsSchema.parse(request.params);
+    await requireOwnerAccess(request, 'create', () => service.getUpload({ ...scope, uploadSessionId }), documentUploadNotFound);
     const { contentBase64 } = uploadContentSchema.parse(request.body);
     const body = Buffer.from(contentBase64, 'base64');
     return successResponse(documentView(await service.uploadContent({
@@ -93,6 +98,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'workspace:data:read');
     await requireAccess(request, { resource: 'documents', action: 'view' });
     const { documentId } = documentParamsSchema.parse(request.params);
+    await requireOwnerAccess(request, 'view', () => service.getDocument({ ...scope, documentId }), documentNotFound);
     const body = downloadSchema.parse(request.body ?? {});
     const result = await service.downloadUrl({ ...scope, documentId, ...(body.ttlSeconds ? { ttlSeconds: body.ttlSeconds } : {}) });
     return successResponse({ document: documentView(result.document), downloadUrl: result.downloadUrl, expiresInSeconds: result.expiresInSeconds }, request.id);
@@ -103,6 +109,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'workspace:data:write');
     await requireAccess(request, { resource: 'documents', action: 'delete' });
     const { documentId } = documentParamsSchema.parse(request.params);
+    await requireOwnerAccess(request, 'delete', () => service.getDocument({ ...scope, documentId }), documentNotFound);
     return successResponse(documentView(await eraseDocumentUnlessHeld(app, scope, () => service.deleteDocument({ ...scope, documentId, actorId: actor.id, requestId: request.id }))), request.id);
   });
 
@@ -111,6 +118,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'workspace:data:write');
     await requireAccess(request, { resource: 'documents', action: 'edit' });
     const { documentId } = documentParamsSchema.parse(request.params);
+    await requireOwnerAccess(request, 'edit', () => service.getDocument({ ...scope, documentId }), documentNotFound);
     const body = shareSchema.parse(request.body);
     return successResponse(await service.createShare({ ...scope, documentId, ...body, actorId: actor.id, requestId: request.id }), request.id);
   });
@@ -120,6 +128,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'workspace:data:write');
     await requireAccess(request, { resource: 'documents', action: 'edit' });
     const { shareId } = shareParamsSchema.parse(request.params);
+    await requireOwnerAccess(request, 'edit', () => service.getSharedDocument({ ...scope, shareId }), documentShareNotFound);
     return successResponse(await service.revokeShare({ ...scope, shareId, actorId: actor.id, requestId: request.id }), request.id);
   });
 
@@ -128,6 +137,12 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const result = await service.accessShare({ token, requestId: request.id });
     return successResponse({ document: documentView(result.document), downloadUrl: result.downloadUrl, expiresInSeconds: result.expiresInSeconds }, request.id);
   });
+}
+
+/** Documento, envio e link são de quem enviou o arquivo: com "só os seus", os dos outros respondem como inexistentes. */
+async function requireOwnerAccess(request: FastifyRequest, action: AccessAction, read: () => Promise<{ createdBy: string }>, notFound: () => Error): Promise<void> {
+  const { createdBy } = await read();
+  await requireRecordAccess(request, { resource: 'documents', action, record: { ownerId: createdBy } }, notFound);
 }
 
 function resolveScope(request: FastifyRequest, permission: 'storage:upload' | 'workspace:data:read' | 'workspace:data:write') {

@@ -7,6 +7,7 @@ import { PasskeyInvite } from "./PasskeyInvite";
 import { StepUpDialog } from "./StepUpDialog";
 import { expectNoAxeViolations } from "@/test/axe";
 import { fakeServer, stepUpRequired, tokens } from "@/test/fake-account-server";
+import { useAuthStore } from "@/stores/authStore";
 
 vi.mock("@simplewebauthn/browser", () => ({
   browserSupportsWebAuthn: () => true,
@@ -38,6 +39,14 @@ describe("convite da chave de acesso", () => {
     const { container } = render(<PasskeyInvite onDone={vi.fn()} />);
     expect(container).toHaveTextContent(/salvar neste celular ou em outro aparelho.*Se este celular é compartilhado/);
     expect(container).not.toHaveTextContent(/este computador/);
+  });
+
+  it("criar a chave atualiza a situação da conta na sessão", async () => {
+    useAuthStore.getState().setSession({ secondFactor: { required: true, status: "grace", dueAt: "2027-01-08T15:00:00.000Z" } });
+    fakeServer({ [OPTIONS]: { data: { challenge: "r" } }, [VERIFY]: { data: { id: "p" } }, "GET /api/auth/me": { data: { secondFactor: { required: true, status: "protected", dueAt: null } } } });
+    render(<PasskeyInvite onDone={vi.fn()} />);
+    await userEvent.setup().click(screen.getByRole("button", CREATE));
+    await waitFor(() => expect(useAuthStore.getState().secondFactor?.status).toBe("protected"));
   });
 
   it("depois da primeira, oferece a reserva; o nome diz onde ficou e não se repete", async () => {

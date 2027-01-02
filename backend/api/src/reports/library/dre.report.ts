@@ -1,12 +1,13 @@
 import { z } from 'zod';
 
-import { CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
-import { assertSafeCents } from '../../../../shared/src/money.js';
+import { CARD_NOTE, SALE_TAXES_NOTE } from '../../../../shared/src/report-metric-texts.js';
+import { assertSafeCents, formatBRL } from '../../../../shared/src/money.js';
 import { ReportPeriodError, assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { DEFAULT_DRE_LINES } from '../../finance/dre/default-layout.js';
 import { DreService } from '../../finance/dre/dre.service.js';
+import { grossRevenueCents } from '../../finance/dre/dre-layout.js';
 import { DrizzleDreRepository } from '../../finance/dre/dre.repository.js';
 import { DRE_BASES, MAX_DRE_MONTHS, dreMonths, isResultGroup } from '../../finance/dre/dre.types.js';
 import { FINANCE_METRICS } from '../catalog/metrics/financeiro.metrics.js';
@@ -19,7 +20,7 @@ import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { DreBackend } from '../../finance/dre/dre.service.js';
 import type { DreRepository } from '../../finance/dre/dre.repository.js';
 import type {
-  DreAggregateRow, DreBasis, DreCategoryInfo, DreLineDraft, DreLineKind, DreLineResult, DreReport, DreVisibility,
+  DreAggregateRow, DreBasis, DreCategoryInfo, DreClosedLayout, DreLineDraft, DreLineKind, DreLineResult, DreSaleTaxes, DreVisibility,
 } from '../../finance/dre/dre.types.js';
 import type { LibraryReport, ReconciliationLine, ReportColumn, ReportResult, ReportRunContext } from '../types.js';
 
@@ -110,11 +111,20 @@ const LIMITATIONS: readonly string[] = Object.freeze([
   'Mesmos números da DRE do Financeiro: a biblioteca chama o mesmo serviço, com o mesmo modelo e o mesmo perfil.',
   'A DRE é por mês inteiro (até 24 meses); valores com o sinal do razão (despesa negativa).',
   `Na base caixa: ${CARD_NOTE}`,
+  SALE_TAXES_NOTE,
   'Investimentos e retiradas dos sócios aparecem "Fora do resultado"; transferência entre contas não tem categoria e fica fora da DRE.',
   'Sem unidade de negócio: o financeiro soma a empresa inteira ou os centros de custo (e, no caixa, as contas) que o seu perfil vê.',
 ]);
 const PARTIAL_LIMITATION = 'Parcial pelo seu acesso: só os centros de custo (e, no caixa, as contas) que o seu perfil vê.';
-const RECONCILIATION_SOURCE = 'Razão financeiro nas categorias de resultado, na base e nos meses do período';
+const RECONCILIATION_SOURCE = 'Razão financeiro nas categorias de resultado, na base e nos meses do período (por competência, mais o que falta nele do imposto das notas de venda, menos o crédito das compras)';
+export const saleTaxesNotes = (taxes: DreSaleTaxes | undefined): string[] => {
+  if (!taxes) return [];
+  if (!taxes.included) return ['Filtrada por centro de custo: o ICMS, o PIS e a Cofins das notas de venda não entram, porque a nota não se reparte por centro. O resultado sai sem esse desconto.'];
+  const net = formatBRL(taxes.notesCents - taxes.purchaseCreditCents);
+  const posted = taxes.postedCents === 0 ? [] : [`Confira as deduções: foram lançados ${formatBRL(taxes.postedCents)} de imposto sobre vendas. Pelas notas, o ICMS, o PIS e a Cofins do período são ${formatBRL(taxes.notesCents)}, `
+    + `menos ${formatBRL(taxes.purchaseCreditCents)} de crédito das compras: ${net}. O lançado vale como esse imposto, e a DRE acertou ${formatBRL(taxes.addedCents)}. Se no lançado há outra dedução, como o ISS, o imposto das notas ficou menor do que é.`];
+  return taxes.salesWithoutNote === 0 ? posted : [...posted, `${taxes.salesWithoutNote} ${taxes.salesWithoutNote === 1 ? 'venda do período está' : 'vendas do período estão'} sem nota autorizada: o ICMS, o PIS e a Cofins ${taxes.salesWithoutNote === 1 ? 'dela' : 'delas'} não foram descontados.`];
+};
 
 /** A mesma regra do `GET /api/finance/dre`: acesso de leitura às três fontes, sem "só os seus" nos títulos. */
 function dreAccess(actorId: string, access: EffectiveAccess): AccessDecision {
@@ -163,8 +173,7 @@ function readOnlyError(): Error {
   return Object.assign(new Error('REPORT_READ_ONLY: o relatório da biblioteca não grava modelos de DRE.'), { code: 'REPORT_READ_ONLY' });
 }
 
-type LayoutLine = Pick<DreLineDraft, 'key' | 'kind' | 'dreGroups'>;
-type Captured = { aggregate?: { rows: DreAggregateRow[]; ledgerResultCents: number }; categories?: DreCategoryInfo[]; layoutLines?: readonly LayoutLine[] };
+type Captured = { aggregate?: { rows: DreAggregateRow[]; ledgerResultCents: number }; categories?: DreCategoryInfo[]; layoutLines?: readonly DreLineDraft[]; closed?: readonly DreClosedLayout[] };
 
 /**
  * O repositório da F3 SÓ PARA LEITURA, guardando o que o serviço leu (razão, categorias e o modelo usado): as entradas e
@@ -179,6 +188,7 @@ function readOnlyCapturing<Tx>(repository: DreRepository<Tx>, captured: Captured
       captured.aggregate = result;
       return result;
     },
+    salesTaxes: (tx, scope, period) => repository.salesTaxes(tx, scope, period),
     categories: async (tx, scope) => {
       const result = await repository.categories(tx, scope);
       captured.categories = result;
@@ -193,6 +203,11 @@ function readOnlyCapturing<Tx>(repository: DreRepository<Tx>, captured: Captured
       const layout = await repository.findLayout(tx, scope, id);
       if (layout) captured.layoutLines = layout.lines;
       return layout;
+    },
+    closedLayouts: async (tx, scope, id) => {
+      const closed = await repository.closedLayouts(tx, scope, id);
+      captured.closed = closed;
+      return closed;
     },
     insertLayout: async () => { throw readOnlyError(); },
     updateLayout: async () => { throw readOnlyError(); },
@@ -215,16 +230,6 @@ function rowOf(line: DreLineResult, months: readonly string[]): DreLibraryRow {
   return row;
 }
 
-/**
- * Receita bruta: o total da primeira linha de grupos do modelo usado que soma o grupo "receita bruta" (a mesma linha do
- * percentual da F3, `dre-layout.ts`). Modelo sem essa linha → `null` ("sem base"), nunca 0.
- */
-function revenueOf(report: DreReport, layoutLines: readonly LayoutLine[]): number | null {
-  const revenueLine = layoutLines.find((line) => line.kind === 'grupos' && (line.dreGroups ?? []).includes('receita_bruta'));
-  if (!revenueLine) return null;
-  return report.lines.find((line) => line.key === revenueLine.key)?.totalCents ?? null;
-}
-
 /** Entradas e saídas de caixa: Σ das categorias de receita e de despesa que entram no resultado (os dados lidos pela DRE). */
 function cashInOut(captured: Captured): { inCents: number; outCents: number } {
   const kinds = new Map((captured.categories ?? []).map((category) => [category.id.toLowerCase(), category]));
@@ -232,7 +237,7 @@ function cashInOut(captured: Captured): { inCents: number; outCents: number } {
   let outCents = 0;
   for (const row of captured.aggregate?.rows ?? []) {
     const category = kinds.get(row.categoryId.toLowerCase());
-    if (!category || !isResultGroup(category.dreGroup)) continue;
+    if (!category || !isResultGroup(row.dreGroup ?? category.dreGroup)) continue;
     if (category.kind === 'receita') inCents = assertSafeCents(inCents + row.amountCents);
     else outCents = assertSafeCents(outCents - row.amountCents);
   }
@@ -292,7 +297,7 @@ export function createDreReport<Tx>(source: DreReadSource<Tx>): LibraryReport<Dr
       let totals: Record<string, number | null>;
       let metrics: string[];
       if (basis === 'competencia') {
-        totals = { dre_receita_bruta: revenueOf(report, captured.layoutLines ?? DEFAULT_DRE_LINES), dre_resultado: resultCents };
+        totals = { dre_receita_bruta: grossRevenueCents(report, captured.layoutLines ?? DEFAULT_DRE_LINES, captured.closed), dre_resultado: resultCents };
         metrics = ['dre_receita_bruta', 'dre_resultado'];
       } else {
         const { inCents, outCents } = cashInOut(captured);
@@ -328,7 +333,9 @@ export function createDreReport<Tx>(source: DreReadSource<Tx>): LibraryReport<Dr
         metricBases: { dre_resultado: basis },
         partial: report.partial,
         restricted: [],
-        limitations: [...LIMITATIONS, ...(report.partial ? [PARTIAL_LIMITATION] : [])],
+        limitations: [...LIMITATIONS, ...(report.partial ? [PARTIAL_LIMITATION] : []),
+          ...saleTaxesNotes(report.saleTaxes),
+          ...(report.closedLayoutMonths ? [`${report.closedLayoutMonths.map(monthLabel).join(', ')}: vale o modelo de DRE de antes da última mudança, feita com o mês já fechado.`] : [])],
       }, lookup);
     },
   };

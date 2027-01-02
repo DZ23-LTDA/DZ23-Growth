@@ -1,4 +1,4 @@
-import { requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
+import { requireAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/index.js';
 import { isF3MovedWorkspaceResource, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-records/index.js';
@@ -39,6 +39,7 @@ import {
 } from '../routes/workspace-records/index.js';
 
 import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
+import { requireWorkspaceRecordAccess } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -242,10 +243,9 @@ async function handleTrainKnowledgeArticle(request: FastifyRequest, app: Fastify
   await app.workspaceModuleAccess.assertEnabled(scope, 'knowledge-base');
 
   const article = await app.workspaceRecords.get({ ...scope, resource: 'knowledge', id });
-  if (!article) {
-    throw knowledgeTrainingError(404, 'KNOWLEDGE_ARTICLE_NOT_FOUND', 'Artigo da base de conhecimento não encontrado.');
-  }
-  await requireWorkspaceAccess(request, 'knowledge', 'edit', article);
+  const notFound = () => knowledgeTrainingError(404, 'KNOWLEDGE_ARTICLE_NOT_FOUND', 'Artigo da base de conhecimento não encontrado.');
+  if (!article) throw notFound();
+  await requireWorkspaceRecordAccess(request, 'knowledge', 'edit', article, notFound);
 
   const title = requiredKnowledgeText(article.title, 'título', 240);
   requiredKnowledgeText(article.content, 'conteúdo', 100_000);
@@ -657,6 +657,12 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
   const targetRoleBefore = effectiveMembershipRole(targetTenantRole, currentMembership.role);
   enforceMemberManagement(canChangeMember(actorRole, targetRoleBefore));
   if (body.role) enforceMemberManagement(canAssignRole(actorRole, body.role));
+  const changesAccountant = body.role !== undefined && body.role !== currentMembership.role && [body.role, currentMembership.role].includes('accountant');
+  // Voltar com o acesso fechado devolve o papel e o perfil guardado: se um deles é Contador, também é o dono quem decide.
+  const reopens = !isOpenMembership(currentMembership) && isOpenMembership({ status: body.status ?? currentMembership.status });
+  if (changesAccountant || (reopens && await app.access.holdsAccountant(tenantContext.identity.tenantId, companyId, userId, currentMembership.role))) {
+    await requireOwnerForAccountant(request, app, tenantContext, companyId, actor.id, actorRole);
+  }
   const targetRoleAfter = effectiveMembershipRole(targetTenantRole, body.role ?? currentMembership.role);
   const statusAfter = body.status ?? currentMembership.status;
   const losesAdmin = currentMembership.status === 'active' && COMPANY_ADMIN_ROLES.has(targetRoleBefore)
@@ -748,6 +754,7 @@ async function handleInviteUser(request: FastifyRequest, app: FastifyInstance) {
   // não serve para mexer em quem já é membro no mesmo nível ou acima (reconvite muda papel).
   const actorRole = await actorMemberManagementRole(request, app, tenantContext, companyId, actor.id);
   enforceMemberManagement(canAssignRole(actorRole, body.role));
+  if (body.role === 'accountant') await requireOwnerForAccountant(request, app, tenantContext, companyId, actor.id, actorRole);
   const invitedUser = await app.users.getUserByEmail(body.email);
   if (invitedUser) {
     const existingMembership = await app.membership.getCompanyMembership(tenantContext, { tenantId, companyId, actorId: invitedUser.id });
@@ -760,6 +767,11 @@ async function handleInviteUser(request: FastifyRequest, app: FastifyInstance) {
         actorRole,
         effectiveMembershipRole(existingTenant?.status === 'active' ? existingTenant.role : existingMembership.role, existingMembership.role),
       ));
+      // Já é Contador: trocar o papel, ou trazer de volta quem está com o acesso fechado, é com o dono.
+      if (existingMembership.role === 'accountant'
+        || (!isOpenMembership(existingMembership) && await app.access.holdsAccountant(tenantId, companyId, invitedUser.id, existingMembership.role))) {
+        await requireOwnerForAccountant(request, app, tenantContext, companyId, actor.id, actorRole);
+      }
     }
   }
   // Cria (ou reaproveita) o usuário e as associações. Quem saiu (revogado,
@@ -861,6 +873,22 @@ async function actorMemberManagementRole(
     : await app.membership.getCompanyMembership(tenantContext, { tenantId: membershipContext.tenantId, companyId, actorId });
   const companyRole = companyMembership?.status === 'active' ? companyMembership.role : undefined;
   return effectiveMembershipRole(membershipContext.tenantRole, companyRole);
+}
+
+/**
+ * PEND-331: o papel "Contador" dá o perfil Contador, que registra a decisão fiscal da empresa. Só o dono dá ou tira, pelo mesmo critério da tela de
+ * perfis (acesso efetivo: papel no grupo, perfil gravado, papel na empresa). Bloquear ou excluir a pessoa continua com quem administra; devolver o
+ * acesso dela, não.
+ */
+async function requireOwnerForAccountant(request: FastifyRequest, app: FastifyInstance, tenantContext: TenantContext, companyId: string, actorId: string, actorRole: MembershipRole): Promise<void> {
+  if (actorRole === 'platform_owner') return;
+  const context = request.membershipContext!;
+  const company = await app.membership.getCompanyMembership(tenantContext, { tenantId: context.tenantId, companyId, actorId });
+  const access = await app.access.effectiveFor(context.tenantId, companyId, actorId, {
+    activeTenantRole: context.tenantMembership?.status === 'active' ? context.tenantRole : null,
+    companyRole: company?.status === 'active' ? company.role : null,
+  });
+  if (!access.isOwner) throw new UserRouteError('USER_ACCOUNTANT_OWNER_REQUIRED', 'Only an owner can grant or remove the accountant role.', 403);
 }
 
 /** Papéis de token que podem corresponder a dono/admin (company_owner/company_admin viram 'manager' no token). */

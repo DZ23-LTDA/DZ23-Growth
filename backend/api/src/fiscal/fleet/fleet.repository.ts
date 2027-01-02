@@ -9,6 +9,8 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { DriverRow, FleetListQuery, FleetScope, VehicleRow } from './fleet.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
+import type { PartyRole } from '../../parties/parties.types.js';
 
 export type FleetInsertResult = 'inserted' | 'key_conflict' | 'duplicate';
 
@@ -30,7 +32,7 @@ export interface FleetRepository<Tx = unknown> {
 
   establishmentExists(tx: Tx, scope: FleetScope, id: string): Promise<boolean>;
   /** A pessoa existe nesta empresa (não apagada nem anonimizada) e tem CPF ou CNPJ. */
-  partyHasDocument(tx: Tx, scope: FleetScope, id: string): Promise<boolean>;
+  partyHasDocument(tx: Tx, scope: FleetScope, id: string, reaches?: PartyReach): Promise<boolean>;
 }
 
 export interface FleetBackend<Tx = unknown> {
@@ -216,12 +218,12 @@ export class PostgresFleetRepository implements FleetRepository<DatabaseTransact
     return rows[0]?.found === true;
   }
 
-  async partyHasDocument(tx: DatabaseTransaction, scope: FleetScope, id: string): Promise<boolean> {
+  async partyHasDocument(tx: DatabaseTransaction, scope: FleetScope, id: string, reaches?: PartyReach): Promise<boolean> {
     if (!UUID.test(id)) return false;
-    const rows = await this.rows<{ found: boolean }>(tx, sql`SELECT EXISTS (SELECT 1 FROM public.parties AS p
+    const party = (await this.rows<{ id: string; roles: PartyRole[]; owner_id: string }>(tx, sql`SELECT p.id::text AS id, p.roles, p.owner_id FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${id}::uuid AND p.deleted_at IS NULL AND p.anonymized_at IS NULL
-         AND p.document_kind IN ('cpf', 'cnpj') AND p.document_value IS NOT NULL) AS found`);
-    return rows[0]?.found === true;
+         AND p.document_kind IN ('cpf', 'cnpj') AND p.document_value IS NOT NULL`))[0];
+    return party !== undefined && reaches?.({ id: party.id, roles: party.roles, ownerId: party.owner_id }) !== false;
   }
 }
 
@@ -334,9 +336,9 @@ export class InMemoryFleetRepository implements FleetRepository<unknown> {
     return Boolean(found && same(found, scope));
   }
 
-  async partyHasDocument(_tx: unknown, scope: FleetScope, id: string): Promise<boolean> {
+  async partyHasDocument(_tx: unknown, scope: FleetScope, id: string, reaches?: PartyReach): Promise<boolean> {
     const found = this.seed.partiesWithDocument?.[id];
-    return Boolean(found && same(found, scope));
+    return Boolean(found && same(found, scope)) && reaches?.({ id }) !== false;
   }
 }
 

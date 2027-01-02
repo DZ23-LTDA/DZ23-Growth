@@ -171,7 +171,7 @@ describe('F4-C2: rotas', () => {
     const { send, events } = await buildFixture();
     const empty = await send('financeiro-1', 'GET', `${REGIME}?on=2026-12-10`);
     expect(empty.statusCode, empty.body).toBe(200);
-    expect(data(empty)).toMatchObject({ profile: null, versions: [], missing: { code: 'FISCAL_PROFILE_MISSING' } });
+    expect(data(empty)).toMatchObject({ profile: null, versions: [], missing: { code: 'FISCAL_PROFILE_MISSING' }, chargeStartsOn: '2027-03-01' });
     expect(data(empty).missing.message).toContain('Configure o regime tributário');
 
     const body = { idempotencyKey: key(), regime: 'simples_nacional', validFrom: '2026-01-01', reason: 'Cadastro SINTETICO' };

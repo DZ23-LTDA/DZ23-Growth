@@ -72,6 +72,23 @@ describe("mobile business lists", () => {
     expect(onDelete).toHaveBeenCalledWith("member-2");
   });
 
+  it("locks the accountant role for whoever is not the owner, but still allows blocking or removing the person; giving access back is up to the owner", () => {
+    const member = { id: "member-3", name: "Bia Contábil", email: "bia@example.com", role: "Contador" } as const;
+    const list = (canChangeAccountant: boolean, status: "Ativo" | "Bloqueado" = "Ativo") => (
+      <TeamMemberMobileList members={[{ ...member, status }]} roles={["Atendente", "Contador"]} canChangeAccountant={canChangeAccountant} savingId={null} onRoleChange={vi.fn()} onStatusChange={vi.fn()} onDelete={vi.fn()} />
+    );
+    const { rerender } = render(list(false));
+    const [role, status] = screen.getAllByRole("combobox");
+    expect(role).toBeDisabled();
+    expect(role).toHaveTextContent("Contador");
+    expect(status).toBeEnabled();
+    expect(screen.getByRole("button", { name: /remover da equipe/i })).toBeEnabled();
+    rerender(list(false, "Bloqueado"));
+    expect(screen.getAllByRole("combobox")[1]).toBeDisabled();
+    rerender(list(true, "Bloqueado"));
+    for (const field of screen.getAllByRole("combobox")) expect(field).toBeEnabled();
+  });
+
   // F5-L1: as listas móveis do caminho antigo do caixa (reais) saíram com ele. A tela do caixa (D7) mostra as vendas do turno
   // pela ShiftSalesList (centavos do servidor, cancelar com motivo e prévia; src/features/pos/ShiftSalesList.test.tsx) e
   // sangria/suprimento como eventos do turno (src/features/pos/ShiftHistory.test.tsx); 390 px no aceite da D7 e da J1.

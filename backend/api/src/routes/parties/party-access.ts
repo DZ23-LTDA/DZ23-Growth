@@ -1,4 +1,5 @@
 import { decideAccess } from '../../access-control/access-policy.js';
+import { assertRecordDecision } from '../../access-control/record-access.js';
 
 import type { AccessDenialCode, AccessTarget } from '../../access-control/access-policy.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
@@ -73,6 +74,12 @@ export function decidePartyView(actorId: string, access: EffectiveAccess, party:
     first ??= denied(decision.code, resource, 'view');
   }
   return first!;
+}
+
+/** Aplica a decisão sobre uma pessoa já lida pela regra única dos registros: quem não a vê recebe o 404 da rota. */
+export function assertPartyDecision(actorId: string, access: EffectiveAccess, party: PartyAccessSubject, decision: PartyAccessDecision, notFound: () => Error): void {
+  if (decision.allowed) return;
+  assertRecordDecision({ decision, target: decision.target, visible: () => decidePartyView(actorId, access, party).allowed, notFound });
 }
 
 export function decidePartyCreate(actorId: string, access: EffectiveAccess, roles: readonly PartyRole[]): PartyAccessDecision {

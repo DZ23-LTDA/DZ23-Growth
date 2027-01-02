@@ -12,9 +12,10 @@
  * NF-e (`nfeProc`/`NFe` → `infNFe` → `total` → `IBSCBSTot`); XML recusado → `null`.
  */
 
-import { NO_REFORM_TAXES, outsideTaxesCents, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { NO_REFORM_TAXES, outsideTaxesCents } from '../../../../shared/src/acquisition-reform.js';
 import { toCents } from '../../../../shared/src/money.js';
 import { NFE_XML_ROOTS, tryParseFiscalXmlTree } from '../archive/xml-inspector.js';
+import { reformCharges } from '../tax-rules/index.js';
 
 import type { NoteAmountDue, ReformItemTaxes } from '../../../../shared/src/acquisition-reform.js';
 import type { FiscalReformTaxes } from '../issuance/fiscal-document.types.js';
@@ -141,14 +142,14 @@ export function composedNoteTotalCents(facts: NfeReformFacts): number | null {
 }
 
 /**
- * O valor devido ao fornecedor. Emissão até 31/12/2026: `vnf` (vale o total da nota, como sempre). De 01/01/2027 em diante: o `vNFTot`;
+ * O valor devido ao fornecedor. Emissão antes do início da cobrança (`REFORM_CHARGE_SINCE`): `vnf` (vale o total da nota; CBS e IBS são de teste). Depois: o `vNFTot`;
  * sem ele (ou zerado com valor na nota), vNF + impostos por fora, marcado `calculado`. Nunca o vNF puro. `issuedOn` = a data que vale
  * quando o XML não traz `dhEmi`. Nulo = 2027 e o XML não dá para somar (campo ruim ou sem vNF).
  */
 export function noteAmountDue(facts: NfeReformFacts, issuedOn: string | null): NoteAmountDue | null {
   const date = facts.issuedOn ?? issuedOn;
   if (date === null) return null;
-  if (!usesReformCost(date)) return { source: 'vnf', cents: null };
+  if (!reformCharges(date)) return { source: 'vnf', cents: null };
   if (facts.invalidField !== null) return null;
   const composed = composedNoteTotalCents(facts);
   if (facts.totals.noteTotalCents !== null && (facts.totals.noteTotalCents > 0 || composed === 0)) return { source: 'vnftot', cents: facts.totals.noteTotalCents };

@@ -104,6 +104,8 @@ export interface DocSpec {
   destinatario?: 'pj' | 'pf' | 'exterior' | 'nao_identificado';
   ufDestino?: string;
   pagamentos?: Array<{ forma: string; valorCents: number; vencimento?: string }>;
+  /** CFOP de todos os itens de produto; padrão: 5102 (venda no estado). Exterior, outra UF e devolução têm o seu (MOC 7.0, Anexo I, I08). */
+  cfop?: string;
   semIdentificacao?: boolean;
 }
 
@@ -117,7 +119,7 @@ export function dz23Documento(spec: DocSpec = {}): Doc {
   const modelo = spec.modelo ?? 'nfe';
   const servico = modelo === 'nfse' || modelo === 'nfse_nacional';
   const especificacao = spec.itens ?? (servico ? [{ quantidade: '1', unitario: 150_000, desconto: 0, servico: { lc116: '0107', nbs: '115021000', issPpm: 20_000 } }] : ITENS_PADRAO);
-  const itens = especificacao.map((entry, index) => item(index + 1, entry));
+  const itens = especificacao.map((entry, index) => ({ ...item(index + 1, entry), ...(spec.cfop !== undefined && !entry.servico ? { cfop: spec.cfop } : {}) }));
   const tot = totals(itens, servico);
   const destino = spec.destinatario ?? 'pj';
   const ufDestino = destino === 'exterior' ? 'EX' : spec.ufDestino ?? 'SP';

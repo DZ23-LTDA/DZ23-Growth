@@ -3,10 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { applyNationalTaxRules, readNationalTaxRulesFile } from '../api/src/fiscal/tax-rules/index.js';
+import { applyNationalTaxRules, readNationalTaxRulesFile, readTaxRuleFiles } from '../api/src/fiscal/tax-rules/index.js';
 import { ORIGINALS_DIR, stubCatalog } from './helpers/regras-originais.js';
 
 import type { CatalogClient } from '../api/src/fiscal/tax-rules/index.js';
@@ -82,6 +83,31 @@ describe('F4-C1: loader das regras nacionais', () => {
       .rejects.toMatchObject({ code: 'TAX_RULE_SOURCE_HASH_MISMATCH' });
   });
 
+  it('o original pode vir compactado; o SHA-256 conferido é o do arquivo aberto', async () => {
+    const pasta = join(dir, 'compactados');
+    await mkdir(join(pasta, 'regras-fiscais'), { recursive: true });
+    const guarda = (bytes: Buffer) => writeFile(join(pasta, 'regras-fiscais', 'ato-SINTETICO.htm.gz'), bytes);
+    const path = await writeRules('compactado.json', [rule()]);
+    await guarda(gzipSync(DOCUMENT));
+    expect((await readNationalTaxRulesFile(path, { originalsDirectory: pasta })).rules).toHaveLength(1);
+    for (const bytes of [gzipSync(Buffer.from('outro texto')), Buffer.from('isto não é gzip'), gzipSync(Buffer.alloc(33 * 1024 * 1024))]) {
+      await guarda(bytes);
+      await expect(readNationalTaxRulesFile(path, { originalsDirectory: pasta })).rejects.toMatchObject({ code: 'TAX_RULE_SOURCE_HASH_MISMATCH' });
+    }
+  });
+
+  it('documento que não pode ser publicado passa só pela lista, com o mesmo SHA-256, e sai na resposta', async () => {
+    const pasta = join(dir, 'fora');
+    await mkdir(pasta, { recursive: true });
+    const lista = (sha256: string) => writeFile(join(pasta, 'fora-do-repositorio.json'), JSON.stringify({ 'regras-fiscais/ato-SINTETICO.htm': { sha256, motivo: 'SINTETICO' } }));
+    const path = await writeRules('fora.json', [rule()]);
+    await lista(DOCUMENT_SHA);
+    expect((await readTaxRuleFiles([path], { originalsDirectory: pasta })).withoutOriginal).toEqual(['regras-fiscais/ato-SINTETICO.htm']);
+    expect((await readTaxRuleFiles([path], { originalsDirectory: originals })).withoutOriginal).toEqual([]);
+    await lista('0'.repeat(64));
+    await expect(readTaxRuleFiles([path], { originalsDirectory: pasta })).rejects.toMatchObject({ code: 'TAX_RULE_SOURCE_HASH_MISMATCH' });
+  });
+
   it('recusa regra oficial sem arquivo guardado, arquivo ausente ou fora da pasta dos originais', async () => {
     await expect(readNationalTaxRulesFile(await writeRules('sem.json', [rule({ documentFile: null })]), { originalsDirectory: originals }))
       .rejects.toMatchObject({ code: 'TAX_RULE_CATALOG_INVALID' });
@@ -132,14 +158,14 @@ describe('F4-C1: loader das regras nacionais', () => {
     const client: CatalogClient = {
       async query(text, values = []) {
         statements.push({ text, values });
-        if (text.includes('FROM public.fiscal_tax_rules WHERE rule_id = $1')) return { rows: stored ? [stored] : [] };
+        if (text.includes('FROM public.fiscal_tax_rules WHERE rule_id = $1')) return { rows: stored?.rule_id === values[0] ? [stored] : [] };
         if (text.startsWith('SELECT DISTINCT rule_id')) return { rows: [{ rule_id: 'sintetico.pis.lucro-real' }, { rule_id: 'regra.antiga' }] };
         return { rows: [] };
       },
     };
     const file = await readNationalTaxRulesFile(await writeRules('carga.json', [rule()]), { originalsDirectory: originals });
     const first = await applyNationalTaxRules(client, file, 'teste:SINTETICO');
-    expect(first).toEqual({ inserted: ['sintetico.pis.lucro-real'], corrected: [], unchanged: [], orphans: ['regra.antiga'] });
+    expect(first).toEqual({ inserted: ['sintetico.pis.lucro-real'], corrected: [], unchanged: [], retired: [], orphans: ['regra.antiga'] });
 
     const content = file.rules[0]!.content;
     stored = {
@@ -172,9 +198,10 @@ describe('F4-C1: loader das regras nacionais', () => {
         if (entry.content.source.status === 'oficial') expect(entry.documentFile).toMatch(/^regras-fiscais\//u);
         // Nada de domínio fora da lista oficial da K1 nem de alíquota sem fonte.
         // F4-C3: + Senado (texto das Resoluções 22/1989 e 13/2012) e normas da RFB (INs 1.234/2012 e 2.110/2022), K3.
+        // R27-B1: + fazendas de PR e SP (CBS e IBS na base do ICMS é regra de cada estado).
         if (entry.content.source.url) {
           expect(entry.content.source.url)
-            .toMatch(/^https:\/\/(www\.(planalto\.gov\.br|nfe\.fazenda\.gov\.br|gov\.br|confaz\.fazenda\.gov\.br|cgibs\.gov\.br)|legis\.senado\.leg\.br|normasinternet2\.receita\.fazenda\.gov\.br)\//u);
+            .toMatch(/^https:\/\/(www\.(planalto\.gov\.br|nfe\.fazenda\.gov\.br|gov\.br|confaz\.fazenda\.gov\.br|cgibs\.gov\.br|fazenda\.pr\.gov\.br)|legislacao\.fazenda\.sp\.gov\.br|legis\.senado\.leg\.br|normasinternet2\.receita\.fazenda\.gov\.br)\//u);
         }
         if (entry.content.source.status === 'pendente_fonte') expect(entry.content.ratePpm).toBeNull();
       }

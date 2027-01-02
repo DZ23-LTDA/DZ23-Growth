@@ -62,6 +62,14 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("PEND-218: a margem da mercadoria aparece ao lado da gerencial, cada uma com a sua explicação e um exemplo", () => {
+    renderWithProviders(<ReportResultBody result={sinteticoResult({ totals: { margem_bruta_gerencial_bp: 7000, margem_mercadoria_bp: 4000 }, limitations: [] })} />);
+    const [gerencial, mercadoria] = screen.getAllByRole("note");
+    expect(gerencial).toHaveTextContent(/veja também a Margem da mercadoria/u);
+    expect(mercadoria).toHaveTextContent(/sem serviço, frete nem outros custos.*40 % aqui e 70 % na Margem bruta gerencial/u);
+    expect(screen.getByTestId("relatorio-totais")).toHaveTextContent(/Margem bruta gerencial.*70.*Margem da mercadoria.*40/su);
+  });
+
   it("J2-D23: a coluna de mês sai como MM/AAAA, na ordem que o servidor mandou; mês vazio continua um traço", () => {
     renderWithProviders(<ReportResultBody result={sinteticoResult({
       columns: [{ key: "mes", label: "Mês da emissão", kind: "mes" }], rows: [{ mes: "2025-12" }, { mes: "2026-01" }, { mes: null }], totals: {}, reconciliation: [],
@@ -121,6 +129,17 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
       expect(screen.getByRole("group", { name: label })).toHaveTextContent(text);
     }
     expect(screen.getByTestId("relatorio-totais").textContent).not.toMatch(/Cents|Milli|vendasVendas|vendasPdv/u);
+  });
+
+  it("o aviso do período aparece à vista, fora do trecho que abre e fecha; sem aviso, nada", () => {
+    const text = "O faturamento passou a incluir R$ 100,00 em 11/2026 (1 venda).";
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ notices: [text] })} />);
+    const note = screen.getByText(text);
+    expect(note).toHaveAttribute("role", "note");
+    expect(note.closest("details")).toBeNull();
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult()} />);
+    expect(screen.queryByText(/passou a incluir/u)).not.toBeInTheDocument();
   });
 
   it("parcial, conferência com diferença, 'sem base' e 'Restrito ao seu perfil' vêm do servidor", () => {

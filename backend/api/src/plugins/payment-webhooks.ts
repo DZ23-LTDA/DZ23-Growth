@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 
 import { z } from 'zod';
 
-import { requireAccess } from '../access-control/require-access.js';
+import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { DrizzleFinanceLedgerRepository, FinanceLedgerService, postgresFinanceLedgerDeps } from '../finance/ledger/index.js';
@@ -53,6 +53,9 @@ import type {
  *   POST /api/webhooks/pix/:hookToken/:kind    idem, com o sufixo que o padrão do BCB acrescenta (pix | rec | cobr)
  *   GET  /api/finance/unapplied-payments       ?status&page&pageSize                       finance_receivables: aprovar
  *   POST /api/finance/unapplied-payments/:id/resolve { resolution, installmentId?, note? } finance_receivables: aprovar
+ *   GET  /api/finance/payment-notices/stopped   avisos de pagamento sem baixa                 finance_receivables: aprovar
+ *   POST /api/finance/payment-notices/:chargeId/retry { }  pergunta de novo ao provedor        finance_receivables: aprovar
+ *   POST /api/finance/refund-notices/:noticeId/retry { checked? } registra de novo um estorno avisado finance_receivables: aprovar
  *   POST /api/finance/pix/webhook               {}  registra a URL do aviso no PSP Pix       finance_setup: editar
  *
  * Público: verificação ANTES de gravar qualquer coisa (inválido → 400 sem detalhe; token do Pix desconhecido
@@ -97,6 +100,9 @@ const resolveBody = z.object({
   installmentId: UUID.optional(),
   note: z.string().trim().max(500).optional(),
 }).strict();
+const noticeParams = z.object({ chargeId: z.string().max(100) }).strict();
+const refundParams = z.object({ noticeId: z.string().max(100) }).strict();
+const refundRetryBody = z.object({ checked: z.boolean().optional() }).strict().optional();
 const emptyBody = z.object({}).strict().optional();
 
 /* ------------------------------------------------------------------------------------------------
@@ -125,7 +131,7 @@ const ok = (description: string) => ({ description, type: 'object', additionalPr
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PAYMENT_WEBHOOK_SIGNATURE_INVALID'], 'Pedido inválido ou aviso recusado (sem detalhe; nada gravado)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'FINANCE_SCOPE_DENIED'], 'O perfil não permite a ação');
-const E404 = errorEnvelope(404, ['ROUTE_NOT_FOUND', 'UNAPPLIED_PAYMENT_NOT_FOUND', 'FINANCE_INSTALLMENT_NOT_FOUND'], 'Inexistente, de outra empresa ou token do aviso desconhecido');
+const E404 = errorEnvelope(404, ['ROUTE_NOT_FOUND', 'UNAPPLIED_PAYMENT_NOT_FOUND', 'PAYMENT_NOTICE_NOT_FOUND', 'FINANCE_INSTALLMENT_NOT_FOUND'], 'Inexistente, de outra empresa ou token do aviso desconhecido');
 const E409 = errorEnvelope(409, ['UNAPPLIED_PAYMENT_ALREADY_RESOLVED', 'INSTALLMENT_NOT_OPEN', 'PAYMENT_WEBHOOK_NO_ACCOUNT'], 'Situação não permite');
 const E413 = errorEnvelope(413, ['PAYMENT_WEBHOOK_PAYLOAD_TOO_LARGE'], 'Aviso maior que 256 KB');
 const E422 = errorEnvelope(422, ['UNAPPLIED_INSTALLMENT_REQUIRED', 'UNAPPLIED_INSTALLMENT_NOT_ALLOWED', 'UNAPPLIED_REFUND_NOT_APPLICABLE', 'UNAPPLIED_AMOUNT_EXCEEDS_DUE'], 'Regra da resolução');
@@ -161,6 +167,29 @@ const schemas = {
     params: { type: 'object', properties: { id: { type: 'string', description: 'UUID' } } },
     response: { 200: ok('{ unappliedPayment }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
   },
+  stoppedNotices: {
+    tags: ['finance'], security, summary: 'Avisos de pagamento parados ou falhando (o provedor avisou e a baixa não saiu) e estornos avisados sem registro',
+    description: 'Só cobranças ainda em aberto, as mais antigas primeiro (até 200). Cada item: chargeId, state (parado = o prazo acabou; tentando = a rotina volta sozinha), '
+      + 'reason (sem_resposta|sem_conta|sem_credencial|nao_confirmado|falha), amountCents, payerName, description, firstNoticeAt, attempts, nextCheckAt. '
+      + 'refunds: estornos avisados e ainda não registrados, com id, chargeId, reason (sem_valor = estorno parcial sem o valor; em_processamento = o provedor ainda não concluiu; sem_resposta|sem_credencial|falha), amountCents '
+      + '(null = valor ainda não informado), chargeAmountCents, payerName, description, receivedAt, attempts, overdue (7 dias sem o valor). Exige finance_receivables: aprovar.',
+    response: { 200: ok('{ items, refunds }'), 401: E401, 403: E403 },
+  },
+  retryNotice: {
+    tags: ['finance'], security, summary: 'Pergunta de novo ao provedor por um aviso de pagamento parado',
+    description: 'Corpo vazio. Não lança valor: confere a cobrança no provedor e, se ele confirmar, dá a baixa de sempre (uma por cobrança). Repetir é seguro. '
+      + 'O pedido fica na trilha. Devolve { state: pago|encerrado|parado|tentando, reason }. Exige finance_receivables: aprovar.',
+    params: { type: 'object', properties: { chargeId: { type: 'string', description: 'UUID da cobrança' } } },
+    response: { 200: ok('{ state, reason }'), 400: E400, 401: E401, 403: E403, 404: E404, 503: E503 },
+  },
+  retryRefund: {
+    tags: ['finance'], security, summary: 'Registra de novo um estorno avisado pelo provedor',
+    description: 'Corpo { checked? }. Só entra o que falta para o total já estornado no provedor; estorno parcial que veio sem valor pergunta ao provedor. Repetir é seguro. '
+      + 'checked: true encerra o aviso sem valor de quem conferiu no provedor, só depois de 7 dias (antes, 409). '
+      + 'O pedido fica na trilha. Devolve { state: registrado|pendente, reason }. Exige finance_receivables: aprovar.',
+    params: { type: 'object', properties: { noticeId: { type: 'string', description: 'UUID do aviso de estorno' } } },
+    response: { 200: ok('{ state, reason }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
+  },
   pixSetup: {
     tags: ['finance'], security, summary: 'Liga o aviso de Pix recebido no PSP da empresa (gera um token novo e revoga o anterior)',
     description: 'Sem corpo. Registra {APP_PUBLIC_URL}/api/webhooks/pix/<token> no PSP (Pix, recorrência e cobrança recorrente); o token não é devolvido. Exige finance_setup: editar.',
@@ -184,7 +213,8 @@ function sessionOf(request: FastifyRequest, permission: Permission): { scope: Fi
 function accessFirst(resource: 'finance_receivables' | 'finance_setup', action: 'approve' | 'edit', permission: Permission) {
   return async (request: FastifyRequest): Promise<void> => {
     sessionOf(request, permission);
-    await requireAccess(request, { resource, action });
+    // Dinheiro que entrou sem título não tem dono: "só os seus" não alcança.
+    await (resource === 'finance_receivables' ? requireCompanyWideAccess : requireAccess)(request, { resource, action });
   };
 }
 
@@ -376,6 +406,37 @@ export async function registerPaymentWebhookRoutes(app: FastifyInstance, depende
       },
     }, session.scope, id, { resolution: body.resolution, ...(body.installmentId ? { installmentId: body.installmentId } : {}), ...(body.note ? { note: body.note } : {}) });
     return successResponse({ unappliedPayment }, request.id);
+  });
+
+  /** Quem pediu, com a trilha da requisição (sem trilha registrada, nada é feito). */
+  const personOf = (request: FastifyRequest, actorId: string) => {
+    const hook = auditHook(request, sink());
+    return { actorId, audit: async (event: Parameters<typeof hook>[0][number], tx: unknown) => {
+      if (!sink()) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+      await hook([event], tx as Parameters<typeof hook>[1]);
+    } };
+  };
+
+  app.get('/api/finance/payment-notices/stopped', { schema: schemas.stoppedNotices, preValidation: accessFirst('finance_receivables', 'approve', 'workspace:data:read') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    const service = serviceFor(request);
+    return successResponse({ items: await service.listStoppedNotices(session.scope), refunds: await service.listRefundNotices(session.scope) }, request.id);
+  });
+
+  app.post('/api/finance/payment-notices/:chargeId/retry', { schema: schemas.retryNotice, config: writeConfig,
+    preValidation: accessFirst('finance_receivables', 'approve', 'workspace:data:write') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const { chargeId } = noticeParams.parse(request.params ?? {});
+    emptyBody.parse(request.body ?? undefined);
+    return successResponse(await serviceFor(request).retryStoppedNotice(personOf(request, session.actorId), session.scope, chargeId), request.id);
+  });
+
+  app.post('/api/finance/refund-notices/:noticeId/retry', { schema: schemas.retryRefund, config: writeConfig,
+    preValidation: accessFirst('finance_receivables', 'approve', 'workspace:data:write') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const { noticeId } = refundParams.parse(request.params ?? {});
+    const checked = refundRetryBody.parse(request.body ?? undefined)?.checked === true;
+    return successResponse(await serviceFor(request).retryRefundNotice(personOf(request, session.actorId), session.scope, noticeId, { checked }), request.id);
   });
 
   app.post('/api/finance/pix/webhook', { schema: schemas.pixSetup, config: writeConfig,

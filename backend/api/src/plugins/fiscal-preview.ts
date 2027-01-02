@@ -4,7 +4,9 @@ import { requireAccess, requireCompanyWideAccess } from '../access-control/requi
 import { successResponse } from '../core/responses.js';
 import { EstablishmentError, EstablishmentService, postgresEstablishmentBackend } from '../establishments/index.js';
 import { PostgresFiscalReferenceRepository } from '../fiscal-reference/fiscal-reference.repository.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { FiscalProfileService, OPERATION_PURPOSES, postgresFiscalProfileBackend } from '../fiscal/profile/index.js';
+import { gateTaxpayerOf } from '../fiscal/release-gates/index.js';
 import { fiscalCodeLookupFromRepository } from '../fiscal/tax-engine/engine-ports.js';
 import {
   FISCAL_PREVIEW_ERROR_CODES,
@@ -139,7 +141,7 @@ const accessFirst = (resource: AccessResource, action: AccessAction) => async (r
 const processClock: TaxClock = { now: () => new Date() };
 
 /** Contexto padrão (Postgres): estabelecimento (A3), perfil e regra de operação (C2). */
-export function postgresFiscalPreviewContext(app: FastifyInstance, clock: TaxClock): FiscalPreviewContext {
+export function postgresFiscalPreviewContext(app: Pick<FastifyInstance, 'database'>, clock: TaxClock): FiscalPreviewContext {
   const establishments = new EstablishmentService(postgresEstablishmentBackend(app.database));
   const profiles = new FiscalProfileService({ backend: postgresFiscalProfileBackend(app.database), clock });
   return {
@@ -158,7 +160,7 @@ export function postgresFiscalPreviewContext(app: FastifyInstance, clock: TaxClo
 }
 
 /** Serviço da prévia com as dependências do banco (também usado pelo compositor da emissão, na junção). */
-export function defaultFiscalPreviewService(app: FastifyInstance, clock: TaxClock = processClock): FiscalPreviewService {
+export function defaultFiscalPreviewService(app: Pick<FastifyInstance, 'database'>, clock: TaxClock = processClock): FiscalPreviewService {
   const references = new PostgresFiscalReferenceRepository(app.database);
   return new FiscalPreviewService({
     context: postgresFiscalPreviewContext(app, clock),
@@ -181,13 +183,18 @@ function view(preview: FiscalPreview) {
 export async function registerFiscalPreviewRoutes(app: FastifyInstance, dependencies: FiscalPreviewPluginDependencies = {}): Promise<void> {
   const clock = dependencies.clock ?? processClock;
   const service = dependencies.service ?? defaultFiscalPreviewService(app, clock);
+  const releaseNotice = releaseNotices(app.database, clock);
 
   app.post('/api/fiscal/preview', { schema: schemas.preview, preValidation: accessFirst('fiscal', 'create') }, async (request) => {
     const scope = sessionOf(request);
     const body = previewBody.parse(request.body);
     const preview = await service.preview(scope, { establishmentId: body.establishmentId, model: body.type, purpose: body.purpose, factDate: body.factDate,
       draft: body.draft });
-    return successResponse({ preview: view(preview) }, request.id);
+    // R-27-25: a nota que a trava vai recusar avisa já na prévia (a simulação, que só confere regras, não).
+    const notices = await releaseNotice(scope, { establishmentId: preview.establishmentId, model: preview.model, purpose: preview.purpose === 'remessa' ? 'normal' : preview.purpose,
+      factDate: body.purpose === 'devolucao' || body.purpose === 'complementar' ? body.draft.originalFactDate ?? preview.factDate : preview.factDate,
+      taxpayer: gateTaxpayerOf(preview.input.emitter.profile), environment: preview.input.emitter.profile.emissionEnvironment });
+    return successResponse({ preview: { ...view({ ...preview, warnings: [...notices, ...preview.warnings] }), ...blockedBy(notices) } }, request.id);
   });
 
   app.post('/api/fiscal/simulation', { schema: schemas.simulation, preValidation: accessFirst('fiscal_setup', 'view') }, async (request) => {

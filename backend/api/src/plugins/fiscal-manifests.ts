@@ -8,6 +8,7 @@ import { successResponse } from '../core/responses.js';
 import { fiscalReferenceMunicipalityNames } from '../fiscal/dce/index.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
 import { notConnectedFiscalProviders, postgresFiscalIssuanceBackend } from '../fiscal/issuance/index.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import {
   MANIFEST_CARGO_TYPES,
   MANIFEST_CARGO_UNITS,
@@ -24,6 +25,7 @@ import {
 import { transportEmitterChoice } from '../fiscal/transport/carrier-settings.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -258,6 +260,7 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
   const backend = dependencies.backend ?? (postgresManifestBackend(app.database,
     fiscalReferenceMunicipalityNames(new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(app.database) }))) as unknown as ManifestBackend<unknown>);
   const service = new ManifestService({ backend, clock });
+  const releaseNotice = releaseNotices(app.database, clock);
   const documents = dependencies.documents ?? (postgresFiscalIssuanceBackend(app.database) as FiscalIssuanceBackend<unknown>);
   const providers = (): FiscalProviderResolver => dependencies.providers
     ?? (app.hasDecorator('fiscalProviders') ? app.fiscalProviders.router as unknown as FiscalProviderResolver : notConnectedFiscalProviders);
@@ -278,6 +281,7 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
   };
   const manifestCtx = async (request: FastifyRequest, session: Session, action: AccessAction): Promise<ManifestActorContext> => ({
     ...session.scope, actorId: session.actorId, ownOnly: await ownOnlyFor(request, action), audit: writer(request),
+    reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
   });
   const fiscalCtx = async (request: FastifyRequest, session: Session, action: AccessAction): Promise<FiscalActorContext> => ({
     ...session.scope, actorId: session.actorId, actorKind: 'pessoa', requestId: request.id, ownOnly: await ownOnlyFor(request, action), audit: writer(request),
@@ -326,7 +330,10 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
     // FIX-O15: o mesmo leitor do cofre do open_notas_br da emissão (capacidades, ONB-T29), perguntado fora da transação da prévia.
     const emitter = dependencies.emitter ?? (app.hasDecorator('fiscalProviders')
       ? transportEmitterChoice(app.fiscalProviders, { warn: (payload) => app.log.warn(payload, 'fiscal.capacidades.rntrc_indisponivel') }) : undefined);
-    return successResponse(await previewMdfeIssue(backend, ctx, idOf(request), emitter ? { emitter } : {}), request.id);
+    const preview = await previewMdfeIssue(backend, ctx, idOf(request), emitter ? { emitter } : {});
+    // R-27-25: `taxpayer: null` como na emissão, que não tem perfil no MDF-e.
+    const warnings = await releaseNotice(session.scope, { establishmentId: preview.establishmentId, model: 'mdfe', purpose: 'normal', factDate: preview.factDate, taxpayer: null });
+    return successResponse({ ...preview, warnings, ...blockedBy(warnings) }, request.id);
   });
 
   app.get('/api/fiscal/v2/documents/:id/mdfe', { schema: schemas.status, preValidation: accessFirst('view') }, async (request) => {

@@ -196,8 +196,8 @@ install -m 0600 -o root -g root <pasta>/apagamentos.jsonl <pasta>/apagamentos.js
 | a parada informada é anterior ao último apagamento conhecido | a hora está errada: descubra a certa. Se o apagamento é desta recuperação (um registro mais antigo foi usado antes), use a hora que a resposta mostra e junte `--janela-conferida "<seu nome>"`, depois de conferir que nada foi apagado por fora |
 | o registro é de outro sistema, ou não diz de qual é | traga o arquivo certo |
 | não há registro neste caminho | procure nas cópias de fora; se ele não existe, veja "Sem registro nenhum" |
-| a cópia, ou o registro, é de antes de o sistema anotar as senhas e os vínculos | veja "Sem o encerramento": com o nome de quem conferiu, abre, e todas as senhas caem |
-| `empresasSemAdministrador`: quem administrava saiu, e quem entrou no lugar não está na cópia | não impede a liberação. Antes de abrir ao público, a Administração Master chama de novo quem administra cada uma |
+| a cópia, ou o registro, é de antes de o sistema anotar as senhas, os vínculos, os papéis e os aplicativos | veja "Sem o encerramento": com o nome de quem conferiu, abre, e todas as senhas caem |
+| `empresasSemAdministrador`: quem administrava saiu ou mudou de papel, e quem entrou no lugar não está na cópia | não impede a liberação. Antes de abrir ao público, a Administração Master chama de novo quem administra cada uma |
 | processo aberto segura um dado (`pendentes`) | suba só a API, encerre o processo no cadastro do cliente, pare a API e repita |
 
 **Só a API** quer dizer: sem acesso do público, sem rotinas e sem timer, usada por quem
@@ -213,38 +213,80 @@ clientes disso antes de abrir ao público:
 | --- | --- | --- |
 | senha trocada depois da cópia | nem a antiga nem a nova valem | a pessoa cria outra em "Esqueci a senha", pelo e-mail |
 | pessoa que saiu de uma empresa depois da cópia | suspensa: não entra nela | quem administra a empresa decide: remover ou reativar |
+| pessoa que mudou de papel ou de perfil de acesso depois da cópia | suspensa, com o menor papel (só leitura) | quem administra a empresa escolhe o papel e a reativa |
+| perfil de acesso que a empresa mudou depois da cópia | sem permissão nenhuma: quem o usa não vê nada | quem administra a empresa marca as permissões de novo e grava |
+| aplicativo autenticador desligado depois da cópia | continua desligado | a pessoa liga de novo em Segurança, se quiser |
+| aplicativo autenticador trocado depois da cópia | continua pedindo o código, e nenhum dos dois aplicativos vale | a pessoa pede a liberação na tela de entrada |
+| aplicativo autenticador ligado pela primeira vez depois da cópia | a senha da cópia não vale | a pessoa cria outra pelo e-mail e liga o aplicativo de novo |
+| o mesmo, para dono, administrador e Administração Master | nem a senha nem o Google entram | a pessoa abre o link de "Esqueci a senha", que prova o e-mail, e ativa a proteção antes de usar o sistema |
 | chave de acesso | suspensa | a pessoa entra com a senha (e o código do aplicativo, se usa) e a reativa em Segurança, com o aparelho |
 | sessão aberta | encerrada | entrar de novo |
 | códigos de recuperação | deixam de valer | gerar outros em Segurança |
 | chave de API, também a das conexões de IA | desligada | o dono liga, uma a uma, as que reconhece |
 | convite e link de redefinir senha | cancelados | enviar outro |
+| pedido de recuperação do segundo fator ainda aberto | cancelado | a pessoa pede de novo na tela de entrada |
 | link de documento e de orçamento | cancelados | enviar outro |
 | avisos no navegador | desligados | ligar de novo |
 
-Ninguém fica sem entrar. Sem senha, a pessoa cria uma pelo link "Esqueci a senha". Sem o
-aplicativo autenticador, inclusive quem trocou de aparelho depois da cópia, pede a
-liberação na tela de entrada, e a Administração Master confere quem é.
+Quem recebe e-mail na caixa da conta sempre volta a entrar. Sem senha, a pessoa cria uma pelo
+link "Esqueci a senha". Sem o aplicativo autenticador, inclusive quem trocou de aparelho
+depois da cópia, pede a liberação na tela de entrada, e a Administração Master confere quem é.
+
+**Dono único que perdeu a caixa de e-mail.** Se a senha dele caiu e o Google foi recusado, só o
+link enviado à caixa devolve o acesso, e hoje o sistema não tem caminho seguro para trocar o
+e-mail da conta: não há tela nem comando. O que fazer:
+
+1. Confira por telefone ou vídeo se a pessoa é mesmo o dono.
+2. Peça a ela que recupere a caixa com quem a fornece. Se o endereço é do domínio da empresa,
+   quem administra o domínio pode criar a mesma caixa de novo.
+3. Com a caixa de volta, a pessoa usa "Esqueci a senha".
+
+Se a caixa não tem volta, a pessoa fica sem entrar. Registre o caso e avise a dona do projeto:
+falta uma função no sistema. Não troque o e-mail direto no banco, não marque o e-mail como
+provado e não use `--manter` para contornar. Os dados da empresa continuam guardados.
+
+Ninguém libera a si mesmo. Se quem trocou o aplicativo é a única pessoa da Administração
+Master, quem opera o servidor confere com ela, por telefone ou vídeo, e roda
+`npm run platform:owner:access-review -- --encerrar <id da conta> --operador "<nome>"`
+(sem argumentos, o comando lista as contas). Isso encerra tudo o que a cópia trouxe dela,
+a senha também: ela cria outra pelo e-mail e ativa a proteção de novo.
+
+Dono, administrador e Administração Master que ligaram o aplicativo depois da cópia aparecem
+nesse mesmo comando com `aguardaProvaDoEmail`. Fale com cada um antes de abrir ao público e
+registre a decisão. Nem `--manter` nem `--encerrar` dispensam o link do e-mail; quando a
+pessoa o usa, a conta sai sozinha dos pendentes.
+
+A prova do e-mail antes do Google vale só para estes três papéis: dono, administrador e
+Administração Master. As outras pessoas, mesmo com perfil de dinheiro ou contratos, voltam
+pelo Google sem ela, com o prazo normal para ativar a proteção.
 
 **Todas as senhas caem**, e não só as trocadas, quando o registro não prova o que mudou:
 não há registro, ele para mais de uma hora antes da parada, ou a cópia é de antes de o
-sistema anotar (migração `20261229000910`). A resposta mostra quantas e por quê em
-`todasAsSenhas`. Ninguém digita nada a mais: cada pessoa cria a sua pelo e-mail.
+sistema anotar (migração `20261229000960`). A resposta mostra quantas e por quê em
+`todasAsSenhas`. Ninguém digita nada a mais: cada pessoa cria a sua pelo e-mail. Nesse caso
+todo dono, administrador e Administração Master sem aplicativo na cópia também prova o e-mail
+antes de entrar pelo Google (`provasDeEmailPedidas` diz quantos), e
+o papel, o perfil e o aplicativo mudados depois do registro não têm como ser achados: confira
+por outro meio, como em "Sem o encerramento".
+
+A resposta diz em `acessosEncerrados` quantos voltaram com a cópia e foram encerrados, por
+tipo: `senha`, `vinculo_fim`, `papel`, `perfil`, `aplicativo_fim` (desligado) e
+`aplicativo_volta` (trocado ou ligado).
 
 **Conferência antes de abrir ao público:**
 
 1. Rode `conferir` com o mesmo registro. Com código `0`, nada do que ele conhece voltou:
-   nem dado apagado, nem senha antiga, nem quem saiu.
+   nem dado apagado, nem senha antiga, nem quem saiu, nem papel, perfil ou aplicativo de antes.
 2. Com só a API no ar, peça um link em "Esqueci a senha" para um e-mail seu e veja se ele
    chega: sem o envio de e-mail, quem teve a senha encerrada não entra.
 3. Resolva cada empresa de `empresasSemAdministrador`.
-4. Três coisas o registro não anota e voltam como estavam na cópia. Confira pelos e-mails e
-   atendimentos feitos desde ela: o papel e o perfil de acesso de quem continua na empresa,
-   o certificado trocado e a integração desligada.
+4. Duas coisas o registro não anota e voltam como estavam na cópia. Confira pelos e-mails e
+   atendimentos feitos desde ela: o certificado trocado e a integração desligada.
 
 **Sem o encerramento.** Rode o `reaplicar` do passo 3: ele refaz o que o registro tem e
 para em `conferindo`. Confira por outro meio (e-mails, atendimentos) o que mudou depois da
-última exportação: pedidos de apagamento, senhas trocadas e pessoas que saíram de uma
-empresa. Se houver algum, suba só a API, refaça cada um e pare a API (para a senha, a
+última exportação: pedidos de apagamento, senhas trocadas, pessoas que saíram de uma
+empresa ou mudaram de papel, perfis de acesso mudados e aplicativos trocados. Se houver algum, suba só a API, refaça cada um e pare a API (para a senha, a
 pessoa pede um link em "Esqueci a senha").
 Repita com `--janela-conferida "<nome de quem conferiu>"`. Se a última exportação for de
 mais de uma hora antes da parada, o comando pede também

@@ -14,14 +14,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
+import { fiscalFactDate } from '../../shared/src/fiscal-dates.js';
 import { InMemoryFiscalReferenceRepository } from '../../api/src/fiscal-reference/fiscal-reference.repository.js';
 import { FiscalProfileError } from '../../api/src/fiscal/profile/fiscal-profile.types.js';
-import { fiscalCodeLookupFromRepository } from '../../api/src/fiscal/tax-engine/index.js';
+import { bindTaxRuleResolver, calculateTaxes, fiscalCodeLookupFromRepository } from '../../api/src/fiscal/tax-engine/index.js';
+import { fiscalEngineDependencies } from '../../api/src/fiscal/tax-engine/preview.service.js';
 import { InMemoryTaxRuleRepository, createTaxRuleResolver } from '../../api/src/fiscal/tax-rules/index.js';
 
 import type { FiscalReferenceRow } from '../../api/src/fiscal-reference/fiscal-reference.repository.js';
 import type { FiscalProfileVersion, OperationRule } from '../../api/src/fiscal/profile/fiscal-profile.types.js';
-import type { FiscalCodeLookup } from '../../api/src/fiscal/tax-engine/index.js';
+import type { FiscalCodeLookup, TaxCalculationInput, TaxCalculationResult } from '../../api/src/fiscal/tax-engine/index.js';
 import type { FiscalPreviewContext } from '../../api/src/fiscal/tax-engine/preview.service.js';
 import type { TaxRuleResolver } from '../../api/src/fiscal/tax-rules/index.js';
 
@@ -68,9 +70,16 @@ export function catalogEntry(id: string): RawRule & { taxKind: string; ratePpm: 
   return entry as RawRule & { taxKind: string; ratePpm: number | null };
 }
 
-export function catalogRepository(): InMemoryTaxRuleRepository {
+/** O catálogo com o início da cobrança de CBS e IBS em outro dia: só as vigências dos dois arquivos mudam (o período que fica vazio some). */
+export function catalogStartingOn(day: string): RawRule[] {
+  const current = catalogEntry('nacional.cbs.referencia-2027').validFrom;
+  return catalogEntries().map((rule) => ({ ...rule, validFrom: rule.validFrom === current ? day : rule.validFrom, validTo: rule.validTo === current ? day : rule.validTo }))
+    .filter((rule) => rule.validTo === null || (rule.validFrom as string) < (rule.validTo as string));
+}
+
+export function catalogRepository(entries: RawRule[] = catalogEntries()): InMemoryTaxRuleRepository {
   const repository = new InMemoryTaxRuleRepository();
-  for (const { id, documentFile: _file, ...content } of catalogEntries()) repository.record(id, content, CATALOG_RECORDED_AT);
+  for (const { id, documentFile: _file, ...content } of entries) repository.record(id, content, CATALOG_RECORDED_AT);
   return repository;
 }
 
@@ -83,7 +92,7 @@ export function resolverOf(repository: InMemoryTaxRuleRepository, clock: string 
  * Tabelas oficiais de códigos (B1–B6)
  * ---------------------------------------------------------------------------------------------- */
 
-const CODE_TABLES = ['cfop', 'cst_icms', 'csosn', 'cst_ipi', 'cst_pis_cofins', 'ncm', 'cest', 'tipi', 'lc116', 'nbs', 'cclasstrib', 'cst_ibscbs'] as const;
+const CODE_TABLES = ['cfop', 'cst_icms', 'csosn', 'cst_ipi', 'cenq', 'cst_pis_cofins', 'ncm', 'cest', 'tipi', 'lc116', 'nbs', 'cclasstrib', 'cst_ibscbs'] as const;
 
 function splitCsvLine(line: string): string[] {
   const out: string[] = [];
@@ -258,6 +267,10 @@ export interface ScenarioRule {
   match?: Record<string, unknown>;
   mvaPpm?: number | null;
   baseReductionPpm?: number;
+  /** Etiquetas `efeito:*` da regra. */
+  etiquetas?: string[];
+  /** Por que a empresa decidiu assim. */
+  motivo?: string | null;
   validFrom?: string;
   validTo?: string | null;
   versoes?: Array<{ gravadaEm: string; ratePpm: number }>;
@@ -269,7 +282,10 @@ export interface ScenarioExpected {
   /** Data do fato gerador que o cenário espera (quando ela sai de `emitidoEm`). */
   dataFato?: string;
   itens: Array<{ itemId: string; cfop: string | null; rateio?: { freightCents: number; discountCents: number }; impostos: ScenarioLine[] }>;
-  totais: { produtos: number; documento: number; retido: number; liquidoEsperado: number; impostos: Record<string, number> };
+  /** `porFora` e `aPagar`: só quando há CBS e IBS cobrados (o motor não manda os campos nos outros casos). */
+  totais: { produtos: number; documento: number; porFora?: number; aPagar?: number; retido: number; liquidoEsperado: number; impostos: Record<string, number> };
+  /** Versão do motor; ausente = v1. */
+  motor?: string;
   avisos?: string[];
 }
 export interface ScenarioRefusal { code: string; taxKind: string | null; itemId: string | null; contem: string }
@@ -319,11 +335,54 @@ export function recordScenarioRules(repository: InMemoryTaxRuleRepository, rules
     const base = {
       taxKind: rule.taxKind, scope, match: rule.match ?? {}, ratePpm: rule.ratePpm ?? null, baseReductionPpm: rule.baseReductionPpm ?? 0,
       mvaPpm: rule.mvaPpm ?? null, cst: null, csosn: null, cstIbsCbs: null, validFrom: rule.validFrom ?? '2026-01-01', validTo: rule.validTo ?? null,
-      source: SOURCE_SINTETICO, scenarios: ['SINTETICO-c5'],
+      source: SOURCE_SINTETICO, scenarios: ['SINTETICO-c5', ...(rule.etiquetas ?? [])], ...(rule.motivo ? { notes: rule.motivo } : {}),
     };
     const versions = rule.versoes ?? [{ gravadaEm: CATALOG_RECORDED_AT.toISOString(), ratePpm: rule.ratePpm ?? 0 }];
     for (const version of versions) {
       repository.record(rule.id, { ...base, ratePpm: rule.versoes ? version.ratePpm : base.ratePpm }, new Date(version.gravadaEm), owner);
     }
   }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * O cenário no motor
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Data do fato do cenário: a escrita nele ou a da emissão no fuso do estabelecimento. */
+export function factDateOf(scenario: Scenario): string {
+  if (scenario.entrada.factDate) return scenario.entrada.factDate;
+  if (!scenario.entrada.emitidoEm) return '2026-12-10';
+  return fiscalFactDate({ kind: scenario.entrada.documentType, issuedAt: new Date(scenario.entrada.emitidoEm.instante), timeZone: scenario.entrada.emitidoEm.fuso });
+}
+
+export function scenarioInput(scenario: Scenario, options: { knownAt?: string; establishment?: 'matriz' | 'filial' } = {}): TaxCalculationInput {
+  const establishmentId = establishmentOf(options.establishment ?? scenario.estabelecimento);
+  const goods = scenario.entrada.documentType !== 'nfse';
+  return {
+    documentType: scenario.entrada.documentType,
+    purpose: scenario.entrada.purpose ?? 'normal',
+    factDate: factDateOf(scenario),
+    knownAt: new Date(options.knownAt ?? scenario.entrada.knownAt),
+    emitter: { establishmentId, ...scenario.entrada.emitter, profile: profileFor(establishmentId, scenario.perfil) },
+    recipient: scenario.entrada.recipient,
+    operation: operationFor(scenario.operacao),
+    header: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0, ...scenario.entrada.header } as TaxCalculationInput['header'],
+    items: scenario.entrada.items.map((item) => ({
+      description: 'Item SINTETICO', ncm: null, cest: null, origin: goods ? 0 : null, nbs: null, lc116: null, cclasstrib: null, indOp: null,
+      quantity: '1', unitCents: 0, discountCents: 0, ...item,
+    })) as TaxCalculationInput['items'],
+  };
+}
+
+/** Roda o cenário no motor com as mesmas dependências da prévia e da emissão. */
+export async function runScenario(scenario: Scenario, options: { knownAt?: string; establishment?: 'matriz' | 'filial' } = {}): Promise<TaxCalculationResult> {
+  const repository = catalogRepository();
+  recordScenarioRules(repository, scenario.regras);
+  const establishmentId = establishmentOf(options.establishment ?? scenario.estabelecimento);
+  const resolve = bindTaxRuleResolver(resolverOf(repository, scenario.relogio), { tenantId: TENANT, companyId: COMPANY, establishmentId });
+  const dependencies = fiscalEngineDependencies({ resolve, codes: officialCodeLookup() }, {
+    selectiveTaxTrigger: () => scenario.reforma?.selectiveTaxTrigger ?? false,
+    originalFactDate: scenario.reforma?.originalFactDate ?? null,
+  });
+  return calculateTaxes(scenarioInput(scenario, options), dependencies);
 }

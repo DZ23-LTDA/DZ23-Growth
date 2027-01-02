@@ -1,7 +1,9 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
+import { assertSafeCents } from '../../../../shared/src/money.js';
 
+import { NET_REVENUE_SINCE, netRevenuePeriod } from '../../reports/library/sales-taxes.reader.js';
 import { DEFAULT_DRE_LINES, defaultDreLayoutId } from './default-layout.js';
-import { buildDreReport, validateLayout } from './dre-layout.js';
+import { buildDreReport, validateLayout, withSaleTaxes } from './dre-layout.js';
 import { DrizzleDreRepository, InMemoryDreRepository, isDreUuid, translateDreError } from './dre.repository.js';
 import { DreError, MAX_DRE_LAYOUT_NAME, dreDateRange, dreMonths } from './dre.types.js';
 
@@ -17,7 +19,8 @@ import type { DreBasis, DreLayout, DreLineDraft, DreReport, DreVisibility, Finan
  *
  * - `report`: lê o razão na base pedida (só o que a pessoa enxerga), aplica o modelo (o pedido ou o
  *   padrão da empresa) e confere o resultado com a soma do razão (`ledgerCheck.differenceCents`).
- *   Perfil restrito (centro de custo; no caixa, também conta) → `partial: true`.
+ *   Perfil restrito (centro de custo; no caixa, também conta) → `partial: true`. Por competência, na empresa inteira,
+ *   as deduções levam também o ICMS, o PIS e a Cofins das notas de venda, menos o crédito das compras, que ainda não estão lançados (`saleTaxes`).
  * - Modelos: criar e duplicar são idempotentes (a `idempotencyKey` vira o id por HKDF; repetir devolve o
  *   mesmo, 200, sem nova trilha); editar troca nome, padrão e/ou a lista inteira de linhas; o padrão não
  *   é apagado nem desmarcado (marque outro como padrão). Toda escrita roda numa transação da empresa com
@@ -55,6 +58,14 @@ export interface DreLayoutCreate { name: string; lines: readonly DreLineDraft[] 
 export interface DreLayoutUpdate { name?: string; isDefault?: boolean; lines?: readonly DreLineDraft[] }
 type Created<T> = { record: T; replayed: boolean };
 
+const NO_SALE_TAXES = { notesCents: 0, purchaseCreditCents: 0, postedCents: 0 };
+/** Desde quando os meses de antes do período contam no acerto da guia: um ano, sem passar do começo da regra. */
+export function saleTaxesSince(fromDate: string): string {
+  const since = `${Number(fromDate.slice(0, 4)) - 1}${fromDate.slice(4)}`;
+  const start = since < NET_REVENUE_SINCE ? NET_REVENUE_SINCE : since;
+  return start < fromDate ? start : fromDate;
+}
+
 const CREATE_ID_INFO = 'dz23:f3:dre-layout-create:v1';
 
 /** Id do modelo criado (ou duplicado) com a chave: mesma empresa + pessoa + ação + chave → mesmo id. */
@@ -79,14 +90,25 @@ export class DreService<Tx = unknown> {
     const partial = visibility.costCenterIds !== 'all' || (input.basis === 'caixa' && visibility.bankAccountIds !== 'all');
     return this.read(scope, async (tx) => {
       const layout = await this.layoutForReport(tx, scope, input.layoutId);
+      const closed = await this.backend.repository.closedLayouts(tx, scope, input.layoutId);
+      // Receita líquida: só por competência, e só na empresa inteira (a nota não se reparte por centro de custo).
+      const applies = input.basis === 'competencia' && netRevenuePeriod({ from: fromDate, to: toDate }) !== null;
+      const whole = !partial && input.costCenterIds === undefined;
+      const since = applies && whole ? saleTaxesSince(fromDate) : fromDate;
+      // Antes do período: só para a guia lançada num mês depois do da venda. A leitura do período vem por último: é ela que o relatório confere.
+      const earlier = since < fromDate ? (await this.backend.repository.aggregate(tx, scope, { basis: input.basis, fromDate: since, toDate: fromDate, visibility })).rows.filter((row) => row.month < input.from) : [];
       const aggregate = await this.backend.repository.aggregate(tx, scope, {
         basis: input.basis, fromDate, toDate, visibility, ...(input.costCenterIds === undefined ? {} : { costCenterIds: input.costCenterIds }),
       });
       const categories = await this.backend.repository.categories(tx, scope);
-      return buildDreReport({
-        basis: input.basis, from: input.from, to: input.to, layoutId: layout.id, lines: layout.lines, rows: aggregate.rows, categories,
-        ledgerResultCents: aggregate.ledgerResultCents, partial,
+      const facts = applies && whole ? await this.backend.repository.salesTaxes(tx, scope, { since, from: fromDate, to: toDate }) : null;
+      const { rows, added, notesCents, purchaseCreditCents, postedCents } = facts ? withSaleTaxes(scope, input.from, [...earlier, ...aggregate.rows], facts, categories) : { rows: aggregate.rows, added: {}, ...NO_SALE_TAXES };
+      const addedCents = Object.values(added).reduce((sum, cents) => assertSafeCents(sum + cents), 0);
+      const report = buildDreReport({
+        basis: input.basis, from: input.from, to: input.to, layoutId: layout.id, lines: layout.lines, closed, rows, categories,
+        ledgerResultCents: assertSafeCents(aggregate.ledgerResultCents - addedCents), partial,
       });
+      return applies ? { ...report, saleTaxes: { included: whole, addedCents, months: added, notesCents, purchaseCreditCents, postedCents, salesWithoutNote: facts?.salesWithoutNote ?? 0 } } : report;
     });
   }
 

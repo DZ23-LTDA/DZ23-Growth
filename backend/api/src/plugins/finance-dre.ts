@@ -9,7 +9,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AccessTarget } from '../access-control/access-policy.js';
+import type { ActionTarget } from '../access-control/require-access.js';
 import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DreBackend, DreContext } from '../finance/dre/dre.service.js';
@@ -45,12 +45,12 @@ export type FinanceDrePluginDependencies = {
 type Session = { scope: FinanceScope; actorId: string };
 type Permission = 'workspace:data:read' | 'workspace:data:write';
 
-const REPORT_TARGETS: readonly AccessTarget[] = [
+const REPORT_TARGETS: readonly ActionTarget[] = [
   { resource: 'reports', action: 'view' },
   { resource: 'finance_receivables', action: 'view' },
   { resource: 'finance_payables', action: 'view' },
 ];
-const LAYOUT_READERS: readonly AccessTarget[] = [
+const LAYOUT_READERS: readonly ActionTarget[] = [
   { resource: 'reports', action: 'view' },
   { resource: 'finance_setup', action: 'view' },
 ];
@@ -157,13 +157,13 @@ const LAYOUT_NOTE = 'Linha: { key ([a-z0-9_]{1,40}), label, kind: grupos (dreGro
 const schemas = {
   report: {
     tags, security, summary: 'DRE por competência ou por caixa',
-    description: 'Query: from e to (AAAA-MM, até 24 meses), basis (competencia | caixa; padrão competencia), layoutId (padrão: o modelo padrão da empresa), costCenterIds (ids separados por vírgula). Lê só o razão. Linhas com os meses do período e o total; "Não classificado" com o que não cai em nenhuma linha; ledgerCheck.differenceCents = resultado do razão − resultado do relatório (0 quando o modelo fecha). Exige relatórios: ver e as duas direções de título, sem "só os seus"; perfil restrito soma só o visível (partial: true).',
+    description: 'Query: from e to (AAAA-MM, até 24 meses), basis (competencia | caixa; padrão competencia), layoutId (padrão: o modelo padrão da empresa), costCenterIds (ids separados por vírgula). Lê o razão; por competência, na empresa inteira, as deduções levam também o ICMS, o PIS e a Cofins das notas de venda, menos o crédito das compras, que ainda não estão lançados (saleTaxes diz quanto, e de onde saiu: notesCents, purchaseCreditCents e postedCents; included: false quando há filtro por centro de custo). Linhas com os meses do período e o total; "Não classificado" com o que não cai em nenhuma linha; ledgerCheck.differenceCents = resultado do razão − resultado do relatório (0 quando o modelo fecha). Exige relatórios: ver e as duas direções de título, sem "só os seus"; perfil restrito soma só o visível (partial: true). Mês que já estava fechado quando o modelo mudou continua com as linhas de antes; closedLayoutMonths lista esses meses.',
     response: { 200: ok('DRE'), 400: E400, 401: E401, 403: E403, 404: E404, 422: E422 },
   },
   listLayouts: { tags, security, summary: 'Lista os modelos de DRE (com as linhas)', description: 'O padrão primeiro. Exige relatórios: ver OU configurações do financeiro: ver.', response: { 200: ok('Modelos'), 401: E401, 403: E403 } },
   getLayout: { tags, security, params, summary: 'Modelo de DRE', description: 'Exige relatórios: ver OU configurações do financeiro: ver.', response: { 200: ok('Modelo'), 400: E400, 401: E401, 403: E403, 404: E404 } },
   createLayout: { tags, security, summary: 'Cria modelo de DRE (idempotente)', description: `Corpo { idempotencyKey, name, lines }. ${LAYOUT_NOTE}`, response: write },
-  updateLayout: { tags, security, params, summary: 'Altera modelo de DRE', description: `Corpo { name?, isDefault? (true marca este como padrão e desmarca o outro), lines? (a lista inteira, na ordem) }. Desmarcar o padrão → 409 DRE_LAYOUT_DEFAULT_REQUIRED. ${LAYOUT_NOTE}`, response: write },
+  updateLayout: { tags, security, params, summary: 'Altera modelo de DRE', description: `Corpo { name?, isDefault? (true marca este como padrão e desmarca o outro), lines? (a lista inteira, na ordem) }. Vale do primeiro mês aberto em diante: mês fechado do financeiro continua com o modelo de antes. Desmarcar o padrão → 409 DRE_LAYOUT_DEFAULT_REQUIRED. ${LAYOUT_NOTE}`, response: write },
   deleteLayout: { tags, security, params, summary: 'Apaga modelo de DRE', description: 'O modelo padrão não é apagado (409 DRE_LAYOUT_DEFAULT_LOCKED). Exige configurações do financeiro: editar.', response: write },
   duplicateLayout: { tags, security, params, summary: 'Duplica modelo de DRE (idempotente)', description: 'Corpo { idempotencyKey, name? (padrão "Cópia de <nome>") }. Exige configurações do financeiro: editar.', response: write },
 } as const;

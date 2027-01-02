@@ -64,10 +64,10 @@ describe('/api/tasks business-unit authorization', () => {
 
     expect((await context.app.inject({ method: 'GET', url: `/api/tasks/${allowedTaskId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/tasks/${legacyTaskId}`, headers })).statusCode).toBe(200);
-    expect((await context.app.inject({ method: 'GET', url: `/api/tasks/${deniedTaskId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'GET', url: `/api/tasks/${deniedTaskId}`, headers })).statusCode).toBe(404);
     expect((await context.app.inject({ method: 'PATCH', url: `/api/tasks/${allowedTaskId}`, headers, payload: { title: 'Updated' } })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'PATCH', url: `/api/tasks/${allowedTaskId}`, headers, payload: { businessUnitId: deniedUnitId } })).statusCode).toBe(409);
-    expect((await context.app.inject({ method: 'DELETE', url: `/api/tasks/${deniedTaskId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/tasks/${deniedTaskId}`, headers })).statusCode).toBe(404);
     expect((await context.app.inject({ method: 'DELETE', url: `/api/tasks/${legacyTaskId}`, headers })).statusCode).toBe(200);
     expect(update).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledTimes(1);
@@ -81,7 +81,7 @@ describe('/api/tasks business-unit authorization', () => {
     const headers = { authorization: `Bearer ${await managerToken()}` };
 
     const mixed = await context.app.inject({ method: 'POST', url: '/api/tasks/bulk', headers, payload: { operation: 'delete', ids: [allowedTaskId, deniedTaskId] } });
-    expect(mixed.statusCode).toBe(403);
+    expect(mixed.statusCode).toBe(404);
     expect(deleteMany).not.toHaveBeenCalled();
 
     const visible = await context.app.inject({ method: 'POST', url: '/api/tasks/bulk', headers, payload: { operation: 'complete', ids: [allowedTaskId, legacyTaskId] } });

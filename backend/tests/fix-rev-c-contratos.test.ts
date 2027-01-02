@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InMemoryContractNotices, inMemoryAdjustmentLocks } from '../api/src/recurring-contracts/adjustment.service.js';
 import { InMemoryBillingParties, InMemoryBillingRuns, RecurringBillingJob } from '../api/src/recurring-contracts/billing.job.js';
+import { InMemoryHandCharges } from '../api/src/recurring-contracts/hand-charge.js';
 import { ContractsService, inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -32,7 +33,7 @@ function setup() {
     store, locks: inMemoryAdjustmentLocks, notices, runs, parties: new InMemoryBillingParties(),
     sales: { createSale: async (_tx, _scope, input) => { sales.push(input); return { id: randomUUID(), number: sales.length, totalCents: input.amountCents }; } },
     indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }),
-    companies: { list: async () => [scope] },
+    handCharges: new InMemoryHandCharges(), companies: { list: async () => [scope] },
     lease: { run: async (_key, task) => ({ acquired: true, value: await task({ fencingToken: '1', holderId: 'teste', checkpoint: async () => undefined }) }) },
     audit: async (event) => { events.push(event); },
   });

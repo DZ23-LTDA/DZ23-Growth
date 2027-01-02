@@ -1,7 +1,10 @@
 import { sumCents } from '../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 
+import { defaultCategoryId } from '../setup/default-chart.js';
+import { financeSystemCategoryId } from '../setup/system-categories.js';
 import {
+  DRE_COLLECTED_TAXES_LABEL,
   DRE_RESULT_LINE_KEY,
   DRE_UNCLASSIFIED_KEY,
   DRE_UNCLASSIFIED_LABEL,
@@ -14,11 +17,13 @@ import type {
   DreAggregateRow,
   DreBasis,
   DreCategoryInfo,
+  DreClosedLayout,
   DreLayoutErrorCode,
   DreLayoutValidation,
   DreLineDraft,
   DreLineResult,
   DreReport,
+  DreTaxFacts,
 } from './dre.types.js';
 
 /**
@@ -33,6 +38,8 @@ import type {
  * - Conferência: o resultado do relatório (linha `lucro_liquido`, ou a última fórmula; sem fórmula, a
  *   soma das linhas de resultado) mais a parte de resultado do "Não classificado" tem de bater com a soma
  *   do razão nas categorias de resultado, calculada à parte. Layout que não fecha mostra a diferença.
+ * - R-DIN-05: o mês que já estava fechado quando o modelo mudou usa as linhas de antes. Período com as duas versões mostra as linhas das
+ *   duas, cada mês com o valor da sua; a mesma chave é a mesma linha, com o nome mais novo.
  */
 
 const lower = (value: string) => value.toLowerCase();
@@ -176,12 +183,28 @@ export function evaluateLayout(lines: readonly DreLineDraft[], sums: DreSums, mo
  * Relatório
  * ---------------------------------------------------------------------------------------------- */
 
+/** As linhas que valem no mês: as guardadas quando o modelo mudou com ele fechado, ou as atuais. */
+const linesOfMonth = (month: string, current: readonly DreLineDraft[], closed: readonly DreClosedLayout[] = []): readonly DreLineDraft[] =>
+  closed.find((version) => version.afterMonth < month && month <= version.throughMonth)?.lines ?? current;
+
+/** Receita bruta: a primeira linha de grupos com o grupo "receita_bruta" do modelo de cada mês. Nenhum mês com essa linha → `null`. */
+export function grossRevenueCents(report: Pick<DreReport, 'from' | 'to' | 'lines'>, current: readonly DreLineDraft[], closed: readonly DreClosedLayout[] = []): number | null {
+  const byKey = new Map(report.lines.map((line) => [line.key, line]));
+  const values = dreMonths(report.from, report.to).flatMap((month) => {
+    const line = linesOfMonth(month, current, closed).find((item) => item.kind === 'grupos' && (item.dreGroups ?? []).includes('receita_bruta'));
+    return line ? [byKey.get(line.key)?.months[month] ?? 0] : [];
+  });
+  return values.length === 0 ? null : sumCents(values);
+}
+
 export interface BuildDreReportInput {
   basis: DreBasis;
   from: string;
   to: string;
   layoutId: string;
   lines: readonly DreLineDraft[];
+  /** Versões do modelo guardadas para os meses fechados. */
+  closed?: readonly DreClosedLayout[];
   rows: readonly DreAggregateRow[];
   categories: readonly DreCategoryInfo[];
   /** Σ do razão nas categorias de resultado (consulta à parte, sem o layout). */
@@ -189,10 +212,102 @@ export interface BuildDreReportInput {
   partial: boolean;
 }
 
+/** R27: a linha do imposto cobrado do cliente, para o modelo que não tem lugar para ele. `null`: nada foi cobrado fora das linhas dos modelos. */
+function collectedTaxesLine(input: BuildDreReportInput, parts: ReadonlyArray<{ lines: readonly DreLineDraft[]; months: readonly string[] }>): DreLineDraft | null {
+  const groups = new Map(input.categories.map((category) => [lower(category.id), category.dreGroup]));
+  const missing = parts.some((part) => !hasCollectedTaxesLine(part.lines) && input.rows.some((row) => part.months.includes(row.month)
+    && (row.dreGroup ?? groups.get(lower(row.categoryId))) === 'tributos_cobrados'
+    && !part.lines.some((line) => line.kind === 'categorias' && (line.categoryIds ?? []).map(lower).includes(lower(row.categoryId)))));
+  if (!missing) return null;
+  const used = new Set(parts.flatMap((part) => part.lines.map((line) => line.key)));
+  let key = 'tributos_cobrados';
+  for (let copy = 2; used.has(key); copy += 1) key = `tributos_cobrados_${copy}`;
+  return { key, label: DRE_COLLECTED_TAXES_LABEL, kind: 'grupos', dreGroups: ['tributos_cobrados'], categoryIds: null, formula: null, showPercent: false };
+}
+const hasCollectedTaxesLine = (lines: readonly DreLineDraft[]) => lines.some((line) => line.kind === 'grupos' && (line.dreGroups ?? []).includes('tributos_cobrados'));
+
+/**
+ * Receita líquida: soma às deduções o ICMS, o PIS e a Cofins das notas de venda, menos o crédito das compras (`facts`, por mês). É o valor da guia.
+ *
+ * O que a empresa lança nas deduções, fora as devoluções, é tido como esse mesmo imposto e toma o lugar dele, para nada ser descontado duas vezes: no
+ * próprio mês, entra só o que falta; num mês seguinte (a guia lançada com o mês da venda já fechado), sai dali o que as notas já tinham descontado.
+ * Crédito maior que o imposto passa para o mês seguinte. Os meses de antes de `from` (AAAA-MM) só servem para esse acerto.
+ */
+export function withSaleTaxes(scope: { tenantId: string; companyId: string }, from: string, rows: readonly DreAggregateRow[], facts: Pick<DreTaxFacts, 'months' | 'purchaseCredits'>,
+  categories: readonly DreCategoryInfo[] = []): { rows: DreAggregateRow[]; added: Record<string, number>; notesCents: number; purchaseCreditCents: number; postedCents: number } {
+  const returns = [defaultCategoryId(scope, 'devolucoes'), financeSystemCategoryId(scope, 'devolucoes_notas')];
+  const groups = new Map(categories.map((category) => [lower(category.id), category.dreGroup]));
+  const posted = rows.filter((row) => (row.dreGroup ?? groups.get(lower(row.categoryId))) === 'deducoes' && !returns.includes(lower(row.categoryId)))
+    .map((row) => ({ month: row.month, cents: -row.amountCents }));
+  const sumOf = (list: ReadonlyArray<{ month: string; cents: number }>, month: string): number => sumCents(list.filter((item) => item.month === month).map((item) => item.cents));
+  const added: Record<string, number> = {};
+  const totals = { notesCents: 0, purchaseCreditCents: 0, postedCents: 0 };
+  /** O que as notas já descontaram e nenhum lançamento cobriu; negativo: crédito que passa adiante. */
+  let pending = 0;
+  for (const month of [...new Set([...facts.months, ...facts.purchaseCredits, ...posted].map((item) => item.month))].sort()) {
+    const [notes, credit, paid] = [sumOf(facts.months, month), sumOf(facts.purchaseCredits, month), Math.max(0, sumOf(posted, month))];
+    const due = sumCents([pending, notes, -credit]);
+    const left = due <= 0 ? due : Math.max(0, due - paid);
+    if (month >= from) {
+      if (left !== pending) added[month] = left - pending;
+      totals.notesCents = sumCents([totals.notesCents, notes]);
+      totals.purchaseCreditCents = sumCents([totals.purchaseCreditCents, credit]);
+      totals.postedCents = sumCents([totals.postedCents, paid]);
+    }
+    pending = left;
+  }
+  const categoryId = defaultCategoryId(scope, 'impostos_vendas');
+  return { added, ...totals, rows: [...rows.filter((row) => row.month >= from), ...Object.entries(added).map(([month, cents]): DreAggregateRow => ({ categoryId, month, amountCents: -cents, dreGroup: 'deducoes' }))] };
+}
+
 export function buildDreReport(input: BuildDreReportInput): DreReport {
+  const months = dreMonths(input.from, input.to);
+  const parts: Array<{ lines: readonly DreLineDraft[]; months: string[] }> = [];
+  for (const month of months) {
+    const lines = linesOfMonth(month, input.lines, input.closed);
+    if (parts.at(-1)?.lines === lines) parts.at(-1)!.months.push(month);
+    else parts.push({ lines, months: [month] });
+  }
+  const current = JSON.stringify(input.lines.map(content));
+  const older = parts.filter((part) => part.lines !== input.lines && JSON.stringify(part.lines.map(content)) !== current).flatMap((part) => part.months);
+  const taxes = collectedTaxesLine(input, parts);
+  const layouts = parts.map(({ lines }) => (taxes && !hasCollectedTaxesLine(lines) ? [...lines, taxes] : lines));
+  const reports = parts.map((part, index) => buildPart({ ...input, lines: layouts[index]! }, part.months));
+  const report = reports.length === 1 ? reports[0]! : joinParts(input, months, layouts, reports);
+  return older.length === 0 ? report : { ...report, closedLayoutMonths: older };
+}
+
+const content = (line: DreLineDraft) => [line.key, line.label, line.kind, line.dreGroups, line.categoryIds?.map(lower) ?? null, line.formula?.terms.map((term) => [term.key, term.sign]) ?? null, line.showPercent];
+
+/** Junta os trechos do período feitos com versões diferentes do modelo: a ordem é a do mais novo, com as linhas só dos antigos depois da que as antecedia. */
+function joinParts(input: BuildDreReportInput, months: readonly string[], layouts: ReadonlyArray<readonly DreLineDraft[]>, reports: readonly DreReport[]): DreReport {
+  const drafts: DreLineDraft[] = [...layouts.at(-1)!];
+  for (const layout of [...layouts].reverse()) {
+    layout.forEach((line, index) => {
+      if (drafts.some((other) => other.key === line.key)) return;
+      const before = index === 0 ? -1 : drafts.findIndex((other) => other.key === layout[index - 1]!.key);
+      drafts.splice(before + 1, 0, line);
+    });
+  }
+  const join = (pick: (report: DreReport) => DreLineResult | undefined, base: Pick<DreLineResult, 'key' | 'label' | 'kind'>): DreLineResult => {
+    const values = Object.assign({}, ...reports.map((report) => pick(report)?.months ?? {})) as Record<string, number>;
+    return { key: base.key, label: base.label, kind: base.kind, months: Object.fromEntries(months.map((month) => [month, values[month] ?? 0])),
+      totalCents: sumCents(reports.map((report) => pick(report)?.totalCents ?? 0)), percentOfRevenueBp: null };
+  };
+  const lines = drafts.map((line) => join((report) => report.lines.find((item) => item.key === line.key), line));
+  const revenue = grossRevenueCents({ from: input.from, to: input.to, lines }, input.lines, input.closed) ?? 0;
+  drafts.forEach((line, index) => {
+    if (revenue !== 0 && line.showPercent && line.kind !== 'titulo') lines[index]!.percentOfRevenueBp = percentOfBaseBp(lines[index]!.totalCents, revenue);
+  });
+  const reportResultCents = sumCents(reports.map((report) => report.ledgerCheck.reportResultCents));
+  return { ...reports[0]!, from: input.from, to: input.to, lines, unclassified: join((report) => report.unclassified, reports[0]!.unclassified),
+    ledgerCheck: { ledgerResultCents: input.ledgerResultCents, reportResultCents, differenceCents: sumCents([input.ledgerResultCents, -reportResultCents]) } };
+}
+
+/** Os meses seguidos que usam as mesmas linhas. */
+function buildPart(input: BuildDreReportInput, months: readonly string[]): DreReport {
   const validation = validateLayout(input.lines);
   if (!validation.ok) throw new DreError('DRE_LAYOUT_INVALID', { errors: validation.errors });
-  const months = dreMonths(input.from, input.to);
   const inRange = new Set(months);
   const categories = new Map(input.categories.map((category) => [lower(category.id), category]));
   const placed = new Set(input.lines.filter((line) => line.kind === 'categorias').flatMap((line) => (line.categoryIds ?? []).map(lower)));
@@ -214,10 +329,11 @@ export function buildDreReport(input: BuildDreReportInput): DreReport {
     const id = lower(row.categoryId);
     const category = categories.get(id);
     accumulate(byCategory, id, row.month, row.amountCents);
-    const result = category ? isResultGroup(category.dreGroup) : false;
+    const group = row.dreGroup ?? category?.dreGroup;
+    const result = group !== undefined && isResultGroup(group);
     const isPlaced = placed.has(id);
-    if (category && !isPlaced) accumulate(byGroup, category.dreGroup, row.month, row.amountCents);
-    if (category && (isPlaced || covered.has(category.dreGroup))) {
+    if (group !== undefined && !isPlaced) accumulate(byGroup, group, row.month, row.amountCents);
+    if (group !== undefined && (isPlaced || covered.has(group))) {
       if (result) classifiedResult.push(row.amountCents);
       continue;
     }

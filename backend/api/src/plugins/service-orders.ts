@@ -16,6 +16,7 @@ import {
 } from '../service-orders/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { blindScopeFrom, postgresBlindScopeSource, withBlindShortage } from './inventory-blind-count.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { BlindScopeSource } from './inventory-blind-count.js';
@@ -373,12 +374,14 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     const session = sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
     const hook = auditHook(request, sink);
     const { ownOnly, unitIds } = await scopeFor(request, action);
+    const access = await request.server.access.forRequest(request);
     return {
       ...session.scope,
       actorId: session.actorId,
       requestId: request.id,
       ownOnly,
       unitIds,
+      reachesParty: partyReach(session.actorId, access, session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         // Transação em memória (testes): a trilha grava direto; com o banco, na MESMA transação da mudança.

@@ -10,6 +10,7 @@ export * from './manual-origin.js';
 // F4-E5: cofre do corpo guardado para o reenvio com a mesma referência.
 export * from './provider-request-vault.js';
 export * from './reference.js';
+export * from './sale-mark.js';
 export * from './state-machine.js';
 // F4-C5: compositor ligado ao motor (prévia da C5).
 export * from './tax-composer.js';

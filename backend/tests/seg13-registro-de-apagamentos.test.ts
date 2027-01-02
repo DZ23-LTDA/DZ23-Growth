@@ -127,7 +127,7 @@ describe('registro de apagamentos fora do banco', () => {
       const { log } = await exported([first, second], mine);
       await expect(logRefusal(admin, log)).resolves.toBeNull();
       const names = RESTORED_ACCESS.map(({ name }) => name);
-      await expect(beginReplay(admin, log.head!)).resolves.toEqual({ suspended: Object.fromEntries(names.map((name) => [name, 2])), passwords: null });
+      await expect(beginReplay(admin, log.head!)).resolves.toEqual({ suspended: Object.fromEntries(names.map((name) => [name, 2])), passwords: null, proofs: 0 });
       expect(written).toEqual([log.head!.hash]);
       // O acesso sai na mesma gravação que anota o começo; com a confirmação por escrito de que nada voltou de cópia, ele fica.
       expect(suspended).toEqual([...names, 'gravado com 1']);

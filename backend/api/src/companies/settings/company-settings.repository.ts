@@ -7,6 +7,7 @@ import { companies } from '../../membership/repositories/index.js';
 import { companyTypeForBranch } from '../services/companies.service.js';
 import { companySettings } from './company-settings.schema.js';
 import { readCompanyTimeZone } from '../business-time-zone.js';
+import { CompanySettingsError } from './company-settings.service.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type {
@@ -87,8 +88,9 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
       const timeZone = input.patch.businessTimezone;
       if (timeZone !== undefined) {
         // F3-FUSO: o fuso mora na empresa; mesma transação (o CHECK do banco recusa nome inválido e desfaz tudo).
+        // R-DIN-08: com mês fechado no financeiro o banco recusa a troca, na mesma trava de fechar e reabrir o mês.
         await transaction.execute(sql`UPDATE public.companies SET timezone = ${timeZone}, updated_at = pg_catalog.now()
-          WHERE tenant_id = ${input.tenantId} AND id::text = ${input.companyId}`);
+          WHERE tenant_id = ${input.tenantId} AND id::text = ${input.companyId}`).catch((error: unknown) => { throw timeZoneLocked(error) ?? error; });
       }
       const saved = { ...written, businessTimezone: await readCompanyTimeZone(transaction, input) };
       const branch = input.patch.businessBranch;
@@ -178,6 +180,20 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
       (transaction) => handler(transaction as unknown as CompanySettingsDrizzleClient, transaction),
     );
   }
+}
+
+type PgErrorLike = { hint?: string; detail?: string; cause?: PgErrorLike };
+/** A recusa do banco (`trg_companies_timezone_period`), com o texto dele: até que dia está fechado e como liberar. */
+function timeZoneLocked(error: unknown): CompanySettingsError | undefined {
+  let current = error as PgErrorLike | undefined;
+  for (let depth = 0; current && depth < 5; depth += 1) {
+    if (current.hint === 'DZ23_FINANCE_PERIOD_TIMEZONE_LOCKED') {
+      return new CompanySettingsError('FINANCE_PERIOD_TIMEZONE_LOCKED', current.detail
+        ?? 'Há mês fechado no financeiro, por isso o fuso horário da empresa não pode mudar. Para trocar, reabra todos os meses em Configurações do financeiro, Fechar o mês.', 409);
+    }
+    current = current.cause;
+  }
+  return undefined;
 }
 
 function toCompanySettings(row: CompanySettingsRow): CompanySettings {

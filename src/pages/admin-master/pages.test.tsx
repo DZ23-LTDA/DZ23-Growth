@@ -14,6 +14,8 @@ const repoMock = vi.hoisted(() => ({
   retryWebhook: vi.fn(),
   listUnreleasedPayments: vi.fn(),
   closeUnreleasedPayment: vi.fn(),
+  listUnknownRefunds: vi.fn(),
+  closeUnknownRefund: vi.fn(),
   rotateIntegrationSecret: vi.fn(),
   testIntegration: vi.fn(),
   listServices: vi.fn(),
@@ -76,7 +78,7 @@ describe("Admin Master pages", () => {
   });
 
   it.each([
-    [true, /Há contas da administração master sem conferência/u],
+    [true, /Há contas de administração sem conferência/u],
     [null, /Não foi possível ver se há contas/u],
     [false, null],
   ])("avisa na visão geral sobre contas sem conferência (%s)", async (accessReviewPending, text) => {
@@ -161,6 +163,44 @@ describe("Admin Master pages", () => {
       repoMock.getOverview.mockResolvedValueOnce(overview({ unreleasedPayments: null }));
       renderWithQuery(<OverviewPage />);
       expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há pagamentos sem acesso liberado");
+    });
+  });
+
+  describe("estornos de cobrança desconhecida", () => {
+    const overview = (unknownRefunds: number | null) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false,
+      pendingBillingNotices: [], duplicateSubscriptions: [], unreleasedPayments: 0, unknownRefunds,
+    });
+
+    it("mostra o código da cobrança, o valor e quantos faltam; encerra só com o que foi feito escrito", async () => {
+      repoMock.getOverview.mockResolvedValue(overview(3));
+      const item = { provider: "parceiro_asaas", eventId: "evt_1", receivedAt: "2026-10-01T10:00:00.000Z" };
+      repoMock.listUnknownRefunds.mockResolvedValue({ total: 3, items: [{ ...item, id: "r1", providerChargeId: "pay_1", refundTotalCents: 5_000 }, { ...item, id: "r2", providerChargeId: "pay_2", refundTotalCents: null }] });
+      repoMock.closeUnknownRefund.mockResolvedValue({ id: "r1" });
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText("Estornos de cobrança desconhecida: 3")).toBeInTheDocument();
+      expect((await screen.findByText("pay_1")).closest("li")).toHaveTextContent(/Asaas, R\$\s*50,00, avisado em/u);
+      expect(screen.getByText("pay_2").closest("li")).toHaveTextContent("valor não informado");
+      expect(screen.getByText("Mais 1 aparece quando estes forem encerrados.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Encerrar o estorno da cobrança pay_1" }));
+      const confirmar = await screen.findByRole("button", { name: "Encerrar estorno" });
+      expect(confirmar).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("O que foi feito"), { target: { value: " empresa avisada " } });
+      fireEvent.click(confirmar);
+      await waitFor(() => expect(repoMock.closeUnknownRefund).toHaveBeenCalledExactlyOnceWith("r1", "empresa avisada"));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Encerrar estorno" })).toBeNull());
+    });
+
+    it("nenhum: nada aparece; sem resposta: avisa", async () => {
+      repoMock.getOverview.mockResolvedValueOnce(overview(0));
+      const first = renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText("Visão geral da plataforma")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      first.unmount();
+      repoMock.getOverview.mockResolvedValueOnce(overview(null));
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há estornos de cobrança desconhecida");
     });
   });
 
@@ -377,6 +417,28 @@ describe("Admin Master pages", () => {
     expect(await screen.findByText("legacy-unclaimed-instance")).toBeInTheDocument();
     expect(screen.getByText("Não reivindicada")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /excluir|recriar|reivindicar/iu })).not.toBeInTheDocument();
+  });
+
+  it("avisa quando a API não consegue mandar e-mail e a verificação em duas etapas já é exigida", async () => {
+    const health = {
+      collectedAt: "2027-01-02T12:00:00.000Z", uptimeSeconds: 100, cpu: { cores: 4, loadPercent: 10, loadAverage: [0.4] },
+      memory: { totalBytes: 1_000, usedBytes: 500, usedPercent: 50 }, disk: { totalBytes: 1_000, usedBytes: 250, usedPercent: 25, status: "available" },
+      process: { uptimeSeconds: 50, residentMemoryBytes: 100, heapUsedBytes: 50, cpuPercent: 2 }, containers: { status: "unavailable", reason: "x" },
+      providerEgress: { status: "healthy", checkedAt: "2027-01-02T12:00:00.000Z", probes: [] },
+    };
+    for (const [email, shown] of [
+      [{ status: "error", reasonCode: "EMAIL_PROVIDER_NOT_CONFIGURED" }, /RESEND_API_KEY/u], [{ status: "error", reasonCode: "EMAIL_SENDER_NOT_ALLOWED" }, /SMTP_FROM/u],
+      [{ status: "not_configured", reasonCode: "EMAIL_PROVIDER_NOT_CONFIGURED" }, null],
+    ] as const) {
+      repoMock.listServices.mockResolvedValueOnce([]);
+      repoMock.getSystemHealth.mockResolvedValueOnce({ ...health, email });
+      const view = renderWithQuery(<HealthPage />);
+      expect(await screen.findByText("Coleta do runtime")).toBeInTheDocument();
+      const title = screen.queryByText("A API não consegue mandar e-mail");
+      if (shown) expect(title?.parentElement).toHaveTextContent(shown);
+      else expect(title).toBeNull();
+      view.unmount();
+    }
   });
 
   it("shows credential-free provider egress diagnostics", async () => {

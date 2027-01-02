@@ -33,7 +33,7 @@ export const publicAuthSessionCompanySchema = z
     companyId: z.string().trim().min(1).max(128),
   })
   .strict();
-/** F1-E3: código do aplicativo (6 dígitos) ou de recuperação (xxxxx-xxxxx); o serviço normaliza. */
+/** F1-E3: código do aplicativo (6 dígitos) ou de recuperação (xxxxx-xxxxx-xxxxx); o serviço normaliza. */
 /** Entrada com chave de acesso: a resposta do navegador e, se a pessoa já sabe, a empresa. */
 const passkeyScope = {
   tenantSlug: loginInputSchema.shape.tenantSlug,
@@ -86,7 +86,8 @@ export const publicAuthLoginTotpSchema = z
 /** Quem não reconhece o segundo fator mostra o que já provou: a senha (ou Google) do login em andamento, ou o link do e-mail. */
 export const publicSecondFactorRequestSchema = z.union([
   z.object({ challengeId: z.string().trim().min(1).max(160) }).strict(),
-  z.object({ resetToken: z.string().trim().min(24).max(512) }).strict(),
+  // Com a senha atual junto do link, a própria pessoa conclui depois da espera.
+  z.object({ resetToken: z.string().trim().min(24).max(512), currentPassword: z.string().min(1).max(256).optional() }).strict(),
 ]);
 export const publicClaimTokenParamsSchema = claimTokenParamsSchema;
 export const publicClaimAcceptSchema = claimAcceptSchema;

@@ -213,6 +213,23 @@ const FORWARD_MIGRATIONS = [
   '20261222000897_f6_valor_cobrado_informado.sql', // FIX-F6-RISCO: f6-risco-valor-cobrado-migration.test.ts, f6-risco-recebimento-2027.integration.test.ts
   '20261222000898_f6_dia_da_venda_do_caixa.sql', // FIX-F6-RISCO: f6-risco-dia-da-venda-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
   '20261222000899_f6_abertura_da_conta_no_fuso.sql', // F6-FIX-ABERTURA-FUSO: f3-regua-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
+  '20261228000100_r27_preco_e_tributos.sql', // R27-A3: r27-preco-e-tributos-migration.test.ts, r27-preco-e-tributos.integration.test.ts
+  '20261228000200_r27_trava_do_mes.sql', // R27 DIN-1: r27-din1-trava-do-mes-migration.test.ts, r27-din1-trava-do-mes.integration.test.ts
+  '20261228000210_r27_devolucao_cancelada.sql', // R27 DIN-1: r27-din1-devolucao-cancelada-migration.test.ts, r27-din1-devolucao-cancelada.integration.test.ts
+  '20261228000220_r27_vigencia_do_grupo_do_dre.sql', // R27 DIN-1: r27-din1-vigencia-do-grupo-migration.test.ts, r27-din1-revisao.integration.test.ts
+  '20261228000230_r27_vigencia_do_modelo_de_dre.sql', // R27 DIN-1: r27-din1-vigencia-do-modelo-migration.test.ts, r27-din1-fechamento.integration.test.ts
+  '20261228000240_r27_fuso_com_mes_fechado.sql', // R27 DIN-1: r27-din1-fuso-migration.test.ts, r27-din1-fuso.integration.test.ts
+  '20261228000300_r27_tributos_cobrados.sql', // R27-B6 (P4): r27-tributos-cobrados-migration.test.ts, migration-cycle.integration.test.ts
+  '20261228000310_r27_base_da_comissao.sql', // R27-B6 (D3): r27-comissao.test.ts, migration-cycle.integration.test.ts
+  '20261228000320_r27_tipo_de_comprador.sql', // R27-B6 (P9): r27-comprador-publico.test.ts, r27-comprador-publico.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000330_r27_ajuste_de_centavo.sql', // R27 (R-R27-B6-04): r27-ajuste-de-centavo-migration.test.ts, r27-ajuste-de-centavo.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000340_r27_venda_sem_nota_aqui.sql', // R27 (PEND-226): r27-venda-sem-nota-aqui.test.ts, r27-aviso-vendas-sem-nota.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000350_loja_credenciadora_do_cartao.sql', // FISCAL-LOJA (F1): fiscal-pagamento-integrado.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000360_r27_composicao_do_kit_na_venda.sql', // R27 (PEND-330): r27-composicao-do-kit-migration.test.ts, f6-vendas-devolucoes.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000370_cobranca_a_mao_do_contrato.sql', // CBS-MARCO: r27-contrato-os.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000380_cbs_ibs_cobrados_desde_marco.sql', // CBS-MARCO: r27-preco-e-tributos.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000390_fiscal_devolucao_guardada.sql', // MOTOR-ADAPTADOR-2: r27-devolucao-guardada.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000400_mes_em_duvida_do_contrato.sql', // CBS-MARCO-5: r27-contrato-os.integration.test.ts, migration-cycle.integration.test.ts
   '20261229000100_seg_email_comprovado_na_credencial.sql', // SEG-13: account-email-status-migration.test.ts, account-access-ownership.integration.test.ts
   '20261229000101_seg_pedido_de_revisao_do_segundo_fator.sql', // SEG-13: account-email-status-migration.test.ts, account-access-ownership.integration.test.ts
   '20261229000200_seg_atividade_de_conversa_apagada.sql',
@@ -245,15 +262,25 @@ const FORWARD_MIGRATIONS = [
   '20261229000690_seg_registro_de_apagamentos_sequencia.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
   '20261229000700_seg_midia_da_sofia.sql', // SEG-13: seg13-midia-da-sofia.integration.test.ts
   '20261229000710_seg_estado_da_recuperacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000760_seg_origem_do_aceite.sql', // seg-origem-do-aceite.integration.test.ts
+  '20261229000770_seg_quem_criou_a_etiqueta.sql', // seg-etiqueta-e-resposta-pronta.integration.test.ts
   '20261229000800_seg_hora_do_ultimo_codigo_da_conta.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts, juncao-seg-2.integration.test.ts
   '20261229000810_billing_conferencia_parada.sql', // billing-movements-trial.integration.test.ts
   '20261229000820_billing_checkout_publico_unico.sql', // billing-movements-trial.integration.test.ts
   '20261229000830_billing_inicio_da_conferencia.sql', // billing-movements-trial.integration.test.ts
+  '20261229000840_segundo_fator_obrigatorio.sql', // segundo-fator-obrigatorio.integration.test.ts
   '20261229000900_seg_eliminacao_texto_da_equipe.sql', // SEG-13: seg13-texto-da-equipe-guarda.integration.test.ts
   '20261229000910_seg_registro_de_acessos.sql', // PEND-345: seg13-senha-e-vinculo-da-copia.integration.test.ts
   '20261229000920_seg_preco_de_origem_do_contrato.sql', // SEG-13: recurring-contracts.integration.test.ts
   '20261229000930_seg_dia_do_aparelho_a_conferir.sql', // SEG-13: seg13-alcada-da-venda-sem-internet.integration.test.ts
   '20261229000940_seg_chave_de_api_espera_o_dono.sql', // SEG-13: account-access-ownership.integration.test.ts
+  '20261229000950_f4_valor_da_autoridade.sql', // fiscal-valor-da-autoridade.integration.test.ts
+  '20261229000955_f3_estorno_na_fila.sql', // payment-webhooks.integration.test.ts
+  '20261229000960_seg_registro_de_papeis.sql', // PEND-345: seg13-senha-e-vinculo-da-copia.integration.test.ts
+  '20261229000965_segundo_fator_decisao_e_integracao.sql', // DEC-90: segundo-fator-obrigatorio.integration.test.ts
+  '20261229000970_f3_estorno_em_processamento.sql', // payment-webhooks.integration.test.ts
+  '20261229000975_motor_valor_da_autoridade_total.sql', // fiscal-valor-da-autoridade.integration.test.ts, migration-cycle.integration.test.ts
+  '20270101000050_f5_credito_no_recebimento_manual.sql', // credito-recebimento-manual.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

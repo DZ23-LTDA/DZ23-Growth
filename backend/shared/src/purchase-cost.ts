@@ -8,7 +8,7 @@
  * estabelecimento (`recoverableCreditCents`: ICMS no Presumido; ICMS, PIS e COFINS no Real não cumulativo; nada no Simples). Ele
  * é abatido DEPOIS do rateio (as despesas do cabeçalho continuam rateadas pelo líquido), então
  *   custo = vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST − crédito recuperável.
- * Ausente = 0 (o recebimento manual e a importação F2-I2 não têm valor de crédito com origem confiável: custo como antes).
+ * Ausente = 0 (a importação F2-I2 e o recebimento manual sem os dados da nota, `receipt-credits.ts`: custo como antes).
  * FIX-CUSTO-2027: `addedTaxCents` = impostos por fora da nota de 2027 que o regime não recupera (`acquisition-reform.ts`); soma exata
  * depois do rateio (ausente = 0, a nota de 2026).
  * IPI e ICMS-ST nunca são abatidos aqui. Crédito maior que o custo da linha → `PURCHASE_COST_CREDIT_EXCEEDS_COST`.

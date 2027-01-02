@@ -2,6 +2,7 @@ import { hkdfSync } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { DEFAULT_COMMISSION_TAX_BASE, DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { kitPriceCents } from '../catalog/catalog-rules.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
@@ -16,7 +17,10 @@ import { PricingError } from './pricing.types.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { PartyReach, ReachableParty } from '../parties/party-reach.js';
+import type { PartyRole } from '../parties/parties.types.js';
 import type { DocumentSequenceKind, DocumentSequenceRepository } from '../sequences/index.js';
+import type { CommissionTaxBase, PriceTaxGuide, PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type { SalesRules, SalesSettings } from '../../../shared/src/sales.js';
 import type { SalesSettingsPatch } from '../sales/sales.types.js';
 import type { Change, PricingRepository, PricingScope } from './pricing.repository.js';
@@ -75,8 +79,8 @@ export interface PricingApiBackend<Tx = unknown> {
   readonly settings: PricingSettingsStore<Tx>;
   readonly sequences: DocumentSequenceRepository<Tx>;
   readonly catalog: PricingCatalogLookup<Tx>;
-  /** Tabela de preço padrão da pessoa: `undefined` = pessoa não existe; `null` = sem padrão. */
-  partyDefaultPriceList(scope: PricingScope, partyId: string): Promise<string | null | undefined>;
+  /** Tabela de preço padrão da pessoa: `undefined` = pessoa não existe; `listId` nulo = sem padrão. */
+  partyDefaultPriceList(scope: PricingScope, partyId: string): Promise<{ party: ReachableParty; listId: string | null } | undefined>;
   /** FUSO-EMPRESA: fuso da empresa (o "hoje" do preço unitário sem data). Sem ele (memória), America/Sao_Paulo. */
   businessTimeZone?(scope: PricingScope): Promise<string>;
   transaction<T>(scope: PricingScope, work: (tx: Tx) => Promise<T>): Promise<T>;
@@ -145,11 +149,11 @@ export function postgresPricingApiBackend(database: DatabaseService): PricingApi
       if (!isUuid(partyId)) return undefined;
       return database.withTenantScope(scope, async (tx) => {
         const result = await tx.execute(sql`
-          SELECT default_price_list_id::text AS list_id FROM public.parties
+          SELECT id::text AS id, owner_id, roles, default_price_list_id::text AS list_id FROM public.parties
            WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid AND deleted_at IS NULL
         `);
-        const row = result.rows[0] as { list_id: string | null } | undefined;
-        return row ? row.list_id : undefined;
+        const row = result.rows[0] as { id: string; owner_id: string; roles: PartyRole[]; list_id: string | null } | undefined;
+        return row ? { party: { id: row.id, ownerId: row.owner_id, roles: row.roles }, listId: row.list_id } : undefined;
       });
     },
     transaction: (scope, work) => database.withTenantScope(scope, work),
@@ -173,7 +177,12 @@ export type PricingApiErrorCode =
   | 'PRICING_IDEMPOTENCY_KEY_REUSED'
   | 'PRICE_LIST_CHANGED'
   | 'PRICE_LIST_VERSION_REQUIRED'
+  | 'SALES_PRICE_MODE_LOCKED'
   | 'SALESPERSON_USER_NOT_MEMBER';
+
+const PRICE_MODE_LOCKED = 'A cobrança de CBS e IBS por fora do preço ainda não está liberada. Até lá, vale o preço final.';
+/** As duas escolhas da Reforma sempre ditas, também quando são o padrão. */
+const withTaxChoices = (settings: SalesSettings) => ({ ...settings, priceTaxMode: settings.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE, commissionTaxBase: settings.commissionTaxBase ?? DEFAULT_COMMISSION_TAX_BASE });
 
 /** `{ code, message }` (+ `details`) com status HTTP, para o tratador de erros devolver como veio. */
 export class PricingApiError extends Error {
@@ -223,7 +232,7 @@ export function idempotentPricingId(scope: PricingScope, actorId: string, kind: 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export type SalesSettingsView = SalesSettings & { nextNumbers: Record<DocumentSequenceKind, number> };
+export type SalesSettingsView = SalesSettings & { priceTaxMode: PriceTaxMode; commissionTaxBase: CommissionTaxBase; nextNumbers: Record<DocumentSequenceKind, number> };
 export type SalesSettingsCommand = SalesSettingsPatch & { nextNumbers?: Partial<Record<DocumentSequenceKind, number>> };
 
 function snapshot<T extends object>(value: T): Record<string, unknown> {
@@ -233,7 +242,7 @@ function snapshot<T extends object>(value: T): Record<string, unknown> {
 export class PricingApiService<Tx = unknown> {
   private readonly sequenceService: DocumentSequenceService<Tx>;
 
-  constructor(private readonly backend: PricingApiBackend<Tx>) {
+  constructor(private readonly backend: PricingApiBackend<Tx>, private readonly options: { /** Sem ele, "somar na cobrança" fica fechado. */ priceTaxGuide?: (scope: PricingScope) => Promise<PriceTaxGuide> } = {}) {
     this.sequenceService = new DocumentSequenceService(backend.sequences);
   }
 
@@ -418,14 +427,14 @@ export class PricingApiService<Tx = unknown> {
 
   /* ---------------------------------------- preço unitário ------------------------------------ */
 
-  async unitPrice(scope: PricingScope, query: { itemId: string; variantId?: string; partyId?: string; priceListId?: string; on: string }): Promise<{ unitPriceCents: number; source: UnitPriceSource; priceListId: string | null }> {
+  async unitPrice(scope: PricingScope, query: { itemId: string; variantId?: string; partyId?: string; priceListId?: string; on: string }, reaches?: PartyReach): Promise<{ unitPriceCents: number; source: UnitPriceSource; priceListId: string | null }> {
     const item = await this.backend.catalog.findItem(scope, query.itemId);
     if (!item) throw missingError({ field: 'item', itemId: query.itemId });
     let listId: string | null = query.priceListId ?? null;
     if (listId === null && query.partyId !== undefined) {
       const fromParty = await this.backend.partyDefaultPriceList(scope, query.partyId);
-      if (fromParty === undefined) throw new PricingApiError(422, 'PRICING_PARTY_NOT_FOUND', 'Cliente não encontrado nesta empresa. Escolha um cliente da lista.', { partyId: query.partyId });
-      listId = fromParty;
+      if (fromParty === undefined || reaches?.(fromParty.party) === false) throw new PricingApiError(422, 'PRICING_PARTY_NOT_FOUND', 'Cliente não encontrado nesta empresa. Escolha um cliente da lista.', { partyId: query.partyId });
+      listId = fromParty.listId;
     }
     const priceList = listId === null ? null : await this.backend.pricing.getPriceList(scope, listId);
     if (query.priceListId !== undefined && !priceList) throw toPricingHttpError(new PricingError('PRICE_LIST_NOT_FOUND'));
@@ -441,22 +450,30 @@ export class PricingApiService<Tx = unknown> {
 
   async getSettings(scope: PricingScope): Promise<SalesSettingsView> {
     return this.backend.transaction(scope, async (tx) => ({
-      ...(await this.backend.settings.getSettings(scope, tx)),
+      ...withTaxChoices(await this.backend.settings.getSettings(scope, tx)),
       nextNumbers: await this.nextNumbers(tx, scope),
     }));
   }
 
+  /** R27-C6: o que a tela mostra antes da escolha do preço com ou sem CBS e IBS. */
+  async priceTaxGuide(scope: PricingScope): Promise<PriceTaxGuide> {
+    return this.options.priceTaxGuide?.(scope)
+      ?? { applies: true, onTop: { available: false, reason: PRICE_MODE_LOCKED }, example: null, unchanged: { openQuotes: 0, contracts: 0, priceLists: 0 } };
+  }
+
   /** R-F6-73: só os campos que a venda e o PDF usam, escolhidos um a um: campo novo nas configurações não vaza para cá. */
   async getSalesRules(scope: PricingScope): Promise<SalesRules> {
-    const { maxDiscountBp, defaultValidityDays, quoteFooter } = await this.backend.transaction(scope, (tx) => this.backend.settings.getSettings(scope, tx));
-    return { maxDiscountBp, defaultValidityDays, ...(quoteFooter !== undefined ? { quoteFooter } : {}) };
+    const { maxDiscountBp, defaultValidityDays, quoteFooter, priceTaxMode } = await this.backend.transaction(scope, (tx) => this.backend.settings.getSettings(scope, tx));
+    return { maxDiscountBp, defaultValidityDays, ...(quoteFooter !== undefined ? { quoteFooter } : {}), ...(priceTaxMode === 'sem' ? { priceTaxMode } : {}) };
   }
 
   async updateSettings(context: PricingContext, command: SalesSettingsCommand): Promise<SalesSettingsView> {
     const { nextNumbers = {}, ...patch } = command;
     if (Object.keys(patch).length === 0 && Object.keys(nextNumbers).length === 0) assertPatch({});
+    const locked = patch.priceTaxMode === 'sem' ? (await this.priceTaxGuide(context.scope)).onTop.reason : null;
     return this.write(context, async (tx) => {
       const beforeNumbers = await this.nextNumbers(tx, context.scope);
+      if (locked !== null && (await this.backend.settings.getSettings(context.scope, tx)).priceTaxMode !== 'sem') throw new PricingApiError(409, 'SALES_PRICE_MODE_LOCKED', locked);
       const settings = Object.keys(patch).length > 0
         ? await this.backend.settings.saveSettings(tx, context.scope, patch, context.actorId)
         : { before: await this.backend.settings.getSettings(context.scope, tx), after: await this.backend.settings.getSettings(context.scope, tx) };
@@ -466,7 +483,7 @@ export class PricingApiService<Tx = unknown> {
         if (value !== undefined && value !== beforeNumbers[kind]) await this.sequenceService.setNext(tx, context.scope, kind, value);
       }
       const afterNumbers = await this.nextNumbers(tx, context.scope);
-      const view: SalesSettingsView = { ...settings.after, nextNumbers: afterNumbers };
+      const view: SalesSettingsView = { ...withTaxChoices(settings.after), nextNumbers: afterNumbers };
       return {
         result: view,
         event: {
@@ -474,7 +491,7 @@ export class PricingApiService<Tx = unknown> {
           resource: 'sales_settings',
           recordId: context.scope.companyId,
           summary: 'Configurações de venda alteradas',
-          before: { ...settings.before, nextNumbers: beforeNumbers },
+          before: { ...withTaxChoices(settings.before), nextNumbers: beforeNumbers },
           after: snapshot(view),
         },
       };

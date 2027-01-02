@@ -12,7 +12,9 @@
  *   (`originOwnerId`, lido pela porta `FiscalOriginReader`); na emissão manual, o dono é quem emitiu.
  */
 
+import type { PartyReach } from '../../parties/party-reach.js';
 import type { FiscalDocumentModel } from '../../../../shared/src/fiscal-document-models.js';
+import type { CollectedTaxes, PriceTaxMode } from '../../../../shared/src/price-tax.js';
 import type { EmitterDeclaration, EmitterUnavailable } from '../providers/capability-error-code.js';
 import type {
   CanonicalFiscalStatus,
@@ -55,11 +57,21 @@ export interface FiscalDocumentTotals {
   documentCents: number;
   withheldCents: number;
   expectedNetCents: number;
+  /** R27: o que o cliente paga, com CBS e IBS por fora (`payable_cents`). Ausente = igual a `documentCents`. */
+  payableCents?: number;
 }
 
 export interface FiscalRejection {
   code: string;
   message: string;
+}
+
+/** Orientação do cupom recusado por chegar atrasado (`late-receipt.ts`). `canReissue`: emitir de novo por aqui resolve. */
+export interface FiscalLateReceipt {
+  canReissue: boolean;
+  title: string;
+  steps: string[];
+  sources: Array<{ label: string; url: string }>;
 }
 
 export interface FiscalDocumentV2 {
@@ -125,6 +137,8 @@ export interface FiscalDocumentV2 {
    * nota com a mesma referência e o mesmo conteúdo (sem nota em dobro), em vez de criar uma tentativa nova.
    */
   sameReferenceResend?: boolean;
+  /** Só no detalhe, quando a última tentativa foi recusada por atraso. */
+  lateReceipt?: FiscalLateReceipt;
 }
 
 /** F4-SRV-TELAS: IBS (UF + município) e CBS destacados, em centavos inteiros. */
@@ -268,6 +282,8 @@ export interface FiscalActorContext extends FiscalScope {
   actorKind: 'pessoa' | 'sistema';
   requestId?: string;
   ownOnly: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: sistema, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach | undefined;
   /** Trilha na MESMA transação da mudança (`fiscal.issue.*`). */
   audit(event: FiscalAuditEventInput, tx: unknown): Promise<void>;
 }
@@ -289,14 +305,21 @@ export interface FiscalOriginSnapshot {
   ownerUserId: string;
   /** Data do fato gerador no fuso do estabelecimento (AAAA-MM-DD). */
   factDate: string;
+  /** Instante (ISO) em que o SERVIDOR gravou a venda confirmada, que ninguém edita; a data do fato é digitada. Ausente = a origem não tem esse registro. */
+  recordedAt?: string;
+  /** Venda do caixa: o dia em que o servidor prova que ela já existia, no fuso do caixa (`pos/pos-sale-day.ts`); vale no lugar de `recordedAt`. */
+  recordedOn?: string;
   recipientPartyId: string | null;
   referencedDocumentId: string | null;
   /** Corpo da operação para o compositor (itens, valores); opaco para o serviço. */
   payload: Readonly<Record<string, unknown>>;
 }
 
+/** Quem pede a leitura. `ownOnly`: o perfil só alcança as próprias operações. */
+export type FiscalOriginActor = { readonly actorId: string; readonly ownOnly?: boolean; readonly reachesParty?: PartyReach | undefined };
+
 export interface FiscalOriginReader {
-  read(tx: unknown, scope: FiscalScope, origin: { kind: FiscalOriginKind; id: string }, actor: { actorId: string }): Promise<FiscalOriginSnapshot>;
+  read(tx: unknown, scope: FiscalScope, origin: { kind: FiscalOriginKind; id: string }, actor: FiscalOriginActor): Promise<FiscalOriginSnapshot>;
 }
 
 /**
@@ -305,6 +328,8 @@ export interface FiscalOriginReader {
  */
 export interface FiscalDocumentComposition {
   previewHash: string;
+  /** Modo da composição do preço da operação (R27-B6); ausente = a operação não tem composição. */
+  priceMode?: PriceTaxMode;
   calculation: TaxCalculationSnapshotInput;
   totals: FiscalDocumentTotals;
   document: ProviderDocument;
@@ -340,7 +365,7 @@ export interface FiscalDocumentComposer {
 /** Repositório do snapshot do cálculo (C1). */
 export interface FiscalCalculationSink {
   insert(tx: unknown, snapshot: TaxCalculationSnapshotInput): Promise<{ id: string; replay: boolean }>;
-  /** O cálculo de uma tentativa anterior. Sem ele, a nova tentativa conta como nota nova. */
+  /** O cálculo gravado: a devolução autorizada lê dele quanto é tributo, e a nova tentativa, o que foi vendido. Sem ele, a nova tentativa conta como nota nova. */
   get?(tx: unknown, scope: FiscalScope, id: string): Promise<{ result: TaxCalculationSnapshotInput['result'] } | null>;
 }
 
@@ -383,7 +408,8 @@ export interface FiscalCancellationEffectsPort {
  * que grava o estado. Chamado uma vez por nota (só na entrada em `autorizada`); a H4 liga o financeiro (`recordReturn`).
  */
 export interface FiscalReturnEffectsPort {
-  onReturnAuthorized(tx: unknown, scope: FiscalScope, document: FiscalDocumentV2): Promise<void>;
+  /** `taxes`: quanto do valor da nota é tributo cobrado do cliente, pelo cálculo gravado dela. */
+  onReturnAuthorized(tx: unknown, scope: FiscalScope, document: FiscalDocumentV2, taxes?: CollectedTaxes): Promise<void>;
 }
 
 /** Cota de notas do plano (a mesma porta do caminho antigo, `fiscal-focus.service.ts`, D18). */
@@ -403,6 +429,17 @@ const ERRORS = {
   FISCAL_DOCUMENT_ALREADY_ISSUED: {
     status: 409,
     message: 'Esta operação já tem uma nota fiscal em andamento ou autorizada. Abra a nota existente; para emitir outra, cancele a atual primeiro.',
+  },
+  // PEND-226: a nota da venda saiu por outro sistema, ou ela é dispensada de nota.
+  FISCAL_SALE_MARKED: {
+    status: 409,
+    message: 'Esta venda está marcada para não ter nota pelo DZ23: a nota saiu por outro sistema ou a venda é dispensada de nota. Para emitir por aqui, '
+      + 'desfaça a marcação na lista de vendas sem nota. Nada foi enviado.',
+  },
+  FISCAL_SALE_MARK_UNDONE: {
+    status: 409,
+    message: 'Esta venda já esteve marcada para não ter nota pelo DZ23, e a marcação foi desfeita. Confira se não há nota dela em outro sistema e emita à mão. '
+      + 'Nada foi enviado.',
   },
   FISCAL_IDEMPOTENCY_CONFLICT: {
     status: 409,

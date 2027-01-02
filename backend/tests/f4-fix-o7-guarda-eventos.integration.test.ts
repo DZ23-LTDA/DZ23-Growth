@@ -12,6 +12,7 @@ import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/c
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { FiscalActorContext, FiscalDocumentV2 } from '../api/src/fiscal/issuance/index.js';
 
@@ -69,7 +70,7 @@ describeWithDatabase('F4-FIX-O7: guarda do XML de evento do MDF-e e do CT-e no P
     const provider = new FakeFiscalProvider();
     provider.issueScript = (_reference, type) => authorizedOutcome(type, (keySeq += 1));
     const composer = fakeComposer();
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
       providers: fakeResolver(provider), quota: fakeQuota(), clock: { now: () => new Date() },
     });

@@ -15,7 +15,7 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { EffectiveAccess } from "../../backend/shared/src/access-control";
 import { clearDrafts, keepDraftsOf, lockDrafts } from "@/features/drafts/draft-storage";
-import type { AppRole, PlatformPermission, User } from "@/types/auth";
+import type { AppRole, PlatformPermission, SecondFactorState, User } from "@/types/auth";
 import type { Company, Membership, Tenant } from "@/types/tenant";
 
 export interface AuthSessionInput {
@@ -39,9 +39,13 @@ export interface AuthSessionInput {
   accessCompanyId?: string | null;
   onboardingRequired: boolean;
   nextRoute: string | null;
+  /** Proteção da conta, como o servidor respondeu por último; null: ainda não se sabe. */
+  secondFactor?: SecondFactorState | null;
 }
 
 interface AuthState extends AuthSessionInput {
+  /** Quando o servidor respondeu sobre a proteção da conta pela última vez (ms). */
+  secondFactorAt: number;
   selectedTenantId: string | null;
   selectedCompanyId: string | null;
   ready: boolean;
@@ -79,7 +83,7 @@ function pickPersistedSession(source: unknown): PersistedAuthState {
   };
 }
 
-const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: null } = {
+const EMPTY: AuthSessionInput & { secondFactorAt: number; selectedTenantId: null; selectedCompanyId: null } = {
   accessToken: null,
   sessionId: null,
   expiresAt: null,
@@ -93,6 +97,8 @@ const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: nul
   accessCompanyId: null,
   onboardingRequired: false,
   nextRoute: null,
+  secondFactor: null,
+  secondFactorAt: 0,
   selectedTenantId: null,
   selectedCompanyId: null,
 };
@@ -127,6 +133,7 @@ export const useAuthStore = create<AuthState>()(
           return {
             ...s,
             ...patch,
+            ...(patch.secondFactor === undefined ? {} : { secondFactorAt: Date.now() }),
             selectedTenantId: selectedCompanyStillAvailable
               ? s.selectedTenantId
               : patch.tenant?.workspace.id ?? s.selectedTenantId,

@@ -50,7 +50,7 @@ describeWithDatabase('FIX-F6-RISCO b: valor cobrado do recebimento manual de 202
   let tenantId = '';
   let A: PurchaseScope;
   let B: PurchaseScope;
-  let clock = '2027-02-10T12:00:00.000Z';
+  let clock = '2027-04-10T12:00:00.000Z';
   let establishment = '';
   let numero = 700;
   const ids = { supplier: randomUUID(), one: randomUUID(), two: randomUUID(), location: '' };
@@ -86,7 +86,7 @@ describeWithDatabase('FIX-F6-RISCO b: valor cobrado do recebimento manual de 202
       await tx.execute(raw`INSERT INTO public.fiscal_received_documents (id, tenant_id, company_id, establishment_id, provider_id, environment, model, access_key, issuer_cnpj, issuer_name,
           total_cents, issued_at, provider_status, payload_kind, manifestation_status, created_by)
         VALUES (${id}, ${A.tenantId}, ${A.companyId}, ${establishment}, 'open_notas_br', 'producao', 'nfe', ${chaveNota(numero, '2702')}, ${EMITTER_CNPJ}, 'Fornecedor SINTETICO Ltda',
-          100000, '2027-02-09T10:00:00-03:00', 'autorizada', 'completo', 'ciencia', 'teste:risco')`);
+          100000, '2027-04-09T10:00:00-03:00', 'autorizada', 'completo', 'ciencia', 'teste:risco')`);
       await tx.execute(raw`UPDATE public.fiscal_received_documents SET xml_downloaded = true, amount_due_source = 'vnftot', amount_due_cents = ${dueCents} WHERE id = ${id}`);
     });
     return id;
@@ -174,22 +174,22 @@ describeWithDatabase('FIX-F6-RISCO b: valor cobrado do recebimento manual de 202
 
   it('virada do ano no fuso da empresa: 31/12/2026 às 23h59 não pede o valor (e o recusa); um minuto depois, pede', async () => {
     try {
-      clock = '2027-01-01T02:59:00.000Z';
+      clock = '2027-03-01T02:59:00.000Z';
       const vespera = await conferido();
       expect(vespera.preview.chargedAmount).toBeUndefined();
       await expect(recebimentos().confirm(ctx(), vespera.id, { previewHash: vespera.preview.previewHash, idempotencyKey: `conf-${randomUUID()}`,
         acceptedDivergenceIds: vespera.preview.pendingDivergenceIds, chargedCents: 108_610 })).rejects.toMatchObject({ code: 'PURCHASE_RECEIPT_INVALID' });
-      clock = '2027-01-01T03:00:00.000Z';
+      clock = '2027-03-01T03:00:00.000Z';
       expect((await recebimentos().preview(ctx(), vespera.id)).chargedAmount).toMatchObject({ status: 'nao_informado' });
     } finally {
-      clock = '2027-02-10T12:00:00.000Z';
+      clock = '2027-04-10T12:00:00.000Z';
     }
   });
 
   it('lista de quem nunca recebeu a nota: só manual, confirmado e sem nota; a nota ligada depois sai da lista e a conta não muda', async () => {
     const own = 'comprador-lista';
     const missing = await confirmado(undefined, own);
-    clock = '2027-02-10T12:01:00.000Z'; // o relógio do teste é parado: a ordem da lista precisa de horários diferentes
+    clock = '2027-04-10T12:01:00.000Z'; // o relógio do teste é parado: a ordem da lista precisa de horários diferentes
     const informed = await confirmado(108_610, own);
     await conferido(own);
     const list = async () => (await recebimentos().list(ctx(own), { withoutNote: true, limit: 100 })).items.filter((item) => item.createdBy === own);
@@ -221,7 +221,7 @@ describeWithDatabase('FIX-F6-RISCO b: valor cobrado do recebimento manual de 202
       const { sql: raw } = await import('drizzle-orm');
       await tx.execute(raw`INSERT INTO public.purchase_receipt_line_reform_taxes (tenant_id, company_id, receipt_id, receipt_line_id, issued_on, treatment, cbs_cents, ibs_cents, mono_cbs_cents,
         mono_ibs_cents, selective_cents, added_to_cost_cents, cbs_credit_cents, ibs_credit_cents, credit_status, payable_cents, amount_due_source, created_by)
-        VALUES (${A.tenantId}, ${A.companyId}, ${receipt.id}, ${line}, '2027-02-10', 'soma_ao_custo', ${cbs}, 0, 0, 0, 0, 0, 0, 0, 'sem_credito', 1, ${source}, 'x')`);
+        VALUES (${A.tenantId}, ${A.companyId}, ${receipt.id}, ${line}, '2027-04-10', 'soma_ao_custo', ${cbs}, 0, 0, 0, 0, 0, 0, 0, 'sem_credito', 1, ${source}, 'x')`);
     });
     const code = (work: Promise<unknown>) => work.then(() => null, (error: { cause?: { code?: string }; code?: string }) => error.cause?.code ?? error.code);
     expect(await code(insert('informado'))).toBe('23514');
@@ -231,7 +231,7 @@ describeWithDatabase('FIX-F6-RISCO b: valor cobrado do recebimento manual de 202
       const { sql: raw } = await import('drizzle-orm');
       await tx.execute(raw`INSERT INTO public.purchase_receipt_line_reform_taxes (tenant_id, company_id, receipt_id, receipt_line_id, issued_on, treatment, cbs_cents, ibs_cents, mono_cbs_cents,
         mono_ibs_cents, selective_cents, added_to_cost_cents, cbs_credit_cents, ibs_credit_cents, credit_status, payable_cents, amount_due_source, created_by)
-        VALUES (${A.tenantId}, ${A.companyId}, ${open.id}, ${openLine}, '2027-02-10', 'soma_ao_custo', ${cbs}, 0, 0, 0, 0, 0, 0, 0, 'sem_credito', 1, ${source}, 'x')`);
+        VALUES (${A.tenantId}, ${A.companyId}, ${open.id}, ${openLine}, '2027-04-10', 'soma_ao_custo', ${cbs}, 0, 0, 0, 0, 0, 0, 0, 'sem_credito', 1, ${source}, 'x')`);
       throw new Error('desfaz');
     });
     expect(await code(into('informado', 1))).toBe('23514');

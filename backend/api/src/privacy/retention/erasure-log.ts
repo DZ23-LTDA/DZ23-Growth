@@ -3,17 +3,17 @@ import { open, readFile, rename, truncate, writeFile } from 'node:fs/promises';
 
 /*
  * SEG-13: o registro dos apagamentos fora do banco (docs/security/politica-de-retencao.md, "Cópias de segurança"). Um arquivo com uma linha por
- * apagamento, por senha trocada e por vínculo que acabou ou voltou: o que foi, a empresa, o identificador, um resumo irreversível e a hora. Nenhum nome, telefone, e-mail ou texto, mas identificador é dado
+ * apagamento e por mudança de acesso (senha, vínculo, papel, perfil e aplicativo autenticador): o que foi, a empresa, o identificador, um resumo irreversível e a hora. Nenhum nome, telefone, e-mail ou texto, mas identificador é dado
  * pseudonimizado: quem acessa e por quanto tempo está na política. Cada linha leva o resumo da anterior, e a
  * cabeça (arquivo ao lado) diz quantas linhas há e o resumo da última: linha tirada, trocada ou cortada aparece na leitura.
  *
  * O encadeamento mostra perda e estrago. Contra quem reescreve os dois arquivos, a cabeça é assinada (HMAC) com a chave do sistema
  * (PRIVACY_ERASURE_LOG_KEY), que nunca vai para os arquivos: com a chave, cabeça sem assinatura ou com outra não é aceita.
  */
-export const ERASURE_KINDS = ['registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular', 'senha', 'vinculo_fim', 'vinculo_volta'] as const;
+export const ERASURE_KINDS = ['registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular', 'senha', 'vinculo_fim', 'vinculo_volta', 'papel', 'perfil', 'aplicativo_fim', 'aplicativo_volta'] as const;
 export type ErasureKind = (typeof ERASURE_KINDS)[number];
-/** PEND-345: a troca de senha e o vínculo, que podem mudar mais de uma vez; o apagamento acontece uma vez só. */
-export const ACCESS_KINDS = ['senha', 'vinculo_fim', 'vinculo_volta'] as const satisfies readonly ErasureKind[];
+/** PEND-345: o acesso de cada pessoa, que pode mudar mais de uma vez; o apagamento acontece uma vez só. */
+export const ACCESS_KINDS = ['senha', 'vinculo_fim', 'vinculo_volta', 'papel', 'perfil', 'aplicativo_fim', 'aplicativo_volta'] as const satisfies readonly ErasureKind[];
 export type AccessKind = (typeof ACCESS_KINDS)[number];
 export const isAccessKind = (kind: ErasureKind): kind is AccessKind => (ACCESS_KINDS as readonly ErasureKind[]).includes(kind);
 
@@ -30,7 +30,7 @@ export interface ErasureLogHead {
   closed?: true;
   /** Hora do banco em que este arquivo foi começado: o que foi apagado antes só está nele se o banco daquela hora ainda sabia. */
   startedAt?: string;
-  /** PEND-345: hora do banco desde quando ele anota as trocas de senha e os vínculos. */
+  /** PEND-345: hora do banco desde quando ele anota as mudanças de acesso. */
   accessSince?: string;
   signature?: string;
 }

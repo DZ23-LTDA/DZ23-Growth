@@ -45,7 +45,8 @@ export type CommissionWriteContext = {
    * vendedor. Recebe o dono do pagamento: o usuário do vendedor (`undefined` se o vendedor não tem
    * usuário ou não existe). Nega lançando (403); nada foi gravado ainda.
    */
-  authorize: (ownerUserId: string | undefined) => void | Promise<void>;
+  /** `notFound`: o erro da rota quando o pagamento ou o vendedor não existe (é o que recebe quem não o alcança). */
+  authorize: (ownerUserId: string | undefined, notFound: () => Error) => void | Promise<void>;
 };
 
 export type CreatePayoutInput = { salespersonId: string; from: string; to: string; dueDate: string; idempotencyKey: string };
@@ -84,7 +85,8 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     if (!salesperson) throw new CommissionError('COMMISSION_SALESPERSON_NOT_FOUND');
     const rules = await directory.rules(scope, tx);
     const categoriesByItem = await directory.categoriesOf(scope, sale.items.map((item) => item.itemId), tx);
-    const drafts = computeCommissionEntries(sale, { salesperson, rules, categoriesByItem });
+    const taxes = await directory.saleTaxesOf(scope, sale, tx);
+    const drafts = computeCommissionEntries(sale, { salesperson, rules, categoriesByItem, ...(taxes ? { taxes } : {}) });
     if (drafts.length > 0) await repository.insertEntries(tx, scope, drafts, COMMISSION_SYSTEM_ACTOR);
   }
 
@@ -155,7 +157,7 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
       const payout = await repository.lockPayout(tx, scope, id);
       if (!payout) throw new CommissionError('COMMISSION_PAYOUT_NOT_FOUND');
       // Dono do pagamento = usuário do vendedor dele ("só os seus" cancela só o do próprio vendedor).
-      await context.authorize((await directory.salesperson(scope, payout.salespersonId, tx))?.userId ?? undefined);
+      await context.authorize((await directory.salesperson(scope, payout.salespersonId, tx))?.userId ?? undefined, () => new CommissionError('COMMISSION_PAYOUT_NOT_FOUND'));
       await repository.lockSalesperson(tx, scope, payout.salespersonId);
       if (payout.status !== 'aberto') throw new CommissionError('COMMISSION_PAYOUT_NOT_OPEN');
       const title = await payables.statusOf(tx, scope, payout.payableRecordId);
@@ -199,7 +201,7 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     await repository.lockSalesperson(tx, scope, input.salespersonId);
     const salesperson = await directory.salesperson(scope, input.salespersonId, tx);
     // Antes até da repetição pela chave: "só os seus" não vê nem paga pagamento de outro vendedor.
-    await context.authorize(salesperson?.userId ?? undefined);
+    await context.authorize(salesperson?.userId ?? undefined, () => new CommissionError('COMMISSION_SALESPERSON_NOT_FOUND'));
     const existing = await repository.findPayoutByKey(tx, scope, input.idempotencyKey);
     if (existing) return { payout: replayOrRefuse(existing, input), replayed: true };
     if (!salesperson) throw new CommissionError('COMMISSION_SALESPERSON_NOT_FOUND');

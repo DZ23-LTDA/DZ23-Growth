@@ -15,6 +15,8 @@ import { assertNotUnderLegalHold } from '../../privacy/subject-requests/legal-ho
 import { createPostgresServiceOrderExecution } from '../execution/postgres-execution.js';
 import { SERVICE_ORDER_STATUSES } from '../service-order.types.js';
 
+import type { PartyRole } from '../../parties/parties.types.js';
+import type { ReachableParty } from '../../parties/party-reach.js';
 import type { SQL } from 'drizzle-orm';
 import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -165,7 +167,7 @@ export interface ServiceOrderRepository<Tx> extends BusinessTimeZoneSource<Tx> {
   /** Grava a chave da requisição; a chave repetida estoura a unicidade (o serviço refaz e cai no replay). */
   insertRequest(tx: Tx, scope: ServiceOrderScope, row: RequestRow): Promise<void>;
   claimNumber(tx: Tx, scope: ServiceOrderScope): Promise<number>;
-  customerExists(tx: Tx, scope: ServiceOrderScope, partyId: string): Promise<boolean>;
+  findCustomer(tx: Tx, scope: ServiceOrderScope, partyId: string): Promise<ReachableParty | null>;
   businessUnitExists(tx: Tx, scope: ServiceOrderScope, unitId: string): Promise<boolean>;
   missingProducts(tx: Tx, scope: ServiceOrderScope, productIds: readonly string[]): Promise<string[]>;
   /** FIX-F5-O1: os ids (técnico/vendedor) que NÃO são membros ativos da empresa (vínculo da empresa ou dono/administrador do inquilino). */
@@ -374,11 +376,11 @@ export class PostgresServiceOrderRepository implements ServiceOrderRepository<Da
     return issued;
   }
 
-  async customerExists(tx: DatabaseTransaction, scope: ServiceOrderScope, partyId: string): Promise<boolean> {
-    if (!UUID.test(partyId)) return false;
-    const rows = await this.rows<{ id: string }>(tx, sql`
-      SELECT p.id::text AS id FROM public.parties AS p WHERE ${scoped('p', scope)} AND p.id = ${partyId}::uuid AND p.deleted_at IS NULL`);
-    return rows.length === 1;
+  async findCustomer(tx: DatabaseTransaction, scope: ServiceOrderScope, partyId: string): Promise<ReachableParty | null> {
+    if (!UUID.test(partyId)) return null;
+    const [party] = await this.rows<{ id: string; ownerId: string; roles: PartyRole[] }>(tx, sql`
+      SELECT p.id::text AS id, p.owner_id AS "ownerId", p.roles FROM public.parties AS p WHERE ${scoped('p', scope)} AND p.id = ${partyId}::uuid AND p.deleted_at IS NULL`);
+    return party ?? null;
   }
 
   async businessUnitExists(tx: DatabaseTransaction, scope: ServiceOrderScope, unitId: string): Promise<boolean> {

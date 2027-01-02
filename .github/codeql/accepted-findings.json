@@ -82,6 +82,14 @@
       "rationale": "HMAC-SHA256 (key derived by HKDF from a secret of at least 32 bytes) signs the short-lived fiscal selection download link: tenant, company, document uuids, expiry and the owner restriction, which is the opaque actor id from toAuthenticatedActor, not a password. Nothing is stored or verified as a credential; same pattern as the accepted connect-state.ts entry."
     },
     {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/documents/document.service.ts",
+      "primaryLocationLineHash": "41a9bf0806e77de0:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "toAuthenticatedActor",
+      "rationale": "No password: SHA-256 of the opaque actor id plus the client idempotency key, used only to look up a repeated document upload of the same person. Only the id reaches the digest, never the actor object; the query infers a secret from the name of toAuthenticatedActor. Nothing is stored or verified as a credential; same pattern as the accepted selection-download.service.ts entry."
+    },
+    {
       "ruleId": "js/file-access-to-http",
       "uri": "backend/tests/open-notas-v2-sha.test.ts",
       "primaryLocationLineHash": "5146763b56800d12:1",
@@ -96,6 +104,30 @@
       "maxOccurrences": 1,
       "messageIncludes": "hashed insecurely",
       "rationale": "SHA-1 is required by the k-anonymity range protocol of the breached-password lookup: only its first 5 hex characters leave the server and the rest is compared in memory. The digest is never stored, logged or used to verify a login (account-security.test.ts proves it); passwords are stored with Argon2id."
+    },
+    {
+      "ruleId": "js/http-to-file-access",
+      "uri": "backend/scripts/provas/open-notas-local.mjs",
+      "primaryLocationLineHash": "18a75252bcd22d32:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Write to file system depends on",
+      "rationale": "Local proof tool, never shipped in the product: the response comes from the open_notas_br emitter this script starts itself (conferirEndereco only accepts this machine; redirects are refused). The XML is evidence saved under the chosen output folder; the file name is the id of the script's own case, never response data."
+    },
+    {
+      "ruleId": "js/http-to-file-access",
+      "uri": "backend/scripts/provas/open-notas-local.mjs",
+      "primaryLocationLineHash": "c64a92210f63a3a2:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Write to file system depends on",
+      "rationale": "Local proof tool, never shipped in the product: the response comes from the open_notas_br emitter this script starts itself (conferirEndereco only accepts this machine; redirects are refused). The NFS-e XML is evidence saved under the chosen output folder; the file name is the id of the script's own case, never response data."
+    },
+    {
+      "ruleId": "js/http-to-file-access",
+      "uri": "backend/scripts/provas/open-notas-local.mjs",
+      "primaryLocationLineHash": "53f7f170fb5d0f46:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Write to file system depends on",
+      "rationale": "Local proof tool, never shipped in the product: the response comes from the open_notas_br emitter this script starts itself (conferirEndereco only accepts this machine; redirects are refused). The result is written as JSON to the fixed name resultado.json under the chosen output folder."
     },
     {
       "ruleId": "js/insufficient-password-hash",

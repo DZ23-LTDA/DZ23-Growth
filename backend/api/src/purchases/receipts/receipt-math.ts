@@ -32,13 +32,14 @@ export function receiptLineProductCents(qtyMilli: number, unitPriceCents: number
   return result;
 }
 
-export function computeReceiptLines(lines: ReadonlyArray<Omit<ReceiptLineInput, 'lot'> & { id: string }>, header: ReceiptHeaderCosts):
+/** `credits`: o crédito de imposto de cada linha (`receipt-credits.ts`), abatido do custo depois do rateio. */
+export function computeReceiptLines(lines: ReadonlyArray<Omit<ReceiptLineInput, 'lot'> & { id: string }>, header: ReceiptHeaderCosts, credits?: readonly number[]):
   Array<{ id: string; stockQtyMilli: number; productCents: number; costCents: number }> {
   try {
     const shaped = lines.map((line) => ({ id: line.id, stockQtyMilli: multiplyQty(line.qtyMilli, line.conversionFactor4), productCents: receiptLineProductCents(line.qtyMilli, line.unitPriceCents) }));
     const costs = allocatePurchaseCosts(lines.map((line, index) => ({
       lineId: line.id, productCents: shaped[index]!.productCents, discountCents: line.discountCents, freightCents: null, insuranceCents: null, otherCents: null,
-      ipiCents: line.ipiCents, icmsStCents: line.icmsStCents,
+      ipiCents: line.ipiCents, icmsStCents: line.icmsStCents, ...(credits ? { recoverableCreditCents: credits[index]! } : {}),
     })), header);
     const computed = shaped.map((item, index) => {
       if (item.stockQtyMilli <= 0) throw new PurchaseReceiptError('PURCHASE_RECEIPT_INVALID', 'A quantidade convertida para o estoque ficou zero. Confira a quantidade e o fator de conversão.');
@@ -175,6 +176,8 @@ export function receiptPreviewHash(receipt: Receipt): string {
       lot: line.lot ? { code: line.lot.code, expiresOn: line.lot.expiresOn ?? null, manufacturedOn: line.lot.manufacturedOn ?? null } : null,
       // F5-C3: só a linha do XML leva o nItem (a do recebimento manual fica com o mesmo hash de antes).
       xmlItemNumber: line.xmlItemNumber ?? undefined,
+      // Só a linha com os dados da nota de papel leva o imposto: as outras ficam com o mesmo hash de antes.
+      invoiceTax: line.invoiceTax ?? undefined,
     })),
     divergences: receipt.divergences.map((item) => ({ id: item.id, kind: item.kind, lineId: item.lineId, expected: item.expected, received: item.received, blocking: item.blocking })),
   });

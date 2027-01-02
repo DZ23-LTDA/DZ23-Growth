@@ -37,6 +37,8 @@ export interface InboxRepository {
     conversationId: string,
     key: string,
   ): Promise<InboxMessage | undefined>;
+  /** Responsável de cada conversa que tem este anexo (sem responsável: `null`); vazio: nenhuma conversa o usa. */
+  listAttachmentAssignees(scope: InboxScope, mediaAssetId: string): Promise<Array<string | null>>;
   createMessage(value: InboxMessage, audit: InboxAuditEvent): Promise<InboxMessage>;
   listQueues(scope: InboxScope): Promise<InboxQueue[]>;
   createQueue(value: InboxQueue, audit: InboxAuditEvent): Promise<InboxQueue>;

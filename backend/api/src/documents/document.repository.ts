@@ -12,7 +12,8 @@ export interface DocumentRepository {
   reserveUpload(session: DocumentUploadSession, audit: DocumentAuditEvent): Promise<DocumentUploadSession>;
   issueUploadUrl(input: { scope: DocumentScope; id: string; envelope: NonNullable<DocumentUploadSession['uploadUrlEnvelope']>; expiresAt: Date; updatedAt: Date; audit: DocumentAuditEvent }): Promise<DocumentUploadSession | undefined>;
   completeUpload(input: { scope: DocumentScope; uploadId: string; document: TenantDocument; updatedAt: Date; audit: DocumentAuditEvent }): Promise<TenantDocument | undefined>;
-  listDocuments(scope: DocumentScope): Promise<TenantDocument[]>;
+  /** `ownerId`: só os documentos desta pessoa (perfil "só os seus"). */
+  listDocuments(scope: DocumentScope, ownerId?: string): Promise<TenantDocument[]>;
   findDocument(scope: DocumentScope, id: string): Promise<TenantDocument | undefined>;
   markDocumentDeleted(input: { scope: DocumentScope; id: string; deletedAt: Date; audit: DocumentAuditEvent }): Promise<TenantDocument | undefined>;
   createShare(share: DocumentShare, audit: DocumentAuditEvent): Promise<DocumentShare>;

@@ -11,4 +11,5 @@ export * from './received-return-source.js';
 export * from './return.repository.js';
 export * from './return-origin.js';
 export * from './return.service.js';
+export { returnMoneyReference } from './held-return.js';
 export * from './complementary.service.js';

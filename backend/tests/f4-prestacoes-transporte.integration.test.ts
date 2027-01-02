@@ -15,7 +15,7 @@ import {
   registerDeliveryProof,
   routeFiscalOriginReaders,
 } from '../api/src/fiscal/transport/index.js';
-import { FakeFiscalProvider, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, fakeQuota, fakeResolver, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_1, NFE_2, NFE_3, syntheticTransportTax } from './helpers/transport-fixtures.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -254,7 +254,7 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
     const issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database), origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }),
       composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(true) }), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider),
-      quota: fakeQuota(), clock,
+      quota: fakeQuota(), clock: emissionClock,
     });
     const refused = await issuance.issue({ tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined }, {
       origin: { kind: 'prestacao_transporte', id: created.id }, type: 'cte', establishmentId: a.establishmentId, previewHash: 'ab'.repeat(32), idempotencyKey: key(),
@@ -269,7 +269,7 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
     const backend = postgresFiscalIssuanceBackend(database);
     const issuance = new FiscalIssuanceService({
       backend, origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }), composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(true) }),
-      calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock,
+      calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock: emissionClock,
     });
     const fiscalCtx: FiscalActorContext = { tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
     const { document } = await issuance.issue(fiscalCtx, {
@@ -312,7 +312,7 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
     const issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database), origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }),
       composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(false) }), calculations: new PostgresTaxCalculationRepository(),
-      providers: fakeResolver(provider), quota: fakeQuota(), clock,
+      providers: fakeResolver(provider), quota: fakeQuota(), clock: emissionClock,
     });
     const refused = await issuance.issue({ tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined }, {
       origin: { kind: 'prestacao_transporte', id: created.id }, type: 'cte', establishmentId: a.establishmentId, previewHash: 'ab'.repeat(32), idempotencyKey: key(),
@@ -331,7 +331,7 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
       calculations: new PostgresTaxCalculationRepository(),
       providers: fakeResolver(provider),
       quota: fakeQuota(),
-      clock,
+      clock: emissionClock,
     });
     const fiscalCtx: FiscalActorContext = {
       tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined,

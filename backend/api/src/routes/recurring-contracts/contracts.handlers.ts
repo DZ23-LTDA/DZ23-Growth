@@ -7,6 +7,7 @@ import { canApproveSales } from '../../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
 import {
+  activateBodySchema,
   companyQuerySchema,
   contractIdParamsSchema,
   createContractBodySchema,
@@ -16,6 +17,8 @@ import {
   previewQuerySchema,
   updateContractBodySchema,
 } from './contracts.schemas.js';
+import { assertRecordDecision } from '../../access-control/record-access.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessDecision, AccessDenialCode, AccessTarget } from '../../access-control/access-policy.js';
@@ -99,16 +102,18 @@ function context(request: FastifyRequest, dependencies: ContractsRouteDependenci
     scope,
     actorId,
     canApproveDiscount: canApproveSales(actorId, access),
+    reachesParty: partyReach(actorId, access, scope),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
     },
     authorize: (ownerId, action) => {
-      const decision = decideContractRecord(actorId, access, ownerId, action);
-      if (decision.allowed) return;
-      // Quem não vê o contrato não fica sabendo que ele existe.
-      if (action !== 'create' && !decideContractRecord(actorId, access, ownerId, 'view').allowed) throw contractNotFound();
-      throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'contracts', action }));
+      assertRecordDecision({
+        decision: decideContractRecord(actorId, access, ownerId, action),
+        target: { resource: 'contracts', action },
+        visible: () => action === 'create' || decideContractRecord(actorId, access, ownerId, 'view').allowed,
+        notFound: contractNotFound,
+      });
     },
   };
 }
@@ -159,7 +164,7 @@ export async function handlePreviewContract(request: FastifyRequest, dependencie
   const id = contractIdParamsSchema.parse(request.params).id;
   const query = previewQuerySchema.parse(queryObject(request));
   const contract = await visibleContract(dependencies, scope, id, actorId, access);
-  return successResponse({ items: await dependencies.service.preview(scope, contract, query.count) }, request.id);
+  return successResponse(await dependencies.service.previewWithCharge(scope, contract, query.count), request.id);
 }
 
 export async function handleCreateContract(request: FastifyRequest, reply: FastifyReply, dependencies: ContractsRouteDependencies) {
@@ -190,7 +195,7 @@ export function transitionHandler(action: TransitionAction) {
   return async (request: FastifyRequest, dependencies: ContractsRouteDependencies) => {
     const { scope, actorId, access, contractsContext } = await prepare(request, dependencies, 'workspace:data:write');
     const id = idOf(request);
-    const body = exact(transitionBodySchema.parse(request.body ?? {}));
+    const body = exact((action === 'activate' ? activateBodySchema : transitionBodySchema).parse(request.body ?? {}));
     await visibleContract(dependencies, scope, id, actorId, access);
     return successResponse(await dependencies.service[action](contractsContext, id, body), request.id);
   };

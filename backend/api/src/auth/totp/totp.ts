@@ -18,7 +18,9 @@ export const TOTP_CHALLENGE_MAX_ATTEMPTS = 5;
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 /** Crockford base32 em minúsculas: sem i, l, o, u (não confunde 1/l, 0/o). 32 símbolos = 5 bits. */
 const RECOVERY_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
-const RECOVERY_CODE_LENGTH = 10;
+const RECOVERY_CODE_LENGTH = 15;
+/** Os códigos emitidos antes, com 10 símbolos, continuam valendo até serem usados ou trocados. */
+const EARLIER_RECOVERY_CODE_LENGTH = 10;
 
 export function base32Encode(data: Buffer): string {
   let bits = 0;
@@ -129,21 +131,21 @@ export function buildOtpauthUrl(input: { issuer: string; accountName: string; se
   return `otpauth://totp/${label}?${params.toString()}`;
 }
 
-/** 10 códigos de 50 bits cada, no formato `xxxxx-xxxxx` (mostrados uma vez só). */
+/** 10 códigos de 75 bits cada (a NIST SP 800-63B-4 pede 64 ou mais), no formato `xxxxx-xxxxx-xxxxx`, mostrados uma vez só. */
 export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
   const codes = new Set<string>();
   while (codes.size < count) {
     const bytes = randomBytes(RECOVERY_CODE_LENGTH);
     const raw = [...bytes].map((byte) => RECOVERY_ALPHABET[byte & 31]).join('');
-    codes.add(`${raw.slice(0, 5)}-${raw.slice(5)}`);
+    codes.add(`${raw.slice(0, 5)}-${raw.slice(5, 10)}-${raw.slice(10)}`);
   }
   return [...codes];
 }
 
-/** Aceita maiúsculas, espaços e hífen; devolve os 10 símbolos ou `null`. */
+/** Aceita maiúsculas, espaços e hífen; devolve só os símbolos ou `null`. */
 export function normalizeRecoveryCode(input: string): string | null {
   const compact = input.replace(/[\s-]/gu, '').toLowerCase();
-  if (compact.length !== RECOVERY_CODE_LENGTH) return null;
+  if (compact.length !== RECOVERY_CODE_LENGTH && compact.length !== EARLIER_RECOVERY_CODE_LENGTH) return null;
   for (const character of compact) if (!RECOVERY_ALPHABET.includes(character)) return null;
   return compact;
 }

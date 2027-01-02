@@ -66,6 +66,7 @@ const COLUMNS: Record<keyof CardTransactionPatch, { column: string; cast?: 'uuid
   nsu: { column: 'nsu' },
   authorizationCode: { column: 'authorization_code' },
   cardLast4: { column: 'card_last4' },
+  acquirerCnpj: { column: 'acquirer_cnpj' },
   declineReason: { column: 'decline_reason' },
   feePpm: { column: 'fee_ppm' },
   feeCents: { column: 'fee_cents' },
@@ -83,7 +84,7 @@ const COLUMNS: Record<keyof CardTransactionPatch, { column: string; cast?: 'uuid
 
 const SELECT = sql`SELECT t.id::text AS id, t.tenant_id, t.company_id, t.business_unit_id::text AS business_unit_id, t.terminal_id::text AS terminal_id,
   t.register_id::text AS register_id, t.cart_ref, t.provider, t.provider_ref, t.method, t.installments, t.amount_cents::text AS amount_cents, t.status,
-  t.pending_operation, t.brand, t.nsu, t.authorization_code, t.card_last4, t.decline_reason, t.fee_ppm, t.fee_cents::text AS fee_cents,
+  t.pending_operation, t.brand, t.nsu, t.authorization_code, t.card_last4, t.acquirer_cnpj, t.decline_reason, t.fee_ppm, t.fee_cents::text AS fee_cents,
   t.sale_id::text AS sale_id, t.confirmed_at, t.idempotency_key, t.request_fingerprint, t.cancel_idempotency_key, t.cancel_fingerprint, t.cancel_reason,
   t.uncertain_since, t.next_check_at, t.check_attempts, t.alerted_at, t.resolved_at, t.version, t.created_at, t.updated_at, t.created_by, t.updated_by
   FROM public.pos_card_transactions AS t`;
@@ -91,7 +92,7 @@ const SELECT = sql`SELECT t.id::text AS id, t.tenant_id, t.company_id, t.busines
 type DbRow = {
   id: string; tenant_id: string; company_id: string; business_unit_id: string | null; terminal_id: string; register_id: string; cart_ref: string;
   provider: string; provider_ref: string | null; method: CardMethod; installments: number; amount_cents: string; status: CardTransactionRow['status'];
-  pending_operation: PendingOperation | null; brand: string | null; nsu: string | null; authorization_code: string | null; card_last4: string | null;
+  pending_operation: PendingOperation | null; brand: string | null; nsu: string | null; authorization_code: string | null; card_last4: string | null; acquirer_cnpj: string | null;
   decline_reason: string | null; fee_ppm: number | null; fee_cents: string | null; sale_id: string | null; confirmed_at: Date | string | null;
   idempotency_key: string; request_fingerprint: string; cancel_idempotency_key: string | null; cancel_fingerprint: string | null; cancel_reason: string | null;
   uncertain_since: Date | string | null; next_check_at: Date | string | null; check_attempts: number; alerted_at: Date | string | null;
@@ -113,7 +114,7 @@ function toRow(row: DbRow): CardTransactionRow {
     id: row.id, tenantId: row.tenant_id, companyId: row.company_id, businessUnitId: row.business_unit_id, terminalId: row.terminal_id,
     shiftId: row.register_id, cartRef: row.cart_ref, provider: row.provider, providerRef: row.provider_ref, method: row.method,
     installments: Number(row.installments), amountCents: cents(row.amount_cents), status: row.status, pendingOperation: row.pending_operation,
-    brand: row.brand, nsu: row.nsu, authorizationCode: row.authorization_code, cardLast4: row.card_last4, declineReason: row.decline_reason,
+    brand: row.brand, nsu: row.nsu, authorizationCode: row.authorization_code, cardLast4: row.card_last4, acquirerCnpj: row.acquirer_cnpj, declineReason: row.decline_reason,
     feePpm: row.fee_ppm === null ? null : Number(row.fee_ppm), feeCents: row.fee_cents === null ? null : cents(row.fee_cents), saleId: row.sale_id,
     confirmedAt: isoOrNull(row.confirmed_at), idempotencyKey: row.idempotency_key, requestFingerprint: row.request_fingerprint,
     cancelIdempotencyKey: row.cancel_idempotency_key, cancelFingerprint: row.cancel_fingerprint, cancelReason: row.cancel_reason,
@@ -338,7 +339,7 @@ export class InMemoryTefRepository implements TefRepository<unknown> {
     const at = this.now().toISOString();
     this.rows.set(row.id, {
       ...row, tenantId: scope.tenantId, companyId: scope.companyId, businessUnitId: shift.businessUnitId, providerRef: null, status: 'pendente',
-      pendingOperation: 'autorizacao', brand: null, nsu: null, authorizationCode: null, cardLast4: null, declineReason: null, feePpm: null, feeCents: null,
+      pendingOperation: 'autorizacao', brand: null, nsu: null, authorizationCode: null, cardLast4: null, acquirerCnpj: null, declineReason: null, feePpm: null, feeCents: null,
       saleId: null, confirmedAt: null, cancelIdempotencyKey: null, cancelFingerprint: null, cancelReason: null, uncertainSince: null, checkAttempts: 0,
       alertedAt: null, resolvedAt: null, version: 1, createdAt: at, updatedAt: at, createdBy: actorId, updatedBy: actorId,
     });

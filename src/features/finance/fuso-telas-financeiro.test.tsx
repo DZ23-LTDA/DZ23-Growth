@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
@@ -14,6 +14,9 @@ import { CompanySettingsApiClient, type CompanySettingsDto } from "@/services/co
 import { fakeAccess } from "@/test/access";
 import { apiMock, ok, routeApi } from "@/test/parties";
 import { preencher } from "@/test/preencher";
+
+import { BankAccountsView } from "@/features/banking/BankAccountsView";
+import { ACCOUNTS } from "@/features/banking/test-fixtures";
 
 import { RecurrenceForm } from "./RecurrenceForm";
 import { RenegotiateDialog, type RenegotiateTarget } from "./RenegotiateDialog";
@@ -570,5 +573,110 @@ describe("PayoutDialog: o vencimento do título de comissão é o dia da empresa
     await user.click(screen.getByRole("button", { name: "Confirmar pagamento" }));
     expect(await screen.findByText("Informe o vencimento do título.")).toBeInTheDocument();
     expect(mocks.createPayout).not.toHaveBeenCalled();
+  });
+});
+
+/** Internet lenta: o fuso (e com ele o "hoje") só chega quando o teste manda. */
+function diaAtrasado() {
+  let chegar = () => undefined as void;
+  mockedSettings.mockReturnValue(new Promise((resolve) => { chegar = () => resolve(settingsOf("empresa-a", "America/Manaus")); }));
+  return () => act(async () => chegar());
+}
+
+describe("internet lenta: quem salva espera o dia da empresa chegar", () => {
+  const LINHA = { salespersonId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", salespersonName: "Ana SINTETICO", entryCount: 3, expectedCents: 30_000, releasedCents: 12_550, paidCents: 2_550, payableCents: 10_000 };
+  const TELAS = [
+    { tela: "TitleForm", botao: "Salvar", campo: "Competência", montar: () => <TitleForm direction="pagar" open onOpenChange={vi.fn()} /> },
+    { tela: "RecurrenceForm", botao: "Salvar conta fixa", campo: "1º vencimento", montar: () => <RecurrenceForm open onOpenChange={vi.fn()} /> },
+    { tela: "RenegotiateDialog", botao: "Renegociar", campo: "Vencimento", montar: () => <RenegotiateDialog open items={ACORDO} onOpenChange={vi.fn()} /> },
+    { tela: "PayoutDialog", botao: "Confirmar pagamento", campo: "Vencimento do título", montar: () => <PayoutDialog open row={LINHA} period={{ from: "2026-12-01", to: "2026-12-31" }} onOpenChange={vi.fn()} onChanged={vi.fn()} /> },
+  ];
+  for (const { tela, botao, campo, montar } of TELAS) {
+    it(`${tela}: o botão espera e libera quando o dia chega`, async () => {
+      const chegar = diaAtrasado();
+      renderNaEmpresa(montar);
+      expect(await screen.findByRole("button", { name: botao })).toBeDisabled();
+      await chegar();
+      await waitFor(() => expect(screen.getByRole("button", { name: botao })).toBeEnabled());
+      expect(screen.getByLabelText(campo)).not.toHaveValue("");
+    });
+  }
+
+  it("data digitada vale sem esperar o dia", async () => {
+    diaAtrasado();
+    renderNaEmpresa(() => <RecurrenceForm open onOpenChange={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText("1º vencimento"), { target: { value: "2026-12-20" } });
+    expect(screen.getByRole("button", { name: "Salvar conta fixa" })).toBeEnabled();
+  });
+});
+
+describe("internet lenta em Contas bancárias: o saldo e o fuso ainda não responderam", () => {
+  function semSaldos() {
+    routeApi(mockedApi, financeRoutes(server));
+    const base = mockedApi.get.getMockImplementation()!;
+    mockedApi.get.mockImplementation((path, options) => {
+      if (String(path) === "/api/finance/balances") return new Promise(() => undefined);
+      if (String(path) === "/api/finance/bank-accounts") return Promise.resolve(ok({ items: ACCOUNTS }));
+      if (String(path) === "/api/finance/bank-connections") return Promise.resolve(ok({ items: [] }));
+      return base(path, options);
+    });
+  }
+
+  it("Nova conta: salvar espera o dia e depois envia a data, sem erro de data", async () => {
+    semSaldos();
+    const chegar = diaAtrasado();
+    const user = userEvent.setup();
+    renderNaEmpresa(() => <BankAccountsView />);
+    await user.click(await screen.findByRole("button", { name: "Nova conta" }));
+    const dialog = await screen.findByRole("dialog", { name: "Nova conta" });
+    await preencher(user, within(dialog).getByLabelText("Nome da conta"), "Caixa SINTETICO");
+    const salvar = within(dialog).getByRole("button", { name: "Salvar conta" });
+    expect(salvar).toBeDisabled();
+    expect(within(dialog).getByText(/Lendo o fuso horário da empresa/u)).toBeInTheDocument();
+    await user.click(salvar);
+    expect(within(dialog).queryByText("Informe a data de abertura.")).not.toBeInTheDocument();
+    await chegar();
+    await waitFor(() => expect(salvar).toBeEnabled());
+    expect(within(dialog).getByLabelText("Data de abertura")).not.toHaveValue("");
+    await user.click(salvar);
+    await waitFor(() => expect(postsTo("/api/finance/bank-accounts")).toHaveLength(1));
+  });
+
+  it("Transferir entre contas: o botão espera o dia", async () => {
+    semSaldos();
+    const chegar = diaAtrasado();
+    const user = userEvent.setup();
+    renderNaEmpresa(() => <BankAccountsView />);
+    await user.click(await screen.findByRole("button", { name: "Transferir entre contas" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Transferir" })).toBeDisabled();
+    await chegar();
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Transferir" })).toBeEnabled());
+  });
+});
+
+describe("internet lenta ou ausente: título e aviso", () => {
+  it('"Salvar e criar outro igual" espera o dia', async () => {
+    const chegar = diaAtrasado();
+    renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+    const botao = await screen.findByRole("button", { name: "Salvar e criar outro igual" });
+    expect(botao).toBeDisabled();
+    await chegar();
+    await waitFor(() => expect(botao).toBeEnabled());
+  });
+
+  it("sem internet: a tela diz o que fazer, e a data digitada libera o salvar", async () => {
+    onlineManager.setOnline(false);
+    let desmontar = () => undefined as void;
+    try {
+      desmontar = renderNaEmpresa(() => <RecurrenceForm open onOpenChange={vi.fn()} />).unmount;
+      expect(await screen.findByText("Sem internet: não dá para saber o dia de hoje. Escolha a data para continuar ou espere a conexão voltar.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Salvar conta fixa" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("1º vencimento"), { target: { value: "2026-12-20" } });
+      expect(screen.getByRole("button", { name: "Salvar conta fixa" })).toBeEnabled();
+    } finally {
+      desmontar();
+      onlineManager.setOnline(true);
+    }
   });
 });

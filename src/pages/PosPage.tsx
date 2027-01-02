@@ -30,6 +30,7 @@ import type { CartLine } from "@/features/pos/CartPanel";
 import { CashMovementDialog } from "@/features/pos/CashMovementDialog";
 import { ClosingDialog } from "@/features/pos/ClosingDialog";
 import { useOffline } from "@/features/pos/connection-state";
+import { DailyPaymentNotice } from "@/features/pos/DailyPaymentNotice";
 import { formatCents, formatDateTimeBR, formatSignedCents, METHOD_LABEL, SHIFT_STATUS_LABEL } from "@/features/pos/format";
 import {
   useCancelClosing,
@@ -312,6 +313,7 @@ function PosWorkspace() {
         />
       ) : null}
       {notice ? <p role="alert" className="text-sm text-destructive">{notice}</p> : null}
+      <DailyPaymentNotice companyId={companyId} notices={settings.data?.paymentNotices ?? []} />
       {deviceRefusal ? <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{`Este aparelho não vende sem internet: ${deviceRefusal}`}</p> : null}
       {deviceNotice ? <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{deviceNotice}</p> : null}
       {queueNotSent && waitingSales > 0 ? <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{QUEUE_NOT_SENT}</p> : null}

@@ -6,7 +6,7 @@ import { versionOf } from '../../database/row-version.js';
 import { posMirrorSaleId } from '../../pos/pos-mirror-id.js';
 import { POS_PAYMENT_METHODS } from '../../pos/sales-v2/sale-v2.types.js';
 import { postgresSalesAggregates } from './sales-channel.aggregates.js';
-import { POS_MIRROR_ORIGIN, rowsOf, safeInt, unitFilter, UUID } from './sales-channel.sql.js';
+import { POS_MIRROR_ORIGIN, collectedTaxJoin, notPosMirror, rowsOf, safeInt, unitFilter, UUID } from './sales-channel.sql.js';
 import { postgresSalesReturns } from './sales-returns.reader.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -52,11 +52,18 @@ export interface SalesChannelReader {
    * datados fora dele, menos os de vendas de fora datados dentro. Venda gravada depois dela dá zero. Espelho sem venda no caixa não entra: segue diferença.
    */
   posMirrorShiftCents(tx: DatabaseTransaction, scope: SalesScope, period: { from: string; to: string }): Promise<number>;
+  /** R27-B6: imposto cobrado em cada venda do caixa que o separou. Sem ela, nenhuma separou. */
+  posTaxes?(tx: DatabaseTransaction, scope: SalesScope, saleIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
   /** FIX-REV-A (A2): as somas de cada canal feitas no banco. Sem ela (testes em memória), o relatório soma pelos serviços da F2 e da F5-R1. */
   aggregates?(tx: DatabaseTransaction): SalesChannelAggregates;
   /** FIX-REV-A (M3): devoluções de venda confirmadas no período. Sem ela (testes em memória), não há devolução. */
   returns?(tx: DatabaseTransaction, query: SalesReturnsQuery): Promise<SalesReturnsFacts>;
+  /** PEND-278: vendas nascidas de um orçamento do caixa que passaram a contar no canal Vendas, por mês; mês sem diferença não vem. */
+  fromPosQuotes?(tx: DatabaseTransaction, scope: SalesScope, period: { from: string; to: string }, ownerId: string | null): Promise<PosQuoteMonth[]>;
 }
+
+/** Um mês (AAAA-MM), quantas vendas e quanto somam no faturamento, sem os impostos cobrados do cliente. */
+export interface PosQuoteMonth { month: string; count: number; cents: number }
 
 const ALIAS = /^[a-z][a-z0-9_]{0,30}$/u;
 const METHODS: ReadonlySet<string> = new Set(POS_PAYMENT_METHODS);
@@ -65,33 +72,36 @@ export { POS_MIRROR_ORIGIN };
 
 /**
  * A base do canal Vendas, SEM as vendas do PDV espelhadas (exportada para o construtor, B3/D1): vendas confirmadas
- * (`kind = 'venda'`, `status = 'confirmada'`), não apagadas, da empresa, de origem diferente de `pdv`. Condição SQL sobre a
+ * (`kind = 'venda'`, `status = 'confirmada'`), não apagadas, da empresa, que não são o espelho de uma venda do caixa. Condição SQL sobre a
  * tabela `public.sales_documents` com o apelido `alias` (padrão `s`).
  */
 export function salesBaseExcludingMirrors(scope: SalesScope, alias = 's'): SQL {
   if (!ALIAS.test(alias)) throw new Error('REPORT_SALES_ALIAS_INVALID');
   const t = sql.raw(alias);
   return sql`(${t}.tenant_id = ${scope.tenantId} AND ${t}.company_id = ${scope.companyId} AND ${t}.kind = 'venda' AND ${t}.status = 'confirmada'
-    AND ${t}.deleted_at IS NULL AND ${t}.origin <> ${POS_MIRROR_ORIGIN})`;
+    AND ${t}.deleted_at IS NULL AND ${notPosMirror(alias)})`;
 }
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 const iso = (value: unknown): string => (value instanceof Date ? value : new Date(String(value))).toISOString();
 
 function originCondition(mode: SalesOriginMode): SQL {
-  if (mode === 'sem_pdv') return sql`s.origin <> ${POS_MIRROR_ORIGIN}`;
-  if (mode === 'so_pdv') return sql`s.origin = ${POS_MIRROR_ORIGIN}`;
+  if (mode === 'sem_pdv') return notPosMirror('s');
+  if (mode === 'so_pdv') return sql`NOT ${notPosMirror('s')}`;
   return sql`TRUE`;
 }
 
 const HEADER = sql`s.id::text AS id, s.kind, s.number::text AS number, s.status, s.party_id::text AS party_id, s.salesperson_id::text AS salesperson_id,
   s.issue_date::text AS issue_date, s.discount_type, s.discount_percent_bp, (s.items_total * 100)::bigint::text AS items_cents,
   (s.discount * 100)::bigint::text AS discount_cents, (s.freight * 100)::bigint::text AS freight_cents,
-  (s.other_costs * 100)::bigint::text AS other_cents, (s.total * 100)::bigint::text AS total_cents, s.origin, s.owner_id, s.is_demo,
+  (s.other_costs * 100)::bigint::text AS other_cents, (s.total * 100)::bigint::text AS total_cents, COALESCE(tax.cents, 0)::text AS tax_cents, s.origin, s.owner_id, s.is_demo,
   s.created_at, s.updated_at, ${versionOf(sql.raw('s.updated_at'))} AS version`;
 
 function headerOf(row: Record<string, unknown>): Omit<SalesDocument, 'items' | 'installments'> {
+  // Para o relatório, tudo o que a composição separou fica fora do faturamento, esteja dentro ou por fora do preço combinado.
+  const taxesOnTopCents = safeInt(row.tax_cents, 'taxes_on_top');
   const totals = {
+    ...(taxesOnTopCents === 0 ? {} : { taxesOnTopCents }),
     itemsCents: safeInt(row.items_cents, 'items_total'),
     discountCents: safeInt(row.discount_cents, 'discount'),
     freightCents: safeInt(row.freight_cents, 'freight'),
@@ -150,7 +160,7 @@ function postgresSalesReaders(tx: DatabaseTransaction, mode: SalesOriginMode): S
           SELECT ${HEADER},
                  (SELECT pg_catalog.count(*)::text FROM public.sales_document_items AS line
                    WHERE line.tenant_id = s.tenant_id AND line.company_id = s.company_id AND line.document_id = s.id) AS item_count
-            FROM public.sales_documents AS s
+            FROM public.sales_documents AS s ${collectedTaxJoin(scope, 'vendas', sql`s.id`)}
            WHERE ${where}
            ORDER BY s.issue_date DESC, s.number DESC, s.id ASC
            LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`));
@@ -158,7 +168,7 @@ function postgresSalesReaders(tx: DatabaseTransaction, mode: SalesOriginMode): S
       },
       async get(scope: SalesScope, id: string): Promise<SalesDocument | null> {
         if (!UUID.test(id)) return null;
-        const [header] = rowsOf(await tx.execute(sql`SELECT ${HEADER} FROM public.sales_documents AS s
+        const [header] = rowsOf(await tx.execute(sql`SELECT ${HEADER} FROM public.sales_documents AS s ${collectedTaxJoin(scope, 'vendas', sql`s.id`)}
           WHERE ${scoped(scope)} AND ${originCondition(mode)} AND s.id = ${id.toLowerCase()}::uuid`));
         if (!header) return null;
         const items = rowsOf(await tx.execute(sql`
@@ -313,6 +323,11 @@ export const postgresSalesChannelReader: SalesChannelReader = Object.freeze<Sale
   posReader: postgresPosReader,
   aggregates: postgresSalesAggregates,
   returns: postgresSalesReturns,
+  async posTaxes(tx: DatabaseTransaction, scope: SalesScope, saleIds: readonly string[]) {
+    const rows = rowsOf(await tx.execute(sql`SELECT s.id::text AS id, tax.cents::text AS cents FROM public.pos_sales AS s ${collectedTaxJoin(scope, 'pdv', sql`s.id`)}
+      WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.id = ANY (${sql.param([...saleIds])}::uuid[]) AND tax.cents IS NOT NULL`));
+    return new Map(rows.map((row) => [String(row.id), safeInt(row.cents, 'pos_taxes')]));
+  },
   async companyUnitIds(tx: DatabaseTransaction, scope: SalesScope): Promise<string[]> {
     const rows = rowsOf(await tx.execute(sql`SELECT u.id::text AS id FROM public.business_units AS u
       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id::text = ${scope.companyId} ORDER BY u.id`));
@@ -335,5 +350,15 @@ export const postgresSalesChannelReader: SalesChannelReader = Object.freeze<Sale
          AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin = ${POS_MIRROR_ORIGIN}
        WHERE (s.issue_date BETWEEN ${from}::date AND ${to}::date) <> m.inside`));
     return safeInt(row?.cents ?? '0', 'mirror_shift');
+  },
+  async fromPosQuotes(tx: DatabaseTransaction, scope: SalesScope, { from, to }, ownerId): Promise<PosQuoteMonth[]> {
+    const rows = rowsOf(await tx.execute(sql`
+      SELECT pg_catalog.to_char(s.issue_date, 'YYYY-MM') AS month, pg_catalog.count(*)::text AS n,
+             (pg_catalog.sum(s.total) * 100 - COALESCE(pg_catalog.sum(tax.cents), 0))::bigint::text AS cents
+        FROM public.sales_documents AS s ${collectedTaxJoin(scope, 'vendas', sql`s.id`)}
+       WHERE ${salesBaseExcludingMirrors(scope)} AND s.origin = ${POS_MIRROR_ORIGIN} AND s.issue_date BETWEEN ${from}::date AND ${to}::date
+         ${ownerId === null ? sql`` : sql`AND s.owner_id = ${ownerId}`}
+       GROUP BY 1 ORDER BY 1`));
+    return rows.map((row) => ({ month: String(row.month), count: safeInt(row.n, 'pos_quote_count'), cents: safeInt(row.cents, 'pos_quote_cents') })).filter((row) => row.cents !== 0);
   },
 });

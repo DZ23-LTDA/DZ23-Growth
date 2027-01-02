@@ -393,12 +393,28 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
     expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
   });
 
+  it('a devolução conclui uma venda que já existe: a cota sabe disso já na primeira nota dela', async () => {
+    const env = setup();
+    const consumir = vi.spyOn(env.quota, 'consume');
+    const conferir = vi.spyOn(env.quota, 'assertAvailable');
+    await env.service.issue(env.actor(), { ...issueInput(env), origin: { kind: 'devolucao', id: ORIGIN } });
+    expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
+  });
+
   it('o cálculo gravado leva o desconto de cada linha, que o resultado do motor não traz', () => {
     const preview = {
       input: { items: [{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }] },
       result: { items: ['a', 'b'].map((itemId) => ({ itemId, grossCents: 1_000, taxes: [] })) },
     } as unknown as Parameters<typeof calculationSnapshotOf>[0];
     expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }]);
+  });
+
+  it('no preço com CBS e IBS dentro, o desconto gravado é o da nota, na mesma base do valor do item', () => {
+    const preview = {
+      input: { items: [{ itemId: 'a', discountCents: 150, composedPrice: { productCents: 900, discountCents: 135 } }] },
+      result: { items: [{ itemId: 'a', grossCents: 900, taxes: [] }] },
+    } as unknown as Parameters<typeof calculationSnapshotOf>[0];
+    expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', grossCents: 900, discountCents: 135 }]);
   });
 
   it('sem assinatura, a nova tentativa só reenvia o mesmo documento: mudar cliente, item ou valor é nota nova', async () => {
@@ -537,11 +553,11 @@ describe('F4-D4: auditoria, linha do tempo e "só os seus"', () => {
     expect((await env.service.list(env.actor('contador-1'), {})).total).toBe(2);
   });
 
-  it('emitir com "só os seus" para operação de outra pessoa é recusado (403 ACCESS_OWN_ONLY)', async () => {
+  it('emitir com "só os seus" para operação de outra pessoa é recusado (404, como inexistente)', async () => {
     const other = '44444444-4444-4444-8444-444444444443';
     const env = setup({ owners: { [other]: 'vendedor-2' } });
     const error = await failure(env.service.issue(env.actor('vendedor-1', true), issueInput(env, { originId: other })));
-    expect((error as { code?: string; statusCode?: number })).toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    expect((error as { code?: string; statusCode?: number })).toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(env.backend.memory.documents()).toHaveLength(0);
   });
 

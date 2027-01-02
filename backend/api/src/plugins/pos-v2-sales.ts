@@ -11,9 +11,12 @@ import { POS_PAYMENT_METHODS, SALE_V2_ERROR_CODES, SaleV2Service, legacyPosSaleO
 import { TefService, createCardTerminalProvider, postgresTefBackend, tefEnvOf } from '../pos/tef/index.js';
 import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/pos-advanced.handlers.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
+import { posSaleTaxesOf } from '../routes/pos/pos-sale-taxes.js';
 import { canApproveSales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { reachWithOwnRecord } from '../parties/own-record-party.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -180,6 +183,8 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
       confirm: (ctx, id) => tef.confirm(ctx.scope, id, ctx.actorId, ctx.audit),
       completeSaleCancellation: (ctx, id) => tef.completeSaleCancellation(ctx, id),
     } : null,
+    taxes: posSaleTaxesOf(app),
+    buyerRefusal: (scope, partyId) => app.posSales.buyerRefusal(scope, partyId),
     ...(dependencies.now ? { now: dependencies.now } : {}),
   });
   const receipts = new ReceiptService<unknown>(backend, dependencies.receiptReader ?? (postgresReceiptReader() as ReceiptReader<unknown>));
@@ -229,12 +234,18 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
       ownerOnly: isOwnOnly(session.actorId, access, action),
       foreignShift: 'not_found',
       canApproveDiscount: canApproveSales(session.actorId, access),
+      reachesParty: partyReach(session.actorId, access, session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction);
       },
     };
   };
+
+  /** O orçamento do caixa que a pessoa fez vira venda com o cliente que já está nele. */
+  const continuingQuote = async (ctx: SaleV2ActorContext, clientId: string | null | undefined): Promise<SaleV2ActorContext> => (ctx.reachesParty
+    ? { ...ctx, reachesParty: await reachWithOwnRecord(dependencies.backend ? undefined : app.database, ctx.reachesParty, { from: 'orcamento_do_caixa', scope: ctx.scope, actorId: ctx.actorId, partyId: clientId }) }
+    : ctx);
 
   /** Quem pede o comprovante: o acesso já decidido no preValidation (nome do cliente só para quem vê clientes). */
   const viewerOf = (request: FastifyRequest): ReceiptViewer => {
@@ -256,7 +267,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
   };
 
   app.post('/api/pos/v2/sales/preview', {
-    schema: doc('Prévia da venda do PDV (totais e disponível)', 'Corpo { terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents }], discountCents }. Exige caixa: criar. Nada é gravado.', read, false),
+    schema: doc('Prévia da venda do PDV (totais e disponível)', 'Corpo { terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents }], discountCents, clientId? }. Com clientId, confere também se dá para vender a esse cliente. Exige caixa: criar. Nada é gravado.', read, false),
     preValidation: accessFirst('create'),
   }, async (request) => {
     const body = previewBody.parse(request.body);
@@ -270,7 +281,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
     preValidation: accessFirst('create'),
   }, async (request, reply) => {
     const body = finalizeBody.parse(request.body);
-    const ctx = contextOf(request, 'create');
+    const ctx = await continuingQuote(contextOf(request, 'create'), body.clientId);
     const { replayed, ...sale } = await service.finalize(ctx, body);
     const view = await mirrored(request, ctx, sale, 'espelhar');
     return reply.status(replayed ? 200 : 201).send(successResponse({ sale: view, replayed }, request.id));

@@ -6,7 +6,7 @@ import { DELETED_RECORD_RESOURCES } from '../api/src/privacy/retention/deleted-r
 import { ACCESS_KINDS, ERASURE_KINDS } from '../api/src/privacy/retention/erasure-log.js';
 import { RETENTION_POLICIES } from '../api/src/privacy/retention/retention-policy.js';
 
-/* SEG-13, estático: as migrações 20261229000600 a 20261229000710, a 20261229000800, a 20261229000900, a 20261229000910, a 20261229000920, a 20261229000930, a 20261229000940 e as suas voltas. O comportamento está nos testes com banco. */
+/* SEG-13, estático: as migrações 20261229000600 a 20261229000710, a 20261229000800, a 20261229000900, a 20261229000910, a 20261229000920, a 20261229000930, a 20261229000940, a 20261229000960 e as suas voltas. O comportamento está nos testes com banco. */
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, scripts), 'utf8').replace(/\r\n/gu, '\n');
 const names = [
@@ -18,7 +18,7 @@ const names = [
   '20261229000800_seg_hora_do_ultimo_codigo_da_conta.sql',
   '20261229000900_seg_eliminacao_texto_da_equipe.sql', '20261229000910_seg_registro_de_acessos.sql',
   '20261229000920_seg_preco_de_origem_do_contrato.sql', '20261229000930_seg_dia_do_aparelho_a_conferir.sql',
-  '20261229000940_seg_chave_de_api_espera_o_dono.sql',
+  '20261229000940_seg_chave_de_api_espera_o_dono.sql', '20261229000960_seg_registro_de_papeis.sql',
 ] as const;
 
 describe('SEG-13: migrações do fecho', () => {
@@ -63,7 +63,7 @@ describe('SEG-13: migrações do fecho', () => {
 
   it('o registro de apagamentos aceita os mesmos tipos do servidor e só recebe linha nova', () => {
     const sql = read(names[3]);
-    const latest = read(names[14]);
+    const latest = read(names[18]);
     const kinds = /CHECK \(kind = ANY \(ARRAY\[([^\]]+)\]/u.exec(latest)![1]!;
     expect(kinds.split(',').map((kind) => kind.trim().replaceAll("'", '')).sort()).toEqual([...ERASURE_KINDS].sort());
     expect(sql).toContain('BEFORE DELETE OR UPDATE ON dz23_private.privacy_erasures');
@@ -85,6 +85,14 @@ describe('SEG-13: migrações do fecho', () => {
     expect(body(read(names[5]))).not.toBe(body(read(names[3])));
   });
 
+  it('a troca de papel, de perfil e de aplicativo é anotada só com o identificador e a hora, e a volta devolve a lista que havia', () => {
+    const sql = read(names[18]);
+    for (const [, columns] of sql.matchAll(/INSERT INTO dz23_private\.privacy_erasures \(([^)]+)\)/gu)) expect(columns).toBe('kind, tenant_id, company_id, subject_id, digest, erased_at');
+    expect(sql).not.toMatch(/secret_encrypted|recovery_codes/u);
+    const lists = (text: string) => text.match(/ARRAY\['(?:registro|senha)'[^\]]*\]/gu);
+    expect(lists(read(`down/${names[18]}`))).toEqual(lists(read(names[14])));
+  });
+
   it('a guarda da venda sem internet só ganha a passagem para a conferência, e a volta devolve a que havia', () => {
     const guard = (text: string) => /CREATE OR REPLACE FUNCTION dz23_private\.f5_pos_offline_sales_guard\(\)[\s\S]*?\$segalc_guard\$;/u.exec(text)![0];
     const before = guard(read('20261229000240_seg_motivo_da_decisao_na_anonimizacao.sql'));
@@ -101,6 +109,7 @@ describe('SEG-13: migrações do fecho', () => {
     expect(read(`down/${names[4]}`)).toContain('DZ23_SEG_EMAILS_DOWN_DATA');
     expect(read(`down/${names[15]}`)).toContain('DZ23_SEG_PRECO_ORIGEM_DOWN_DATA');
     expect(read(`down/${names[17]}`)).toContain('DZ23_SEG_CHAVE_DOWN_DATA');
+    expect(read(`down/${names[18]}`)).toContain('DZ23_SEG_PAPEIS_DOWN_DATA');
   });
 
   it('a confirmação da eliminação nasce desligada, e nenhuma migração a liga', () => {

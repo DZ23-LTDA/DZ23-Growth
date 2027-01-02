@@ -1,5 +1,5 @@
 /* Contrato (forma e OpenAPI) das rotas do pagamento sem acesso. Quem confere de verdade é o zod da rota, estrito. */
-const success = (data: object) => ({
+export const success = (data: object) => ({
   description: 'Pedido atendido.',
   type: 'object',
   required: ['success', 'data', 'error', 'meta', 'requestId', 'timestamp'],
@@ -13,7 +13,7 @@ const success = (data: object) => ({
     timestamp: { type: 'string', format: 'date-time' },
   },
 });
-const failure = (description: string) => ({ description, type: 'object', additionalProperties: true });
+export const failure = (description: string) => ({ description, type: 'object', additionalProperties: true });
 const outcome = { type: 'string', enum: ['refunded', 'closed'], description: 'refunded: o dinheiro foi devolvido (a Stripe confirma). closed: outro motivo.' };
 
 export const unreleasedPaymentsListSchema = {

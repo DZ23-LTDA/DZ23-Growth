@@ -112,6 +112,8 @@ export interface ReportResultInput<Row> {
   /** Alguma linha do conjunto inteiro (qualquer página) está em contagem cega para quem vê. */
   blindCount?: boolean;
   limitations?: string[];
+  /** O que mudou neste período; lista vazia não sai no envelope. */
+  notices?: string[];
 }
 
 export function buildReportResult<Row>(ctx: Pick<ReportRunContext, 'timeZone' | 'generatedAt' | 'dataAsOf'>, input: ReportResultInput<Row>,
@@ -138,6 +140,7 @@ export function buildReportResult<Row>(ctx: Pick<ReportRunContext, 'timeZone' | 
     restricted: [...(input.restricted ?? [])],
     ...(input.blindCount === true ? { blindCount: true as const } : {}),
     limitations: [...(input.limitations ?? [])],
+    ...(input.notices && input.notices.length > 0 ? { notices: [...input.notices] } : {}),
     generatedAt: ctx.generatedAt,
     dataAsOf: ctx.dataAsOf,
     timeZone: ctx.timeZone,

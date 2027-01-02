@@ -18,11 +18,12 @@ import { DraftDayChoice } from "@/features/drafts/DraftDayChoice";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
 import { useDraftDay, type DraftDayField } from "@/features/drafts/useDraftDay";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
-import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper, makeIdempotencyKey } from "@/lib/idempotency";
 
 import { PAYMENT_METHODS, type PaymentMethod, type SalesDocument } from "../../../backend/shared/src/sales";
-import { getUnitPrice, salesErrorInfo, type CreditProblem, type CustomerOption, type RecurringContractResult, type SalesDocumentPatch, type SellableItem } from "./api";
+import { getUnitPrice, salesErrorInfo, type CreditProblem, type CustomerOption, type RecurringContractResult, type SaleApproval, type SalesDocumentPatch, type SaleToConfirm, type SellableItem } from "./api";
+import { BuyerRecordLink } from "./BuyerRecordLink";
 import { DocumentTotals } from "./DocumentTotals";
 import {
   useActivateContract,
@@ -46,6 +47,7 @@ import { documentActions, editingNoun, editingTitle } from "./sales-status";
 import { InstallmentsEditor } from "./InstallmentsEditor";
 import { ItemsEditor } from "./ItemsEditor";
 import { RecurrenceSection } from "./RecurrenceSection";
+import { SaleConfirmation } from "./SaleConfirmation";
 import {
   addDaysIso,
   automaticInstallments,
@@ -60,6 +62,7 @@ import {
   planInstallments,
   recurrencePreview,
   reseedSalesDays,
+  splitByNote,
   toContractBody,
   toSalesDocumentBody,
   validateSalesForm,
@@ -95,6 +98,11 @@ interface Problem {
   message: string;
   nextAction?: string;
   credit?: CreditProblem;
+  confirm?: SaleToConfirm;
+  askBuyerType?: boolean;
+  mixedItems?: boolean;
+  /** R27: o total com impostos que a pessoa já conferiu. */
+  seenTotalCents?: number;
   maxDiscountBp?: number;
   /** FIX-REV-E: o documento mudou no meio e foi relido. `rows`: o que vale agora ao lado do que a pessoa digitou. */
   stale?: { rows: ChangedRow[]; editable: boolean };
@@ -122,11 +130,16 @@ const PERCENT = (bp: number) => `${(bp / 100).toLocaleString("pt-BR", { maximumF
  * próxima ação (403 de desconto, 409 de crédito, 409 de documento travado, 422 de parcelas).
  */
 export function SalesDocumentForm(props: SalesDocumentFormProps) {
-  const [session, setSession] = useState(0);
-  return <SalesDocumentFormBody key={`${props.initialKind}-${session}`} {...props} onRestart={() => setSession((value) => value + 1)} />;
+  const [session, setSession] = useState<{ count: number; start?: SalesFormValues }>({ count: 0 });
+  const onRestart = (start?: SalesFormValues) => setSession((current) => ({ count: current.count + 1, start }));
+  return <SalesDocumentFormBody key={`${props.initialKind}-${session.count}`} {...props} start={session.start} onRestart={onRestart} />;
 }
 
-function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, onRestart, editing }: SalesDocumentFormProps & { onRestart: () => void }) {
+function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, onRestart, start, editing }: SalesDocumentFormProps & {
+  onRestart: (start?: SalesFormValues) => void;
+  /** R27: a segunda venda, quando a pessoa separou mercadoria e serviço. */
+  start?: SalesFormValues;
+}) {
   const baseId = useId();
   const { can } = useAccess();
   // FUSO-TELAS: o "hoje" é o da empresa ativa. Enquanto o fuso carrega (ou se deu erro) as datas ficam vazias e a pessoa escolhe;
@@ -153,6 +166,10 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const { values, setValues } = form;
   const valuesRef = useRef(values);
   valuesRef.current = values;
+  // A segunda venda entra como preenchimento da pessoa: tem rascunho e pergunta antes de fechar.
+  useEffect(() => {
+    if (start) setValues(start);
+  }, [start, setValues]);
   // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
   const dirtyRef = useRef(form.isDirty);
   dirtyRef.current = form.isDirty;
@@ -170,6 +187,11 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   }, [seedValues]);
   useSeedDays(day, seedValues, ["issueDate", "firstDueDate"], { enabled: !editingDoc });
   useSeedDays(day, seedStartDate, ["startDate"], { enabled: !editingDoc });
+  // Contrato usa a data de início; orçamento e venda usam a data do documento.
+  // Parcelado também depende do 1º vencimento, que nasce com o mesmo dia.
+  const waitingDay = !editingDoc && (values.kind === "recorrente"
+    ? awaitingDay(day, values.recurrence.startDate)
+    : awaitingDay(day, values.issueDate) || (values.paymentMode === "parcelado" && awaitingDay(day, values.firstDueDate)));
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -181,6 +203,8 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const [gapTarget, setGapTarget] = useState<number | null>(null);
   const [quickKind, setQuickKind] = useState<"pf" | "pj">("pj");
   const lastIntent = useRef<Intent>({ andNew: false, send: false });
+  /** O que a pessoa já confirmou neste envio: a próxima recusa não faz perder. */
+  const lastApproval = useRef<SaleApproval>({});
   const keepers = useRef({ orcamento: createIdempotencyKeeper("orcamento"), venda: createIdempotencyKeeper("venda") });
   const contractKeeper = useRef(createIdempotencyKeeper("contrato"));
   const savedContract = useRef<RecurringContractResult | null>(null);
@@ -209,6 +233,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const plan = useMemo(() => planInstallments(values, totals.totals.totalCents), [values, totals.totals.totalCents]);
   const preview = useMemo(() => (recurring ? recurrencePreview(values, 12) : []), [values, recurring]);
   const maxDiscountBp = settings.data?.maxDiscountBp ?? 10_000;
+  const priceWithoutTaxes = settings.data?.priceTaxMode === "sem";
   const defaultValidityDays = settings.data?.defaultValidityDays ?? 30;
 
   const canKind = useCallback((option: SalesFormKind) => (option === "recorrente" ? can("contracts", "create") : can("sales", "create")), [can]);
@@ -275,6 +300,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       itemId: item.id,
       variantId: "",
       description: item.name,
+      type: item.type,
       unitPrice: centsToInput(item.salePriceCents),
       priceSource: "item",
       priceListUsed: undefined,
@@ -366,6 +392,13 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     contractKeeper.current.reset();
     savedContract.current = null;
     form.clearOnSave();
+    const { later, ...saved } = values;
+    if (later?.length) {
+      toast.success(message, { description: "Agora confira e salve a do serviço." });
+      onDone(result, { ...intent, andNew: true });
+      onRestart({ ...saved, items: later, freight: "", otherCosts: "" });
+      return;
+    }
     toast.success(message, { description: intent.andNew ? "Pronto para o próximo." : undefined });
     onDone(result, intent);
     if (intent.andNew) onRestart();
@@ -374,7 +407,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const fail = (error: unknown) => {
     const info = salesErrorInfo(error);
     setErrors((current) => ({ ...current, ...info.fieldErrors }));
-    setProblem({ message: info.message, nextAction: info.nextAction, credit: info.credit, maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? maxDiscountBp : undefined) });
+    setProblem({ message: info.message, nextAction: info.nextAction, credit: info.credit, confirm: info.confirm, askBuyerType: info.askBuyerType, mixedItems: info.mixedItems, seenTotalCents: lastApproval.current.expectedTotalCents, maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? maxDiscountBp : undefined) });
     setFocusTick((tick) => tick + 1);
   };
 
@@ -396,10 +429,11 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     onRestart();
   };
 
-  const submit = async (intent: Intent, overrideCreditLimit = false) => {
+  const submit = async (intent: Intent, approval: SaleApproval = {}) => {
     if (busyRef.current || draftDay.requireChoice()) return;
     setProblem(null);
     lastIntent.current = intent;
+    lastApproval.current = approval;
     // FUSO-TELAS: tela aberta desde ontem. O que vale é o dia do relógio da empresa neste instante: as datas que ainda estão no dia
     // que a tela sugeriu passam para o dia de agora (as que a pessoa escolheu ficam como estão).
     const dayNow = day.todayNow();
@@ -418,7 +452,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       if (editingDoc) {
         const patchBody = changedSalesPatch(values, totals, initial, { isQuote: editingDoc.kind === "orcamento", defaultValidityDays });
         try {
-          const updated = await updateDocument.mutateAsync({ id: editingDoc.id, patch: { ...patchBody, version: (seenDoc ?? editingDoc).version } });
+          const updated = await updateDocument.mutateAsync({ id: editingDoc.id, patch: { ...patchBody, version: (seenDoc ?? editingDoc).version, ...(approval.expectedTotalCents === undefined ? {} : { expectedTotalCents: approval.expectedTotalCents }) } });
           const reopened = seenDoc?.status === "aprovado" && updated.status === "enviado";
           finish(updated, { andNew: false, send: false }, reopened
             ? "Alterações salvas. O orçamento voltou a aguardar a aprovação do cliente e o link antigo não vale mais: envie de novo."
@@ -439,9 +473,13 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
         }
         if (dated.recurrence.activateNow && contract.status !== "ativo") {
           try {
-            contract = await activateContract.mutateAsync({ id: contract.id, version: contract.version });
+            contract = await activateContract.mutateAsync({ id: contract.id, version: contract.version, ...(approval.expectedTotalCents === undefined ? {} : { expectedTotalCents: approval.expectedTotalCents }) });
           } catch (error) {
             const info = salesErrorInfo(error);
+            if (info.confirm) {
+              setProblem({ message: `Contrato nº ${contract.number} salvo em rascunho. ${info.message}`, confirm: info.confirm });
+              return;
+            }
             // O contrato mudou desde que foi criado aqui: mostrar como está e só ativar se a pessoa salvar de novo.
             const current = info.serverCode === "CONTRACT_CHANGED" ? await reloadContract.contract(contract.id).catch(() => null) : null;
             if (current?.status === "ativo") {
@@ -455,7 +493,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
                 nextAction: "Se estiver certo, clique em Salvar de novo para ativar.",
               });
               return;
-            }            setProblem({ message: `Contrato nº ${contract.number} salvo em rascunho, mas não foi ativado: ${info.message}`, nextAction: "Corrija e clique em Salvar de novo: só a ativação será repetida." });
+            }            setProblem({ message: `Contrato nº ${contract.number} salvo em rascunho, mas não foi ativado: ${info.message}`, nextAction: "Corrija e clique em Salvar de novo: só a ativação será repetida.", askBuyerType: info.askBuyerType });
             setErrors(info.fieldErrors);
             return;
           }
@@ -465,7 +503,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       }
       // A pessoa não escolheu outro dia: a emissão não vai e o servidor usa o dia da empresa (é ele quem decide o "hoje").
       const issueDate = dayNow !== "" && dated.issueDate === dayNow ? "empresa" : "informada";
-      const body = { ...toSalesDocumentBody(dated, totals, { defaultValidityDays, issueDate }), ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+      const body = { ...toSalesDocumentBody(dated, totals, { defaultValidityDays, issueDate }), ...approval };
       let document = await createDocument.mutateAsync({ body, idempotencyKey: keepers.current[body.kind === "orcamento" ? "orcamento" : "venda"].keyFor(draftSignature(body)) });
       if (intent.send && document.kind === "orcamento") {
         try {
@@ -482,6 +520,14 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       setBusy(false);
     }
   };
+
+  const split = problem?.mixedItems && !editingDoc ? splitByNote(values) : null;
+  const splitSale = () => {
+    if (!split) return;
+    patch(split);
+    setProblem(null);
+  };
+  const joinSale = () => patch({ items: [...values.items, ...(values.later ?? [])], later: undefined });
 
   const cancel = () => form.requestClose(() => onCancel?.());
 
@@ -514,6 +560,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     return null;
   };
 
+  const beforeTaxes = priceWithoutTaxes && !totals.totals.taxesOnTopCents;
   const discountOverLimit = maxDiscountBp < 10_000 && totals.discountBp > maxDiscountBp;
   const validityHint = kind === "orcamento" && !values.validUntil
     ? `Em branco: vale ${defaultValidityDays} dias (até ${dateBr(addDaysIso(values.issueDate, defaultValidityDays))}).`
@@ -557,7 +604,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
         </fieldset>
 
         {problem ? (
-          <div ref={alertRef} role="alert" tabIndex={-1} className="space-y-2 outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">
+          <div ref={alertRef} role="alert" tabIndex={-1} className={`space-y-2 outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md border p-3 text-sm ${problem.confirm ? "border-warning/40 bg-warning/10 text-foreground" : "border-danger/40 bg-danger/5 text-danger"}`}>
             <p className="font-medium">{problem.message}</p>
             {problem.maxDiscountBp !== undefined ? (
               <p>Peça aprovação a quem aprova descontos (até {PERCENT(problem.maxDiscountBp)} você pode dar sozinho).</p>
@@ -568,14 +615,17 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
                   Em aberto: {brl(problem.credit.openCents)}
                   {problem.credit.limitCents !== null ? ` · Limite: ${brl(problem.credit.limitCents)}` : ""}
                   {problem.credit.blocked ? " · Crédito bloqueado" : ""}
-                  {` · Esta venda: ${brl(totals.totals.totalCents)}`}
+                  {` · Esta venda: ${brl(problem.seenTotalCents ?? totals.totals.totalCents)}`}
                 </p>
                 {can("sales", "approve") ? (
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(lastIntent.current, true)}>Aprovar mesmo assim</Button>
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(lastIntent.current, { ...lastApproval.current, overrideCreditLimit: true })}>Aprovar mesmo assim</Button>
                 ) : (
                   <p className="text-foreground">Receba as contas em aberto, diminua o valor ou peça a quem aprova vendas para liberar.</p>
                 )}
               </>
+            ) : null}
+            {problem.confirm ? (
+              <SaleConfirmation sale={problem.confirm} busy={busy} onConfirm={(added) => void submit(lastIntent.current, { ...lastApproval.current, ...added })} />
             ) : null}
             {problem.stale ? (
               <ChangedMeanwhile
@@ -586,6 +636,15 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               />
             ) : null}
             {problem.nextAction ? <p>{problem.nextAction}</p> : null}
+            {split ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={splitSale}>{kind === "orcamento" ? "Separar em dois orçamentos" : "Separar em duas vendas"}</Button> : null}
+            {problem.askBuyerType && values.partyId && sees.customers ? <BuyerRecordLink partyId={values.partyId} /> : null}
+          </div>
+        ) : null}
+
+        {values.later?.length ? (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+            <p>{`${kind === "orcamento" ? "Este orçamento" : "Esta venda"} ficou só com a mercadoria. Ao salvar, abre outr${kind === "orcamento" ? "o" : "a"} só com o serviço (${values.later.map((line) => line.description).join(", ")}), para o mesmo cliente.`}</p>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={joinSale}>Juntar de novo</Button>
           </div>
         ) : null}
 
@@ -730,7 +789,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               </>
             ) : null}
           </div>
-          <DocumentTotals totals={totals.totals} recurring={recurring} />
+          <DocumentTotals totals={totals.totals} recurring={recurring} beforeTaxes={beforeTaxes} />
         </FormSection>
 
         {recurring ? (
@@ -739,6 +798,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               value={values.recurrence}
               errors={errors}
               preview={preview}
+              beforeTaxes={beforeTaxes}
               onChange={(next) => {
                 setValues((current) => ({ ...current, recurrence: { ...current.recurrence, ...next } }));
                 clearError(...Object.keys(next).map((field) => `recurrence.${field}`));
@@ -794,17 +854,17 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
 
         <div className="flex select-none flex-col-reverse gap-2 border-t border-border pt-4 sm:sticky sm:bottom-0 sm:z-10 sm:-mx-4 sm:flex-row sm:items-center sm:justify-end sm:bg-background/95 sm:px-4 sm:py-3 sm:backdrop-blur">
           <p className="text-sm sm:mr-auto">
-            {recurring ? "Cada cobrança: " : "Total: "}
+            {recurring ? "Cada cobrança" : "Total"}{beforeTaxes ? " sem os impostos: " : ": "}
             <span className="font-semibold tabular-nums">{brl(totals.totals.totalCents)}</span>
           </p>
           <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Cancelar</Button>
           {!editingDoc ? (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ andNew: true, send: false })}>Salvar e criar outro</Button>
+            <Button type="button" variant="outline" disabled={busy || waitingDay} onClick={() => void submit({ andNew: true, send: false })}>Salvar e criar outro</Button>
           ) : null}
           {kind === "orcamento" && !editingDoc ? (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ andNew: false, send: true })}>Salvar e enviar</Button>
+            <Button type="button" variant="outline" disabled={busy || waitingDay} onClick={() => void submit({ andNew: false, send: true })}>Salvar e enviar</Button>
           ) : null}
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" disabled={busy || waitingDay}>
             {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
             {editingDoc ? "Salvar alterações" : "Salvar"}
           </Button>

@@ -31,6 +31,8 @@ async function fetchMeFromApi(): Promise<MePayload> {
       ? (raw as { data: unknown }).data
       : raw;
   const normalized = normalizeMePayload(payload);
+  // Direto para a sessão: uma resposta guardada em cache não pode trazer de volta uma situação que já mudou.
+  useAuthStore.getState().setSession({ secondFactor: normalized.secondFactor });
   return MePayloadSchema.parse({
     user: normalized.user,
     tenant: normalized.tenant,

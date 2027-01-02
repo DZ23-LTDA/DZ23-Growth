@@ -121,6 +121,19 @@ describeWithDatabase('PEND-345: o acesso depois de restaurar uma cópia', () => 
     expect((await call('POST', '/api/auth/login/totp', { challengeId: await ask(), code: nextCode(secret) })).status).toBe(200);
   }, 120_000);
 
+  it('o pedido de recuperação do segundo fator que a cópia trouxe aberto é cancelado; o já decidido fica como está, e a pessoa pede de novo', async () => {
+    const user = await person();
+    const open = () => admin.query("INSERT INTO public.auth_second_factor_requests (id, user_id, origin, status) VALUES ($1, $2, 'login', 'open')", [randomUUID(), user.id]);
+    await admin.query("INSERT INTO public.auth_second_factor_requests (id, user_id, origin, status, resolved_at, resolved_by, reason, refusal) VALUES ($1, $2, 'login', 'refused', now(), 'master', 'não confirmou pelo telefone', 'not_confirmed')", [randomUUID(), user.id]);
+    await open();
+    const { code, answer } = await recover();
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect((answer.acessoSuspenso as Record<string, number>).pedidosDeRecuperacao).toBeGreaterThanOrEqual(1);
+    expect((await admin.query('SELECT status, resolved_by FROM public.auth_second_factor_requests WHERE user_id = $1 ORDER BY status', [user.id])).rows)
+      .toEqual([{ status: 'cancelled', resolved_by: 'sistema:restauracao-de-copia' }, { status: 'refused', resolved_by: 'master' }]);
+    await open();
+  }, 120_000);
+
   it('repetir o comando não muda nada; com a frase de que nada voltou de cópia, o acesso fica, e com outra frase nada é gravado', async () => {
     const { user, session, key } = await keyHolder();
     const wrong = await recover('--banco-em-uso', 'acho que sim');

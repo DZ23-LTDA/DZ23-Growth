@@ -18,7 +18,7 @@ import { originPayloadOf } from '../origins/origin-composer.js';
 import { originIdentificationOf } from '../origins/origin-identification.js';
 import { buildTaxCalculationSnapshot } from '../tax-engine/calculation.repository.js';
 import { calculateTelecomTaxes } from '../tax-engine/telecom/telecom-tax.js';
-import { UtilityTaxInputError } from '../tax-engine/utility/utility-tax.js';
+import { chargedReformCents, UtilityTaxInputError } from '../tax-engine/utility/utility-tax.js';
 import { FiscalPreviewError } from '../tax-engine/preview.service.js';
 import { boundEngine, refusedUtility, utilityCalculationSnapshot, utilityPreviewHash, utilityRuleSources } from '../tax-engine/utility/utility-snapshot.js';
 import { TaxRuleError } from '../tax-rules/tax-rule.types.js';
@@ -27,7 +27,7 @@ import { NFCOM_ENRICHMENT } from './nfcom-origin.enricher.js';
 import { TelecomError, ufOfCity } from './nfcom.types.js';
 
 import type { Establishment } from '../../establishments/establishment.types.js';
-import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
+import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalOriginActor, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { OriginDraftDependencies } from '../origins/origin-composer.js';
 import type { OriginFiscalPayload } from '../origins/origin.types.js';
 import type { OperationRule } from '../profile/fiscal-profile.types.js';
@@ -35,6 +35,9 @@ import type { TaxGap } from '../tax-engine/calculation.types.js';
 import type { FiscalPreviewDependencies, RuleSourceView } from '../tax-engine/preview.service.js';
 import type { UtilityTaxSuccess } from '../tax-engine/utility/utility-tax.js';
 import type { NfcomEnrichment } from './nfcom.types.js';
+
+/** tpAssinante 5 (MOC NFCom 1.00a Anexo I, campo 63): órgão da administração pública estadual, suas fundações e autarquias. */
+const STATE_PUBLIC_BODY = '5';
 
 export interface UtilityComposerDependencies {
   /** Estabelecimento (A3) e regras de operação vigentes (C2) — as MESMAS peças do rascunho da H1. */
@@ -141,6 +144,11 @@ export async function composeNfcom(deps: UtilityComposerDependencies, tx: unknow
     throw error;
   }
   if (!outcome.ok) throw refusedUtility(outcome.gaps);
+  // LC 214, arts. 472 e 473: compra pública tem redutor e destina o tributo ao ente que compra. Sem essa conta, não se cobra a alíquota cheia.
+  if (data.subscriber.subscriberType === STATE_PUBLIC_BODY && chargedReformCents(outcome.items) > 0) {
+    throw refusedUtility([{ code: 'TAX_CALCULATION_UNSUPPORTED', itemId: null, taxKind: 'cbs', message: 'Nota: o assinante está cadastrado como órgão público estadual. Compra pública tem redução na CBS e no IBS, '
+      + 'e o DZ23 ainda não faz essa conta. Nada foi calculado. Fale com o contador.' }]);
+  }
 
   const hashInput = { ...input, subscriber: data.subscriber, contract: data.contract, billing: data.billing,
     itemsView: items.map(({ item, profileOf }) => ({ itemId: item.itemId, quantity: item.quantity, unitCents: item.unitCents, discountCents: item.discountCents,
@@ -201,18 +209,19 @@ export interface UtilityPreviewInput {
 
 /** Porta da prévia da NFCom/NFGas para as rotas (lê o ciclo numa transação e compõe depois dela, sem gravar nada). */
 export interface UtilityPreviewPort {
-  preview(scope: FiscalScope, actorId: string, input: UtilityPreviewInput): Promise<{ origin: FiscalOriginSnapshot; composition: UtilityComposition }>;
+  /** `ownOnly`: o contrato de outra pessoa responde como inexistente, antes de qualquer cálculo. */
+  preview(scope: FiscalScope, actorId: string, input: UtilityPreviewInput, ownOnly?: boolean): Promise<{ origin: FiscalOriginSnapshot; composition: UtilityComposition }>;
 }
 
 export function createUtilityPreviewPort(parts: {
-  origins: { read(tx: unknown, scope: FiscalScope, origin: { kind: 'contrato_ciclo'; id: string }, actor: { actorId: string }): Promise<FiscalOriginSnapshot> };
+  origins: { read(tx: unknown, scope: FiscalScope, origin: { kind: 'contrato_ciclo'; id: string }, actor: FiscalOriginActor): Promise<FiscalOriginSnapshot> };
   transaction<T>(scope: FiscalScope, work: (tx: unknown) => Promise<T>): Promise<T>;
   compose(tx: unknown, request: UtilityComposeRequest): Promise<UtilityComposition>;
 }): UtilityPreviewPort {
   return {
-    async preview(scope, actorId, input) {
+    async preview(scope, actorId, input, ownOnly = false) {
       const id = `${input.contractId.toLowerCase()}:${input.cycleId.toLowerCase()}`;
-      const origin = await parts.transaction(scope, (tx) => parts.origins.read(tx, scope, { kind: 'contrato_ciclo', id }, { actorId }));
+      const origin = await parts.transaction(scope, (tx) => parts.origins.read(tx, scope, { kind: 'contrato_ciclo', id }, { actorId, ownOnly }));
       // FIX-O17 (M-1): o cálculo (perfil, regras, tabelas) lê pelas conexões dele, com a transação da leitura já fechada.
       const composition = await parts.compose(undefined, { scope, actorId, origin, establishmentId: input.establishmentId.toLowerCase() });
       return { origin, composition };

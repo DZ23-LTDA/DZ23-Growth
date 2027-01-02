@@ -20,8 +20,10 @@ import {
   postgresDceBackend,
 } from '../fiscal/dce/index.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -223,7 +225,9 @@ export function createDceWiring(app: FastifyInstance, dependencies: FiscalDcePlu
 
 export async function registerFiscalDceRoutes(app: FastifyInstance, dependencies: FiscalDcePluginDependencies = {}): Promise<void> {
   const { backend, capabilities } = createDceWiring(app, dependencies);
-  const service = new DceDeclarationService({ backend, clock: dependencies.clock ?? { now: () => new Date() }, capabilities });
+  const clock = dependencies.clock ?? { now: () => new Date() };
+  const service = new DceDeclarationService({ backend, clock, capabilities });
+  const releaseNotice = releaseNotices(app.database, clock);
   const sink = dependencies.audit ?? auditSinkOf(app);
 
   const contextOf = async (request: FastifyRequest, session: Session, action: AccessAction): Promise<DceActorContext> => {
@@ -234,6 +238,7 @@ export async function registerFiscalDceRoutes(app: FastifyInstance, dependencies
       actorKind: 'pessoa',
       requestId: request.id,
       ownOnly: await ownOnlyFor(request, action),
+      reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction as Parameters<typeof hook>[1]);
@@ -272,6 +277,9 @@ export async function registerFiscalDceRoutes(app: FastifyInstance, dependencies
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     previewBody.parse(request.body ?? {});
-    return successResponse({ preview: await service.preview(await contextOf(request, session, 'create'), id) }, request.id);
+    const preview = await service.preview(await contextOf(request, session, 'create'), id);
+    // R-27-25: a DC-e só é oferecida quando pode sair; travada, a prévia diz por quê. `taxpayer: null` como na emissão (DC-e não tem perfil).
+    const warnings = await releaseNotice(session.scope, { establishmentId: preview.establishmentId, model: 'dce', purpose: 'normal', factDate: preview.factDate, taxpayer: null });
+    return successResponse({ preview: { ...preview, canEmit: preview.canEmit && warnings.length === 0, warnings, ...blockedBy(warnings) } }, request.id);
   });
 }

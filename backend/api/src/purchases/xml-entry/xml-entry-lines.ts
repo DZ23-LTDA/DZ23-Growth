@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { NO_ACQUISITION_CREDIT, acquisitionCreditRules, recoverableCredits } from '../../../../shared/src/acquisition-credits.js';
+import { NO_ACQUISITION_CREDIT, acquisitionCreditRules, creditWithheldReason, recoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import { NO_REFORM_TAXES, outsideTaxesCents, reformItemOutcome } from '../../../../shared/src/acquisition-reform.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
 import { PurchaseCostError, allocatePurchaseCosts } from '../../../../shared/src/purchase-cost.js';
@@ -9,7 +9,7 @@ import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 
-import type { AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
+import type { AcquisitionCreditRules, AcquisitionItemTaxes, CreditWithheldReason, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import type { NoteAmountDueSource, ReformCostRules, ReformItemTaxes } from '../../../../shared/src/acquisition-reform.js';
 import type { Divergence, ReceiptLineReform, ReceiptLot } from '../receipts/receipt.types.js';
 import type { XmlHeader, XmlItem } from './xml-items.js';
@@ -21,7 +21,7 @@ import type { XmlHeader, XmlItem } from './xml-items.js';
  *   vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST − crédito recuperável pelo regime (CPC 16) — frete/seguro/outras do
  *   item quando o item traz, senão a parte do cabeçalho (o que o total da nota tem a mais que a soma dos itens), rateada pelo
  *   líquido. Σ custos = vNF − Σ créditos recuperáveis — exato, pelo maior resto.
- * - FIX-CUSTO-2027 (nota emitida de 01/01/2027 em diante): os impostos por fora que o regime não recupera somam ao custo do item depois
+ * - FIX-CUSTO-2027 (nota emitida desde o início da cobrança da CBS): os impostos por fora que o regime não recupera somam ao custo do item depois
  *   do rateio, então Σ custos = vNF + Σ impostos somados − Σ créditos de ICMS. A parte de cada item no valor devido ao fornecedor
  *   (`xmlItemPayables`) soma exatamente o vNFTot: é por ela que a devolução abate a conta.
  * - Item com mais de um lote (`rastro`) vira UMA linha por lote; produto, desconto, IPI, ST e custo do item são repartidos
@@ -83,14 +83,50 @@ export function xmlLineId(receiptId: string, itemNumber: number, lotIndex: numbe
 
 /**
  * Os valores de um item da nota que entram no custo de aquisição (o XML da C3 e a importação F2-I2 usam os mesmos). FIX-PEND-78:
- * ICMS, PIS e COFINS do item são opcionais (a importação F2-I2 não os lê; ausentes = 0, nada abatido).
+ * o ICMS e as situações do PIS e da COFINS são opcionais (a importação F2-I2 não os lê; ausentes = nada abatido).
  */
 export type XmlCostItem = Pick<XmlItem, 'itemNumber' | 'productCents' | 'discountCents' | 'freightCents' | 'insuranceCents' | 'otherCents' | 'ipiCents' | 'icmsStCents'>
-  & Partial<Pick<XmlItem, 'icmsCents' | 'pisCents' | 'cofinsCents'>>;
+  & Partial<Pick<XmlItem, 'icmsCents' | 'pisCst' | 'cofinsCst' | 'ncm'>> & { ownUse?: boolean };
+/** O que vale para a nota inteira: os totais sem dono entre os itens e o regime (CRT) do fornecedor, que decide o crédito de PIS e COFINS. */
+type CostHeader = Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents'> & { emitterCrt?: string | null };
 
-/** FIX-PEND-78: o crédito recuperável de cada item pelo regime (centavos do XML, sem rateio). Sem regras = nada abatido. */
-export function xmlItemCredits(items: readonly XmlCostItem[], rules: AcquisitionCreditRules = acquisitionCreditRules(NO_ACQUISITION_CREDIT)): Map<number, RecoverableCredits> {
-  return new Map(items.map((item) => [item.itemNumber, recoverableCredits(rules, { icmsCents: item.icmsCents ?? 0, pisCents: item.pisCents ?? 0, cofinsCents: item.cofinsCents ?? 0 })]));
+const costInput = (item: XmlCostItem) => ({
+  lineId: String(item.itemNumber), productCents: item.productCents, discountCents: item.discountCents, freightCents: item.freightCents,
+  insuranceCents: item.insuranceCents, otherCents: item.otherCents, ipiCents: item.ipiCents, icmsStCents: item.icmsStCents,
+});
+
+/** O rateio do custo (A5) por item; conta que não fecha recusa a nota com o motivo. */
+function allocate(lines: Parameters<typeof allocatePurchaseCosts>[0], header: CostHeader): Map<number, number> {
+  try {
+    const costs = allocatePurchaseCosts(lines, { freightCents: header.freightCents, insuranceCents: header.insuranceCents, otherCents: header.otherCents, discountCents: header.discountCents });
+    return new Map(costs.map((cost) => [Number(cost.lineId), cost.costCents]));
+  } catch (error) {
+    if (error instanceof PurchaseCostError) throw new PurchaseXmlError('PURCHASE_XML_INVALID', error.message, { field: error.field ?? null, reason: error.code });
+    throw error;
+  }
+}
+
+const itemTaxes = (item: XmlCostItem, header: CostHeader, acquisitionCents = 0): AcquisitionItemTaxes => ({
+  icmsCents: item.icmsCents ?? 0, pisCst: item.pisCst ?? null, cofinsCst: item.cofinsCst ?? null, emitterCrt: header.emitterCrt ?? null, acquisitionCents,
+  ncm: item.ncm ?? null, ownUse: item.ownUse === true,
+});
+
+/** O item que ficou sem um crédito que a compra comum daria, com o motivo para avisar. */
+export function xmlItemWithheldCredits(items: readonly XmlCostItem[], rules: AcquisitionCreditRules, header: CostHeader): Map<number, CreditWithheldReason> {
+  return new Map(items.flatMap((item) => {
+    const reason = creditWithheldReason(rules, itemTaxes(item, header));
+    return reason === null ? [] : [[item.itemNumber, reason] as const];
+  }));
+}
+
+/**
+ * FIX-PEND-78: o crédito recuperável de cada item pelo regime. Sem regras = nada abatido. O PIS e a COFINS saem do valor da aquisição do item,
+ * com a parte dele no frete, no seguro, nas outras despesas e no desconto do total: o mesmo rateio do custo, sem IPI e sem ICMS-ST.
+ */
+export function xmlItemCredits(items: readonly XmlCostItem[], rules: AcquisitionCreditRules, header: CostHeader): Map<number, RecoverableCredits> {
+  const acquisitions = rules.abates.pisCofins
+    ? allocate(items.map((item) => ({ ...costInput(item), ipiCents: 0, icmsStCents: 0 })), header) : null;
+  return new Map(items.map((item) => [item.itemNumber, recoverableCredits(rules, itemTaxes(item, header, acquisitions?.get(item.itemNumber) ?? 0))]));
 }
 
 /**
@@ -100,20 +136,12 @@ export function xmlItemCredits(items: readonly XmlCostItem[], rules: Acquisition
  * custo depois do rateio. Sem `rules` (importação F2-I2, que desde a F5-L1 não grava estoque) → nada abatido.
  * FIX-CUSTO-2027: `addedTaxes` = imposto por fora que entra no custo de cada item (nota de 2027; ausente = nada somado).
  */
-export function xmlItemCosts(items: readonly XmlCostItem[], header: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents'>,
-  rules?: AcquisitionCreditRules, addedTaxes?: ReadonlyMap<number, number>): Map<number, number> {
-  try {
-    const credits = xmlItemCredits(items, rules);
-    const costs = allocatePurchaseCosts(items.map((item) => ({
-      lineId: String(item.itemNumber), productCents: item.productCents, discountCents: item.discountCents, freightCents: item.freightCents,
-      insuranceCents: item.insuranceCents, otherCents: item.otherCents, ipiCents: item.ipiCents, icmsStCents: item.icmsStCents,
-      recoverableCreditCents: credits.get(item.itemNumber)!.totalCents, addedTaxCents: addedTaxes?.get(item.itemNumber) ?? 0,
-    })), { freightCents: header.freightCents, insuranceCents: header.insuranceCents, otherCents: header.otherCents, discountCents: header.discountCents });
-    return new Map(costs.map((cost) => [Number(cost.lineId), cost.costCents]));
-  } catch (error) {
-    if (error instanceof PurchaseCostError) throw new PurchaseXmlError('PURCHASE_XML_INVALID', error.message, { field: error.field ?? null, reason: error.code });
-    throw error;
-  }
+export function xmlItemCosts(items: readonly XmlCostItem[], header: CostHeader,
+  rules: AcquisitionCreditRules = acquisitionCreditRules(NO_ACQUISITION_CREDIT), addedTaxes?: ReadonlyMap<number, number>): Map<number, number> {
+  const credits = xmlItemCredits(items, rules, header);
+  return allocate(items.map((item) => ({
+    ...costInput(item), recoverableCreditCents: credits.get(item.itemNumber)!.totalCents, addedTaxCents: addedTaxes?.get(item.itemNumber) ?? 0,
+  })), header);
 }
 
 /** FIX-CUSTO-2027: os impostos da reforma de um item da nota, o que cada um virou e a parte do item no valor devido ao fornecedor. */
@@ -121,7 +149,7 @@ export type XmlItemReform = Omit<ReceiptLineReform, 'amountDueSource' | 'treatme
 export interface XmlReformInput { rules: ReformCostRules; issuedOn: string; amountDue: { cents: number; source: Exclude<NoteAmountDueSource, 'vnf'> }; taxes: ReadonlyMap<number, ReformItemTaxes> }
 
 /** O que cada item da nota de 2027 tem a mais no valor cobrado e no custo. `grossCents`: o item com todos os impostos, antes dos créditos. */
-export function xmlItemReforms(items: readonly XmlCostItem[], header: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents'>,
+export function xmlItemReforms(items: readonly XmlCostItem[], header: CostHeader,
   input: XmlReformInput): { reforms: Map<number, XmlItemReform>; grossCents: number } {
   const taxesOf = (itemNumber: number) => input.taxes.get(itemNumber) ?? NO_REFORM_TAXES;
   const plain = xmlItemCosts(items, header);
@@ -250,6 +278,8 @@ export interface XmlPreviewHashInput {
   header: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents'>;
   lines: readonly XmlEntryLine[];
   unmatchedItems: readonly number[];
+  /** Itens comprados para uso da empresa; vazio = o hash é o de sempre. */
+  ownUseItems?: readonly number[];
   divergences: readonly Pick<Divergence, 'id' | 'kind' | 'lineId' | 'expected' | 'received' | 'blocking'>[];
   /** FIX-CUSTO-2027: valor devido e conferências da nota de 2027 (ausente na de 2026: o hash é o de sempre). */
   reform?: { treatment: string; amountDueCents: number; amountDueSource: string; reviews: readonly { id: string; blocking: boolean; expectedCents?: number; foundCents?: number }[] };
@@ -266,6 +296,7 @@ export function xmlPreviewHash(input: XmlPreviewHashInput): string {
     locationId: input.locationId,
     header: { ...input.header },
     unmatchedItems: [...input.unmatchedItems],
+    ...(input.ownUseItems?.length ? { ownUseItems: [...input.ownUseItems] } : {}),
     lines: input.lines.map((line) => ({
       id: line.id, xmlItemNumber: line.xmlItemNumber, lotIndex: line.lotIndex, orderLineId: line.orderLineId, productId: line.productId, qtyMilli: line.qtyMilli,
       purchaseUnit: line.purchaseUnit, conversionFactor4: line.conversionFactor4, stockQtyMilli: line.stockQtyMilli, unitPriceCents: line.unitPriceCents,

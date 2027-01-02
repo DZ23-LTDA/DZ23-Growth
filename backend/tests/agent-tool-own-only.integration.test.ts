@@ -115,12 +115,12 @@ describeWithDatabase('F2-H2: Sofia "só os seus" com operações próprias, no P
     expect(sorted(ids)).toEqual(sorted([...own.vendedor1, ...own.vendedor3, ...own.colega]));
   });
 
-  it('aprovar a própria grava completed; a do colega é negada (403) e segue pendente no banco', async () => {
+  it('aprovar a própria grava completed; a do colega é negada (404) e segue pendente no banco', async () => {
     const mine = own.vendedor1[0]!;
     expect((await service.approve(scope, mine.id, 'vendedor-1', 'aprova-propria', sofiaOwnOnly)).status).toBe('completed');
     expect(await statusInDatabase(mine.id)).toBe('completed');
     const colleague = own.colega[0]!;
-    await expect(service.approve(scope, colleague.id, 'vendedor-1', 'aprova-alheia', sofiaOwnOnly)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.approve(scope, colleague.id, 'vendedor-1', 'aprova-alheia', sofiaOwnOnly)).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await statusInDatabase(colleague.id)).toBe('pending_approval');
   });
 

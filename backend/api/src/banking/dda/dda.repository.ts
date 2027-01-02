@@ -5,6 +5,8 @@ import { DrizzlePartiesRepository } from '../../parties/parties.repository.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { InMemoryFinancePartyReader } from '../../finance/ledger/ledger.service.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
+import type { ReachableParty } from '../../parties/party-reach.js';
+import type { PartyRole } from '../../parties/parties.types.js';
 
 /**
  * F3-D6: repositório do DDA (migração 20261203001500): os boletos que o parceiro listou contra a empresa e a
@@ -90,7 +92,7 @@ export interface DdaRepository<Tx = unknown> {
   update(tx: Tx, scope: FinanceScope, id: string, from: DdaStatus, patch: DdaPatch): Promise<DdaBoletoRow | null>;
 }
 
-export interface DdaSupplier {
+export interface DdaSupplier extends ReachableParty {
   id: string;
   name: string;
   /** Documento canônico (só letras e dígitos, maiúsculas) ou `null`. */
@@ -233,7 +235,7 @@ export class InMemoryDdaSupplierDirectory implements DdaSupplierDirectory<unknow
 
   async findById(_tx: unknown, scope: FinanceScope, id: string): Promise<DdaSupplier | null> {
     const found = this.suppliers.get(keyOf(scope, id));
-    return found ? { id: found.id, name: found.name, document: found.document } : null;
+    return found ? { id: found.id, name: found.name, document: found.document, ...(found.roles ? { roles: found.roles } : {}), ...(found.ownerId ? { ownerId: found.ownerId } : {}) } : null;
   }
 
   async create(_tx: unknown, scope: FinanceScope, input: { id: string; name: string; document: string }): Promise<DdaSupplier> {
@@ -375,14 +377,14 @@ export class PostgresDdaSupplierDirectory implements DdaSupplierDirectory<Databa
   async findById(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<DdaSupplier | null> {
     if (!isDdaUuid(id)) return null;
     const rows = (await tx.execute(sql`
-      SELECT party.id::text AS id, party.name, party.document_value
+      SELECT party.id::text AS id, party.name, party.document_value, party.roles, party.owner_id
         FROM public.parties AS party
        WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.id = ${id}::uuid AND party.deleted_at IS NULL
          -- F3-FIX5: titular anonimizado (LGPD) não vira fornecedor de título novo.
          AND party.anonymized_at IS NULL
        LIMIT 1
-    `)).rows as Array<{ id: string; name: string; document_value: string | null }>;
-    return rows[0] ? { id: rows[0].id, name: rows[0].name, document: rows[0].document_value } : null;
+    `)).rows as Array<{ id: string; name: string; document_value: string | null; roles: PartyRole[]; owner_id: string }>;
+    return rows[0] ? { id: rows[0].id, name: rows[0].name, document: rows[0].document_value, roles: rows[0].roles, ownerId: rows[0].owner_id } : null;
   }
 
   async create(tx: DatabaseTransaction, scope: FinanceScope, input: { id: string; name: string; document: string }, actorId: string): Promise<DdaSupplier> {

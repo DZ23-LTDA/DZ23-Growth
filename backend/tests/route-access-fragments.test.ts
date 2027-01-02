@@ -104,7 +104,7 @@ describe('F2-A1: inventário final = herança da F1 + fragmentos', () => {
     const names = ROUTE_ACCESS_FRAGMENTS.map((item) => item.name);
     expect(new Set(names).size).toBe(names.length);
     for (const item of ROUTE_ACCESS_FRAGMENTS) {
-      expect(item.name).toMatch(/^f\d+-[a-z][a-z0-9-]*$/u);
+      expect(item.name).toMatch(/^(?:f\d+|r27)-[a-z][a-z0-9-]*$/u);
       for (const key of Object.keys(item.routes)) expect(key, item.name).toMatch(/^(GET|POST|PUT|PATCH|DELETE) \/api\//u);
     }
   });

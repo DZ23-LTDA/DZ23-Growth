@@ -61,6 +61,9 @@ export type TaskPriority =
   | "low"
   | "urgent";
 
+/** A venda ou a conta a receber. */
+export interface TaskCharge { kind: "venda" | "titulo"; id: string }
+
 export interface Task {
   id: string;
   title: string;
@@ -86,6 +89,13 @@ export interface Task {
   customerSummary?: string;
   sofiaSummary?: string;
   createdByAgent?: string;
+  /** A cobrança que resolveu a tarefa "Cobrança não gerada": a venda ou a conta a receber. */
+  charge?: TaskCharge;
+  contractId?: string;
+  /** O mês da cobrança do contrato (AAAA-MM). */
+  competence?: string;
+  /** Uma cobrança feita à mão que pode ser a do mês: a tarefa pergunta. */
+  question?: TaskCharge & { number?: number; amountCents?: number; date?: string };
 }
 
 export type WhatsappStatus = "disconnected" | "connecting" | "connected";

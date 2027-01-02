@@ -25,6 +25,7 @@ import {
   SearchCheck,
 } from "lucide-react";
 import { useCompanyZone } from "@/contexts/company-zone";
+import { ApiError } from "@/lib/api";
 import { SessionsSection } from "@/components/settings/SessionsSection";
 import { PasskeysSection } from "@/components/settings/PasskeysSection";
 import { RecoveryCodesSection } from "@/components/settings/RecoveryCodesSection";
@@ -85,6 +86,7 @@ import { useWhatsappStore } from "@/stores/whatsappStore";
 import { WhatsAppRuntimeApiClient, type WhatsAppRuntimeStatus } from "@/services/whatsapp-runtime-api-client";
 import {
   CompanySettingsApiClient,
+  isTimezoneLocked,
   type CompanySettingsDto,
   type CompanySettingsPatch,
 } from "@/services/company-settings.service";
@@ -506,6 +508,7 @@ function EmpresaSection() {
   // F3-FIX-TELAS2 item 5: fuso de negócio da empresa. `loadedTimezone` é o que o servidor tem; só vai no PATCH se mudar.
   const [timezone, setTimezone] = useState(DEFAULT_BUSINESS_TIMEZONE);
   const [loadedTimezone, setLoadedTimezone] = useState<string>();
+  const [timezoneBlocked, setTimezoneBlocked] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const logoInput = useRef<HTMLInputElement>(null);
   const canUseApi = runtime.USE_REST_API && !!tenant.company.id;
@@ -613,13 +616,15 @@ function EmpresaSection() {
     }
 
     setSaving(true);
+    setTimezoneBlocked(null);
     try {
-      const savedCompany = await CompanySettingsApiClient.updateCompany(tenant.company.id, {
-        name: form.name.trim(),
-      });
+      // R-DIN-08: as configurações vão antes do nome; se o servidor recusar a troca de fuso, nada desta tela foi salvo.
       const saved = await CompanySettingsApiClient.update(tenant.company.id, {
         ...toCompanySettingsPatch(form),
         ...(timezone !== (loadedTimezone ?? DEFAULT_BUSINESS_TIMEZONE) ? { businessTimezone: timezone } : {}),
+      });
+      const savedCompany = await CompanySettingsApiClient.updateCompany(tenant.company.id, {
+        name: form.name.trim(),
       });
       setLoadedTimezone(saved.businessTimezone ?? timezone);
       // FUSO-TELAS: o "hoje" das telas lê este fuso (`useBusinessDay`); trocou, as telas passam a usar o novo na hora.
@@ -656,7 +661,12 @@ function EmpresaSection() {
       company.update(next);
       setForm(next);
       toast.success("Empresa salva");
-    } catch {
+    } catch (error) {
+      if (isTimezoneLocked(error)) {
+        setTimezoneBlocked(error.message);
+        toast.error("O fuso horário não pode mudar agora. Nada foi salvo.");
+        return;
+      }
       toast.error("Não foi possível salvar os dados da empresa.");
     } finally {
       setSaving(false);
@@ -728,7 +738,7 @@ function EmpresaSection() {
             <SelectContent><SelectItem value="mei">MEI</SelectItem><SelectItem value="simples_nacional">Simples Nacional</SelectItem><SelectItem value="lucro_presumido">Lucro Presumido</SelectItem><SelectItem value="lucro_real">Lucro Real</SelectItem><SelectItem value="imune_isenta">Imune / Isenta</SelectItem></SelectContent>
           </Select>
         </Field>
-        {canUseApi ? <BusinessTimezoneField value={timezone} disabled={saving || loading} onChange={setTimezone} /> : null}
+        {canUseApi ? <BusinessTimezoneField value={timezone} disabled={saving || loading} blockedReason={timezoneBlocked} onChange={(zone) => { setTimezone(zone); setTimezoneBlocked(null); }} /> : null}
       </div>
       <div className="flex justify-end gap-2 border-t border-border pt-4">
         <Button
@@ -843,9 +853,18 @@ function toCompanySettingsPatch(form: CompanyInfo): CompanySettingsPatch {
 
 /* ---------------- Equipe ---------------- */
 
-export function TeamMemberMobileList({ members, roles, savingId, onRoleChange, onStatusChange, onDelete }: {
+const ACCOUNTANT_OWNER_ONLY = "Só um dono da empresa dá ou tira o papel Contador, ou devolve o acesso de quem tem o perfil Contador.";
+
+/** O perfil guardado não aparece nesta lista: quando a recusa é por ele, a mensagem diz quem pode. */
+function teamErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError && error.details?.serverCode === "USER_ACCOUNTANT_OWNER_REQUIRED" ? ACCOUNTANT_OWNER_ONLY : fallback;
+}
+
+export function TeamMemberMobileList({ members, roles, canChangeAccountant = true, savingId, onRoleChange, onStatusChange, onDelete }: {
   members: TeamMember[];
   roles: TeamRole[];
+  /** PEND-331: só o dono dá ou tira o papel Contador. */
+  canChangeAccountant?: boolean;
   savingId: string | null;
   onRoleChange: (member: TeamMember, role: TeamRole) => void;
   onStatusChange: (member: TeamMember, status: TeamMember["status"]) => void;
@@ -856,19 +875,21 @@ export function TeamMemberMobileList({ members, roles, savingId, onRoleChange, o
       {members.map((member) => {
         const isProtected = member.role === "Dono";
         const isSaving = savingId === member.id;
+        const roleLocked = isProtected || (member.role === "Contador" && !canChangeAccountant);
+        const statusLocked = isProtected || (roleLocked && member.status === "Bloqueado");
         return (
           <article key={member.id} className="rounded-lg border bg-card p-4">
             <p className="font-medium">{member.name}</p>
             <p className="break-all text-sm text-muted-foreground">{member.email}</p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <Field label="Papel">
-                <Select value={member.role} disabled={isProtected || isSaving} onValueChange={(value) => onRoleChange(member, value as TeamRole)}>
+                <Select value={member.role} disabled={roleLocked || isSaving} onValueChange={(value) => onRoleChange(member, value as TeamRole)}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>{(isProtected ? ["Dono"] : roles).map((role) => <SelectItem key={role} value={role}>{role}</SelectItem>)}</SelectContent>
+                  <SelectContent>{(roleLocked ? [member.role] : roles).map((role) => <SelectItem key={role} value={role}>{role}</SelectItem>)}</SelectContent>
                 </Select>
               </Field>
               <Field label="Status">
-                <Select value={member.status} disabled={isProtected || isSaving} onValueChange={(value) => onStatusChange(member, value as TeamMember["status"])}>
+                <Select value={member.status} disabled={statusLocked || isSaving} onValueChange={(value) => onStatusChange(member, value as TeamMember["status"])}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent><SelectItem value="Ativo">Ativo</SelectItem><SelectItem value="Pendente">Pendente</SelectItem><SelectItem value="Bloqueado">Bloqueado</SelectItem></SelectContent>
                 </Select>
@@ -900,9 +921,12 @@ function EquipeSection() {
 
   const apiMode = runtime.USE_REST_API;
   const visibleMembers = apiMode ? apiMembers : members;
+  // PEND-331: só o dono dá ou tira o papel Contador (o servidor recusa aos outros).
+  const { access } = useAccess();
+  const canChangeAccountant = !apiMode || access?.isOwner === true;
   // F1-FIX4 item 5: Vendedor e Financeiro com papel próprio no servidor.
   const ROLES: TeamRole[] = apiMode
-    ? [...INVITABLE_TEAM_ROLES]
+    ? INVITABLE_TEAM_ROLES.filter((role) => role !== "Contador" || canChangeAccountant)
     : ["Dono", ...INVITABLE_TEAM_ROLES];
 
   useEffect(() => {
@@ -940,8 +964,8 @@ function EquipeSection() {
       });
       setApiMembers((current) => current.map((member) => (member.id === id ? updated : member)));
       toast.success("Equipe atualizada.");
-    } catch {
-      toast.error("Não foi possível atualizar este membro.");
+    } catch (error) {
+      toast.error(teamErrorMessage(error, "Não foi possível atualizar este membro."));
     } finally {
       setSavingId(null);
     }
@@ -979,6 +1003,7 @@ function EquipeSection() {
         </Button>
       }
     >
+      {canChangeAccountant ? null : <p className="mb-3 text-sm text-muted-foreground">{ACCOUNTANT_OWNER_ONLY}</p>}
       <div className="hidden overflow-x-auto rounded-md border border-border md:block" data-testid="settings-team-desktop-table">
         <table className="w-full text-sm">
           <thead className="bg-secondary/60 text-xs uppercase text-muted-foreground">
@@ -1006,6 +1031,8 @@ function EquipeSection() {
             ) : visibleMembers.map((m) => {
               const isProtected = m.role === "Dono";
               const isSaving = savingId === m.id;
+              const roleLocked = isProtected || (m.role === "Contador" && !canChangeAccountant);
+              const statusLocked = isProtected || (roleLocked && m.status === "Bloqueado");
 
               return (
                 <tr key={m.id} className="border-t border-border">
@@ -1014,19 +1041,19 @@ function EquipeSection() {
                   <td className="px-3 py-2">
                     <Select
                       value={m.role}
-                      disabled={isProtected || isSaving}
+                      disabled={roleLocked || isSaving}
                       onValueChange={(v) => handleRoleChange(m, v as TeamRole)}
                     >
                       <SelectTrigger className="h-8 w-[160px]"><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        {(isProtected ? ["Dono"] : ROLES).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                        {(roleLocked ? [m.role] : ROLES).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   </td>
                   <td className="px-3 py-2">
                     <Select
                       value={m.status}
-                      disabled={isProtected || isSaving}
+                      disabled={statusLocked || isSaving}
                       onValueChange={(v) => handleStatusChange(m, v as TeamMember["status"])}
                     >
                       <SelectTrigger className="h-8 w-[130px]"><SelectValue /></SelectTrigger>
@@ -1055,7 +1082,7 @@ function EquipeSection() {
         </table>
       </div>
       {!loading && visibleMembers.length > 0 ? (
-        <TeamMemberMobileList members={visibleMembers} roles={ROLES} savingId={savingId} onRoleChange={handleRoleChange} onStatusChange={handleStatusChange} onDelete={setConfirmId} />
+        <TeamMemberMobileList members={visibleMembers} roles={ROLES} canChangeAccountant={canChangeAccountant} savingId={savingId} onRoleChange={handleRoleChange} onStatusChange={handleStatusChange} onDelete={setConfirmId} />
       ) : null}
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
@@ -1101,8 +1128,8 @@ function EquipeSection() {
                     } else {
                       toast.success("Convite registrado para " + form.email);
                     }
-                  } catch {
-                    return toast.error("Não foi possível registrar este convite.");
+                  } catch (error) {
+                    return toast.error(teamErrorMessage(error, "Não foi possível registrar este convite."));
                   }
                 } else {
                   invite(form);
@@ -1620,6 +1647,9 @@ function WhatsappSection() {
 
 function SegurancaSection() {
   const backendRequired = runtime.USE_REST_API;
+  // Ativar a chave ou o aplicativo cria os códigos: a seção deles recomeça e lê de novo.
+  const [codesVersion, setCodesVersion] = useState(0);
+  const codesChanged = () => setCodesVersion((value) => value + 1);
   const [tfa, setTfa] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -1633,7 +1663,7 @@ function SegurancaSection() {
     { at: "Ontem 18:40", what: "Permissões alteradas em Equipe" },
     { at: "Sex 14:22", what: "Tentativa de login falhou" },
   ];
-  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard /><PasskeysSection /><RecoveryCodesSection /><SessionsSection /><SecurityActivitySection /></div>;
+  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard onEnabled={codesChanged} /><PasskeysSection onCodesCreated={codesChanged} /><RecoveryCodesSection key={codesVersion} /><SessionsSection /><SecurityActivitySection /></div>;
   return (
     <SettingsSection title="Segurança" description="Senha, sessões ativas e autenticação.">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-4">

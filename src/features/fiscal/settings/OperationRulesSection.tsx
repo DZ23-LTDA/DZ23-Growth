@@ -13,6 +13,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { FiscalCodeField } from "../../catalog/FiscalCodeField";
+import { formatFiscalCode, normalizeFiscalCode } from "../../../../backend/shared/src/fiscal-codes";
 import { cenqRangeForIpiCst } from "../../../../backend/shared/src/ipi-cenq";
 import { FISCAL_MODEL_INFO } from "../../../../backend/shared/src/fiscal-document-models";
 import { dayForSave } from "../day";
@@ -153,7 +154,7 @@ function RuleCodes({ rule }: { rule: OperationRule }) {
   if (rule.icms.cst) parts.push(`CST ICMS ${rule.icms.cst}`);
   if (rule.icms.csosn) parts.push(`CSOSN ${rule.icms.csosn}`);
   if (rule.icms.ratePpm !== null) parts.push(`ICMS ${ppmToPercent(rule.icms.ratePpm)}`);
-  if (rule.iss.lc116) parts.push(`LC 116 ${rule.iss.lc116}`);
+  if (rule.iss.lc116) parts.push(`LC 116 ${formatFiscalCode("lc116", rule.iss.lc116)}`);
   if (rule.iss.ratePpm !== null) parts.push(`ISS ${ppmToPercent(rule.iss.ratePpm)}`);
   // FIX-O13 (item 2): a retenção do ISS que a regra diz (vazio = o padrão do perfil fiscal).
   if (rule.iss.retained === true) parts.push("ISS retido pelo tomador");
@@ -195,7 +196,7 @@ function formOf(rule: OperationRule, today: string): RuleForm {
     icmsCst: text(rule.icms.cst), icmsCsosn: text(rule.icms.csosn), icmsRate: percentText(rule.icms.ratePpm), cBenef: text(rule.icms.cBenef),
     ipiCst: text(rule.ipi.cst), ipiCEnq: text(rule.ipi.cEnq ?? null),
     pisCofinsCst: text(rule.pisCofins.cst), cclasstrib: text(rule.ibsCbs.cclasstrib),
-    lc116: text(rule.iss.lc116), municipalTaxCode: text(rule.iss.municipalTaxCode), issRate: percentText(rule.iss.ratePpm),
+    lc116: formatFiscalCode("lc116", text(rule.iss.lc116)), municipalTaxCode: text(rule.iss.municipalTaxCode), issRate: percentText(rule.iss.ratePpm),
     issRetained: rule.iss.retained === true ? "sim" : rule.iss.retained === false ? "nao" : "padrao",
     validatedBy: text(rule.validatedBy), validFrom: today,
   };
@@ -217,7 +218,8 @@ function buildSave(rule: OperationRule, form: RuleForm): { errors: RuleErrors } 
   if (!service && form.ipiCst.trim() !== "" && !/^\d{2}$/u.test(form.ipiCst.trim())) errors.ipiCst = "O CST do IPI tem 2 dígitos.";
   if (!service && form.ipiCEnq.trim() !== "" && !/^\d{3}$/u.test(form.ipiCEnq.trim())) errors.ipiCEnq = "O código de enquadramento tem 3 dígitos.";
   if (form.cclasstrib.trim() !== "" && !/^\d{6}$/u.test(form.cclasstrib.trim())) errors.cclasstrib = "O cClassTrib tem 6 dígitos.";
-  if (service && form.lc116.trim() !== "" && !/^\d{4}$/u.test(form.lc116.trim())) errors.lc116 = "O item da LC 116 tem 4 dígitos (como 1701).";
+  const lc116 = normalizeFiscalCode("lc116", form.lc116);
+  if (service && form.lc116.trim() !== "" && lc116 === null) errors.lc116 = "Use o item da lista de serviços no formato 01.07.";
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(form.validFrom)) errors.validFrom = "Informe a data em que a versão passa a valer.";
   if (Object.keys(errors).length > 0) return { errors };
   return {
@@ -235,7 +237,7 @@ function buildSave(rule: OperationRule, form: RuleForm): { errors: RuleErrors } 
       ipi: service ? rule.ipi : { cst: orNull(form.ipiCst), useTipi: rule.ipi.useTipi, ...(orNull(form.ipiCEnq) === null ? {} : { cEnq: form.ipiCEnq.trim() }) },
       pisCofins: { cst: orNull(form.pisCofinsCst) },
       iss: service
-        ? { ...rule.iss, lc116: orNull(form.lc116), municipalTaxCode: orNull(form.municipalTaxCode), ratePpm: issRate, retained: form.issRetained === "padrao" ? null : form.issRetained === "sim" }
+        ? { ...rule.iss, lc116, municipalTaxCode: orNull(form.municipalTaxCode), ratePpm: issRate, retained: form.issRetained === "padrao" ? null : form.issRetained === "sim" }
         : rule.iss,
       ibsCbs: { ...rule.ibsCbs, cclasstrib: orNull(form.cclasstrib) },
       validFrom: form.validFrom,
@@ -348,7 +350,7 @@ function RuleDialog({ rule, day, onClose, onSaved, onReload }: DialogProps) {
         <form ref={formRef} onSubmit={(event) => void submit(event)} noValidate aria-label={title} className="space-y-4">
           {service ? (
             <div className="grid gap-3 sm:grid-cols-2">
-              {textField("lc116", "Item da LC 116", { max: 4, inputMode: "numeric", hint: "4 dígitos, como 1701." })}
+              {textField("lc116", "Item da LC 116", { max: 5, inputMode: "decimal", hint: "Como no cadastro do serviço: 01.07." })}
               {textField("municipalTaxCode", "Código tributário do município", { max: 20 })}
               {textField("issRate", "Alíquota de ISS (%)", { inputMode: "decimal" })}
               {/* F4-J2: a nota de serviço também leva o PIS/COFINS (o servidor recusa sem o CST); antes, só a regra de produto tinha o campo. */}

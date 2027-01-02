@@ -26,6 +26,8 @@ import type {
   TransportServiceListQuery,
   TransportServiceRow,
 } from './transport-service.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
+import type { PartyRole } from '../../parties/parties.types.js';
 
 /**
  * Pessoa da prestação como o CT-e precisa (cadastro F2 + um endereço: principal → cobrança → entrega, FIX-O19/R-F4-41). Lida no
@@ -91,7 +93,7 @@ export interface TransportServiceRepository<Tx = unknown> {
   liveFiscalDocumentOrigins(tx: Tx, scope: TransportScope, ids: readonly string[]): Promise<Set<string>>;
   establishmentExists(tx: Tx, scope: TransportScope, id: string): Promise<boolean>;
   /** Ids de pessoa que NÃO existem (ou estão apagadas) nesta empresa. */
-  missingParties(tx: Tx, scope: TransportScope, ids: readonly string[]): Promise<string[]>;
+  missingParties(tx: Tx, scope: TransportScope, ids: readonly string[], reaches?: PartyReach): Promise<string[]>;
   partySnapshots(tx: Tx, scope: TransportScope, ids: readonly string[]): Promise<TransportPartySnapshot[]>;
   emitter(tx: Tx, scope: TransportScope, establishmentId: string): Promise<TransportEmitterSnapshot | null>;
   carrierSettings(tx: Tx, scope: TransportScope, establishmentId: string): Promise<TransportCarrierSettings>;
@@ -302,12 +304,12 @@ export class PostgresTransportServiceRepository implements TransportServiceRepos
     return rows[0]?.found === true;
   }
 
-  async missingParties(tx: DatabaseTransaction, scope: TransportScope, ids: readonly string[]): Promise<string[]> {
+  async missingParties(tx: DatabaseTransaction, scope: TransportScope, ids: readonly string[], reaches?: PartyReach): Promise<string[]> {
     if (ids.length === 0) return [];
-    const found = await this.rows<{ id: string }>(tx, sql`SELECT p.id::text AS id FROM public.parties AS p
+    const found = await this.rows<{ id: string; roles: PartyRole[]; owner_id: string }>(tx, sql`SELECT p.id::text AS id, p.roles, p.owner_id FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL AND p.anonymized_at IS NULL
          AND p.id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`);
-    const present = new Set(found.map((row) => row.id));
+    const present = new Set(found.filter((row) => reaches?.({ id: row.id, roles: row.roles, ownerId: row.owner_id }) !== false).map((row) => row.id));
     return ids.filter((id) => !present.has(id));
   }
 

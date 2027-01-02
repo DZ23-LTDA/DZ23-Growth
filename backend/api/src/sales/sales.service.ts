@@ -4,6 +4,8 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { formatBRL } from '../../../shared/src/money.js';
+import { agreedCentsOf, installmentsWithTaxes, rescaleInstallments } from '../../../shared/src/price-installments.js';
+import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
@@ -11,6 +13,7 @@ import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { LEDGER_SALES_FINANCE_REF_FIELDS as SALES_FINANCE_REF_FIELDS, createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
+import { liveReturnMessage } from '../fiscal/events/returns/live-return.query.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
 import { parties as partiesTable } from '../parties/parties.schema.js';
 import { readPosQuoteMarker } from '../pos/pos-quote-marker.js';
@@ -22,11 +25,14 @@ import { DocumentSequenceError, DocumentSequenceService } from '../sequences/doc
 import { idempotentSalesId } from './idempotent-sales-id.js';
 import { InMemorySalesRepository } from './in-memory-sales.repository.js';
 import { SalesError } from './sales.errors.js';
-import { isUuid } from './sales-prepare.js';
+import { isUuid, mergeSalesPatch, prepareSalesDocument, shownPriceTaxMode } from './sales-prepare.js';
 import { DrizzleSalesRepository } from './sales.repository.js';
 import { postgresSaleFiscalView } from './sales-fiscal-view.js';
-import { addDays, canonicalQuantity, computeTotals, defaultInstallments, exceedsDiscountLimit } from './sales-totals.js';
+import { addDays, canonicalQuantity, computeTotals, defaultInstallments, exceedsDiscountLimit, totalSumText } from './sales-totals.js';
 
+import type { PartyReach } from '../parties/party-reach.js';
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
+import type { PublicBuyerCode } from '../../../shared/src/public-buyer.js';
 import type {
   SalesDiscount,
   SalesDocument,
@@ -44,6 +50,8 @@ import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
 import type { InMemorySalesTransaction } from './in-memory-sales.repository.js';
+import type { SaleContractCycle, SaleFiscalBlock, SalePrice, SalePricePort, SaleTaxesOnTop } from './sale-price.port.js';
+import type { PreparedSalesDocument } from './sales-prepare.js';
 import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleFiscalDocumentSummary, SaleFiscalView, SaleReceivableStatus } from './sales.ports.js';
 import type {
   SalesDocumentDraft,
@@ -99,7 +107,13 @@ export type SalesApiErrorCode =
   | 'SALE_OWNER_CHANGE_FORBIDDEN'
   | 'SALE_OWNER_CHANGE_NOT_ALLOWED'
   // F4-H1: venda com nota fiscal viva.
-  | 'SALE_LOCKED_BY_FISCAL_DOCUMENT';
+  | 'SALE_LOCKED_BY_FISCAL_DOCUMENT'
+  // R27-B6: total com imposto por fora a conferir, nota que não vai sair e preço sem imposto sem como calcular.
+  | 'SALES_TOTAL_CHANGED'
+  | 'SALES_FISCAL_NOT_READY'
+  | 'SALES_TAX_UNKNOWN'
+  | 'FISCAL_RULES_OUTDATED'
+  | PublicBuyerCode;
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -141,7 +155,7 @@ function invalidTransition(): SalesApiError {
 export function translateSalesError(error: unknown): unknown {
   if (error instanceof SalesError) {
     if (error.code === 'SALES_TRANSITION_INVALID') return invalidTransition();
-    return new SalesApiError(SALES_ERROR_STATUS[error.code] ?? 422, error.code, error.message);
+    return new SalesApiError(SALES_ERROR_STATUS[error.code] ?? 422, error.code, error.message, error.details);
   }
   if (error instanceof DocumentSequenceError) {
     return new SalesApiError(error.code === 'SEQUENCE_CANNOT_GO_BACK' ? 409 : 422, error.code, error.message);
@@ -335,6 +349,10 @@ export interface SalesDocumentCommand {
   contractId?: string;
   /** Confirmar acima do limite de crédito (exige `sales.approve`; auditado). */
   overrideCreditLimit?: boolean;
+  /** R27: o total que a pessoa conferiu. Com imposto por fora, a venda só confirma com ele igual ao calculado. */
+  expectedTotalCents?: number;
+  /** R27: ciente de que a nota não vai sair (o `readinessHash` da recusa; auditado). */
+  acknowledgeFiscalBlock?: { readinessHash: string };
 }
 
 type Clearable = 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId' | 'costCenterId'
@@ -351,7 +369,9 @@ export type SalesPatchCommand =
    * F3-H3: novo dono ("só os seus") da VENDA CONFIRMADA — usuário de um vendedor ativo da empresa; exige
    * `sales.approve` e repassa os títulos em aberto. Orçamento e pedido: o dono segue o vendedor.
    */
-  & { ownerId?: string };
+  & { ownerId?: string }
+  /** R27: o total que a pessoa conferiu. Não é campo do documento. */
+  & Pick<SalesDocumentCommand, 'expectedTotalCents'>;
 
 export type SalesConvertCommand = SalesDocumentVersion & {
   to: 'venda' | 'pedido';
@@ -359,7 +379,7 @@ export type SalesConvertCommand = SalesDocumentVersion & {
   issueDate?: string;
   installments?: SalesInstallment[];
   overrideCreditLimit?: boolean;
-};
+} & Pick<SalesDocumentCommand, 'expectedTotalCents' | 'acknowledgeFiscalBlock'>;
 
 export type SalesInvoiceCommand = Omit<SalesConvertCommand, 'to'>;
 
@@ -383,6 +403,8 @@ export interface SalesContext {
    * de escopo — a existência na empresa continua conferida.
    */
   financeScopes?: SalesFinanceScopes;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
   /**
    * F2-F1: só o PDV (`PosSalesBridge`) cancela o espelho da venda do caixa. Pela tela de Vendas a
    * venda do PDV responde 409 SALE_FROM_POS: o cancelamento é no caixa, que estorna dinheiro,
@@ -397,6 +419,8 @@ export type SalesServiceOptions<Tx> = {
   receivables: ReceivablesPort<Tx>;
   commissions: CommissionsPort<Tx>;
   inventory: InventoryPort<Tx>;
+  /** R27: a conta única do preço. Sem ela, o total é o combinado (nenhum imposto por fora). */
+  price?: SalePricePort<Tx>;
   /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`store.businessTimeZone`). */
   today?: () => string;
 };
@@ -415,10 +439,38 @@ type Prepared = {
   draft: Omit<SalesDocumentDraft, 'number'>;
   party: Party;
   totalCents: number;
+  /** R27: a conta do preço, a gravar com a venda. */
+  price?: SalePrice;
+  /** R27: a pessoa confirmou ciente deste bloqueio da nota (ou a rotina seguiu com o preço que não depende dela). */
+  acknowledged?: SaleFiscalBlock;
+  acceptedByRoutine?: true;
 };
 
-/** F5-E4: venda confirmada preparada fora da transação (`prepareConfirmedSale`); só o serviço lê o conteúdo. */
-export type PreparedConfirmedSale = Readonly<{ id: string; totalCents: number; overrideCreditLimit: boolean; prepared: Readonly<Prepared> }>;
+/** R27: o que fazer quando a nota da venda não vai sair: recusar sem ciência (padrão), seguir (rotina, preço com imposto dentro) ou só informar (prévia). */
+export type FiscalBlockPolicy = 'refuse' | 'accept' | 'report';
+
+/** O que quem fatura (contrato, ordem de serviço) pode pedir ao preparar a venda. */
+export type ConfirmedSaleCommand = SalesDocumentCommand & {
+  idempotencyKey: string;
+  origin?: SalesOrigin;
+  serviceOrderId?: string;
+  /** R27 (C3): a competência do contrato, com o modo de preço combinado nele (vale mais que o da empresa). */
+  contractCycle?: SaleContractCycle & { priceTaxMode?: PriceTaxMode };
+  onFiscalBlock?: FiscalBlockPolicy;
+};
+
+/** F5-E4: venda confirmada preparada fora da transação (`prepareConfirmedSale`). `prepared` só o serviço lê. */
+export type PreparedConfirmedSale = Readonly<{
+  id: string;
+  /** R27: o combinado (itens, desconto, frete) e o que soma por cima; `totalCents` é o que o cliente paga. */
+  agreedCents: number;
+  taxesOnTopCents: number;
+  taxes?: SaleTaxesOnTop;
+  totalCents: number;
+  fiscalBlock: SaleFiscalBlock | null;
+  overrideCreditLimit: boolean;
+  prepared: Readonly<Prepared>;
+}>;
 
 type CreditDecision = { overridden: false } | { overridden: true; details: Record<string, unknown> };
 
@@ -494,6 +546,12 @@ export class SalesService<Tx = unknown> {
     }
   }
 
+  /** R-27-37: venda com devolução viva não cancela. Conferido antes da nota original: a orientação é outra. */
+  private async assertNoLiveReturn(scope: SalesScope, saleId: string, tx?: Tx): Promise<void> {
+    const live = await this.store.fiscal?.liveReturnForSale?.(scope, saleId, tx);
+    if (live) throw new SalesApiError(409, 'SALE_LOCKED_BY_FISCAL_DOCUMENT', liveReturnMessage(live.status), { documentId: live.id, type: live.type, status: live.status });
+  }
+
   /** Parcelas a receber da venda (status lido do financeiro pela porta). Orçamento e pedido: nenhuma. */
   async receivablesFor(scope: SalesScope, doc: SalesDocument): Promise<SaleReceivableStatus[]> {
     if (doc.kind !== 'venda') return [];
@@ -515,7 +573,9 @@ export class SalesService<Tx = unknown> {
     try {
       const settings = await this.store.repository.getSettings(scope);
       // F2-FIX16 (I-1): na criação pela tela/API a alçada mede o preço digitado contra o de referência.
-      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual', referencePricing: true });
+      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual', referencePricing: true,
+        // O orçamento do funil nasce para abrir em Vendas, onde o total já aparece antes de ir ao cliente.
+        confirmTotal: input.origin !== 'funil' });
       return await this.store.transaction(scope, async (tx) => {
         if (input.kind === 'venda') return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
         return this.insertOpen(tx, context, input.kind, prepared);
@@ -533,18 +593,21 @@ export class SalesService<Tx = unknown> {
    * (nenhuma segunda conexão com transação aberta). `confirmPreparedSaleInTransaction` grava na transação de quem chama
    * (crédito com a pessoa travada, número, venda, recebíveis, comissão, estoque e trilha), com o mesmo id derivado da chave.
    */
-  async prepareConfirmedSale(
-    context: SalesContext,
-    input: SalesDocumentCommand & { idempotencyKey: string; origin?: SalesOrigin; serviceOrderId?: string },
-  ): Promise<PreparedConfirmedSale> {
+  async prepareConfirmedSale(context: SalesContext, input: ConfirmedSaleCommand): Promise<PreparedConfirmedSale> {
     const { scope, actorId } = context;
     const id = idempotentSalesId(scope, actorId, 'confirmed', input.idempotencyKey);
     try {
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareNew(context, 'venda', input, settings, {
         id, origin: input.origin ?? 'manual', ...(input.serviceOrderId ? { serviceOrderId: input.serviceOrderId } : {}),
+        ...(input.contractCycle ? { cycle: input.contractCycle, priceTaxMode: input.contractCycle.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE } : {}),
+        ...(input.onFiscalBlock ? { onFiscalBlock: input.onFiscalBlock } : {}),
       });
-      return Object.freeze({ id, totalCents: prepared.totalCents, overrideCreditLimit: input.overrideCreditLimit === true, prepared });
+      const taxesOnTopCents = prepared.draft.taxesOnTopCents ?? 0;
+      return Object.freeze({
+        id, agreedCents: prepared.totalCents - taxesOnTopCents, taxesOnTopCents, ...(prepared.price?.taxes ? { taxes: prepared.price.taxes } : {}),
+        totalCents: prepared.totalCents, fiscalBlock: prepared.price?.block ?? null, overrideCreditLimit: input.overrideCreditLimit === true, prepared,
+      });
     } catch (error) {
       throw translateSalesError(error);
     }
@@ -555,6 +618,9 @@ export class SalesService<Tx = unknown> {
     try {
       const existing = await this.store.repository.get(context.scope, prepared.id, tx);
       if (existing) return existing;
+      if (prepared.fiscalBlock && !prepared.prepared.acknowledged) {
+        throw fiscalNotReady(prepared.fiscalBlock, amounts(prepared.agreedCents, prepared.totalCents, prepared.prepared.price));
+      }
       return await this.confirmSale(tx, context, prepared.prepared, prepared.overrideCreditLimit);
     } catch (error) {
       throw translateSalesError(error);
@@ -593,7 +659,7 @@ export class SalesService<Tx = unknown> {
    * Orçamento aprovado cujo combinado muda volta a aguardar a aprovação (`reopenQuote`).
    */
   async update(context: SalesContext, id: string, input: SalesPatchCommand & SalesDocumentVersion): Promise<SalesDocument> {
-    const { version, ...command } = input;
+    const { version, expectedTotalCents, ...command } = input;
     const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
     if (fields.length === 0) throw new SalesApiError(400, 'SALES_PATCH_EMPTY', 'Nada para alterar: envie ao menos um campo.');
     const { scope, actorId } = context;
@@ -610,7 +676,7 @@ export class SalesService<Tx = unknown> {
         assertVersion(seen, version, actorId);
       }
       const settings = await this.store.repository.getSettings(scope);
-      const patch = await this.preparePatch(context, seen, command, settings);
+      const patch = await this.preparePatch(context, seen, command, settings, expectedTotalCents);
       return await this.store.transaction(scope, async (tx) => {
         const current = await this.lockUnchanged(tx, context, version ?? seen.version, seen.id, 'edit');
         if (touchesFiscal) await this.assertNoLiveFiscalDocument(scope, current.id, tx);
@@ -888,6 +954,7 @@ export class SalesService<Tx = unknown> {
       }
       if (seen.kind === 'venda') {
         // Leitura antes da transação (a porta lê com conexão própria); dentro, o resultado do cancelamento reconfere.
+        await this.assertNoLiveReturn(scope, id);
         await this.assertNoLiveFiscalDocument(scope, id);
         const statuses = await this.receivables.statusForSale(scope, id);
         if (statuses.some((row) => row.status === 'paga' || row.paidCents > 0)) throw saleHasPayments();
@@ -912,6 +979,7 @@ export class SalesService<Tx = unknown> {
         }
         if (current.status !== 'confirmada') throw invalidTransition();
         // Com a venda travada: a emissão da nota (que trava a mesma linha) e o cancelamento entram em fila.
+        await this.assertNoLiveReturn(scope, id, tx);
         await this.assertNoLiveFiscalDocument(scope, id, tx);
         const result = await this.receivables.cancelForSale(tx, { saleId: id, reason: input.reason });
         // Baixa feita entre a leitura e o cancelamento: a transação desfaz o que a porta cancelou.
@@ -938,6 +1006,8 @@ export class SalesService<Tx = unknown> {
   /**
    * Novo rascunho com os mesmos itens: orçamento → orçamento, pedido → pedido; venda → ORÇAMENTO
    * (a venda nasce confirmada e geraria cobrança; o rascunho é revisado e convertido depois).
+   * A cópia é um documento novo, que pode ir para outro cliente: a aprovação de desconto da origem não vai junto. Os preços
+   * são medidos de novo contra a tabela, como na criação, e acima do limite quem duplica precisa poder aprovar.
    */
   async duplicate(context: SalesContext, id: string, input: { idempotencyKey?: string }): Promise<SalesDocument> {
     const { scope, actorId } = context;
@@ -953,7 +1023,8 @@ export class SalesService<Tx = unknown> {
       const command = commandFromDocument(source);
       delete command.issueDate;
       delete command.validUntil;
-      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual' });
+      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual', referencePricing: true, copiedInstallments: true })
+        .catch((error: unknown) => { throw copyNeedsApproval(error); });
       return await this.store.transaction(scope, async (tx) => {
         const created = await this.insertOpen(tx, context, kind, prepared, false);
         await context.audit({
@@ -1014,6 +1085,7 @@ export class SalesService<Tx = unknown> {
     const credit = await this.checkCredit(tx, context, prepared.party, prepared.totalCents, overrideCreditLimit);
     const number = await this.store.nextNumber(tx, scope, 'venda');
     const sale = await this.store.repository.create(tx, scope, { ...prepared.draft, kind: 'venda', number, status: 'confirmada' }, actorId);
+    if (prepared.price?.prepared !== undefined) await this.options.price!.record(tx, scope, sale, prepared.price, actorId);
     await this.receivables.createForSale(tx, { sale, party: { id: prepared.party.id, name: prepared.party.name }, effectKey: `sale:${sale.id}:receivables` });
     await this.commissions.onSaleConfirmed(tx, sale);
     await this.inventory.onSaleConfirmed(tx, sale);
@@ -1025,6 +1097,18 @@ export class SalesService<Tx = unknown> {
         recordId: sale.id,
         summary: `Venda nº ${sale.number} liberada acima do limite de crédito de ${prepared.party.name}`,
         after: { ...credit.details, totalCents: sale.totals.totalCents },
+        scope,
+      }, this.store.auditTransaction(tx));
+    }
+    if (prepared.acknowledged) {
+      await context.audit({
+        action: 'sales.fiscal_block.acknowledge',
+        resource: 'sales_documents',
+        recordId: sale.id,
+        summary: sale.origin === 'pdv' ? `Venda nº ${sale.number} feita no caixa; a nota não vai sair pelo DZ23`
+          : prepared.acceptedByRoutine ? `Venda nº ${sale.number} gerada pela rotina de cobrança; a nota não vai sair pelo DZ23`
+          : `Venda nº ${sale.number} confirmada com ciência de que a nota não vai sair pelo DZ23`,
+        after: { ...prepared.acknowledged },
         scope,
       }, this.store.auditTransaction(tx));
     }
@@ -1072,12 +1156,20 @@ export class SalesService<Tx = unknown> {
     kind: SalesDocumentKind,
     command: SalesDocumentCommand,
     settings: SalesSettings,
-    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean },
+    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean;
+      /** R27: modo do preço da origem (vale o combinado com o cliente, não a configuração de hoje) e o total dela. */
+      priceTaxMode?: PriceTaxMode; previousTotalCents?: number;
+      /** R27: quem pede é uma pessoa: com imposto por fora (ou total diferente da origem) ela confere o total antes. */
+      confirmTotal?: boolean;
+      /** R27: as parcelas vieram de outro documento: acompanham o total novo. */
+      copiedInstallments?: boolean;
+      cycle?: SaleContractCycle; onFiscalBlock?: FiscalBlockPolicy },
     /** A transação aberta de quem chama (o fuso é lido nela). */
     tx?: Tx,
   ): Promise<Prepared> {
     const { scope, actorId } = context;
-    const party = await this.customer(scope, command.partyId);
+    // Convertido ou faturado: a pessoa veio do documento já aceito, não foi escolhida agora.
+    const party = await this.customer(scope, command.partyId, extra.sourceDocumentId === undefined ? context.reachesParty : undefined);
     const salesperson = command.salespersonId === undefined ? null : await this.salesperson(scope, command.salespersonId);
     const ownerId = salesperson?.userId ?? actorId;
     context.authorize(ownerId, 'create');
@@ -1085,7 +1177,8 @@ export class SalesService<Tx = unknown> {
 
     const issueDate = command.issueDate ?? await this.todayOf(scope, tx);
     const priceList = await this.priceListFor(scope, command.priceListId, party);
-    const { items, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
+    const { items: priced, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
+    const items = priced.map((item) => ({ id: randomUUID(), ...item }));
     const computed = computeTotals({
       items, ...(command.discount ? { discount: command.discount } : {}),
       freightCents: command.freightCents ?? 0, otherCostsCents: command.otherCostsCents ?? 0,
@@ -1095,14 +1188,8 @@ export class SalesService<Tx = unknown> {
     const approvedDiscountBy = this.discountApproval(context, computed, settings, extra.inheritedApproval,
       extra.referencePricing ? { items, referenceUnitCents } : undefined) ?? extra.inheritedApproval;
 
-    let installments = command.installments;
-    if (kind === 'venda' && (installments === undefined || installments.length === 0)) {
-      installments = defaultInstallments(computed.totals.totalCents, settings.defaultInstallments,
-        addDays(issueDate, settings.defaultIntervalDays), settings.defaultIntervalDays, 'a_combinar');
-    }
     const validUntil = kind === 'orcamento' ? command.validUntil ?? addDays(issueDate, settings.defaultValidityDays) : command.validUntil;
-
-    const draft = withoutUndefined({
+    const agreed = withoutUndefined({
       id: extra.id,
       kind,
       partyId: party.id,
@@ -1118,7 +1205,6 @@ export class SalesService<Tx = unknown> {
       discount: command.discount,
       freightCents: command.freightCents,
       otherCostsCents: command.otherCostsCents,
-      installments,
       notes: command.notes,
       internalNotes: command.internalNotes,
       fiscalNotes: command.fiscalNotes,
@@ -1131,8 +1217,63 @@ export class SalesService<Tx = unknown> {
       contractId: command.contractId,
       ownerId,
       approvedDiscountBy,
+      // R27: no caixa o preço da prateleira é o que o cliente paga, qualquer que seja a configuração de Vendas.
+      priceTaxMode: shownPriceTaxMode(extra.origin === 'pdv' ? DEFAULT_PRICE_TAX_MODE : extra.priceTaxMode ?? settings.priceTaxMode),
     }) as Omit<SalesDocumentDraft, 'number'>;
-    return { draft, party, totalCents: computed.totals.totalCents };
+    const price = await this.priceOf(scope, agreed.priceTaxMode, () => prepareSalesDocument({ ...agreed, number: 1 }), extra.cycle);
+    const taxesOnTopCents = paysShelfPrice({ kind, origin: extra.origin }) ? 0 : price?.taxesOnTopCents ?? 0;
+    const totalCents = computed.totals.totalCents + taxesOnTopCents;
+    if (extra.confirmTotal) assertTotalSeen({ kind, agreedCents: computed.totals.totalCents, totalCents, price }, command.expectedTotalCents, extra.previousTotalCents);
+    const block = kind === 'venda' ? price?.block ?? null : null;
+    // Com CBS e IBS somados por fora, a rotina não cobra um valor que a nota ainda não pode confirmar. Quem diz é a conta feita, não a data.
+    const charged = agreed.priceTaxMode === 'sem' && (price?.taxes?.cbsCents ?? 0) + (price?.taxes?.ibsCents ?? 0) > 0;
+    const acceptedByRoutine = (extra.onFiscalBlock === 'accept' || extra.origin === 'pdv') && !charged;
+    const acknowledged = block !== null && (acceptedByRoutine || command.acknowledgeFiscalBlock?.readinessHash === block.readinessHash);
+    if (block && !acknowledged && extra.onFiscalBlock !== 'report') throw fiscalNotReady(block, amounts(computed.totals.totalCents, totalCents, price));
+
+    let installments = command.installments;
+    if (installments !== undefined) {
+      installments = extra.copiedInstallments ? rescaleInstallments(totalCents, installments) : installmentsWithTaxes(computed.totals.totalCents, totalCents, installments);
+    }
+    if (kind === 'venda' && (installments === undefined || installments.length === 0)) {
+      installments = defaultInstallments(totalCents, settings.defaultInstallments,
+        addDays(issueDate, settings.defaultIntervalDays), settings.defaultIntervalDays, 'a_combinar');
+    }
+    const draft: Omit<SalesDocumentDraft, 'number'> = { ...agreed, taxesOnTopCents, ...(installments !== undefined ? { installments } : {}) };
+    return { draft, party, totalCents, ...(price ? { price } : {}), ...(block && acknowledged ? { acknowledged: block, ...(acceptedByRoutine ? { acceptedByRoutine } : {}) } : {}) };
+  }
+
+  /** R27: na alteração, as parcelas acompanham o imposto: as que somam o combinado e as gravadas quando só o imposto mudou. */
+  private patchInstallments(patch: Record<string, unknown>, current: SalesDocument, agreedCents: number, taxesOnTopCents: number): void {
+    const sent = patch.installments as SalesInstallment[] | undefined;
+    const totalCents = agreedCents + taxesOnTopCents;
+    const next = sent === undefined && agreedCents === agreedCentsOf(current.totals)
+      ? rescaleInstallments(totalCents, current.installments)
+      : installmentsWithTaxes(agreedCents, totalCents, sent ?? current.installments);
+    if (sent !== undefined || JSON.stringify(next) !== JSON.stringify(current.installments)) patch.installments = next;
+  }
+
+  /**
+   * R27-B6: o preço pela conta única, com o documento montado como vai ser gravado. Preço sem imposto que não dá para calcular não tem
+   * total certo: recusa (nunca cobra um valor e emite outro).
+   */
+  private async priceOf(scope: SalesScope, mode: PriceTaxMode | undefined, build: () => PreparedSalesDocument, cycle?: SaleContractCycle): Promise<SalePrice | undefined> {
+    if (!this.options.price) {
+      if (mode === 'sem') throw taxUnknown([]);
+      return undefined;
+    }
+    const { legacySource: _legacy, ...doc } = build();
+    const at = new Date(0).toISOString();
+    const price = await this.options.price.price(scope, {
+      ...doc, id: doc.id!, items: doc.items.map((item) => ({ ...item, id: item.id ?? randomUUID() })), createdAt: at, updatedAt: at, version: at,
+    }, mode ?? DEFAULT_PRICE_TAX_MODE, cycle);
+    if (price.refusal) {
+      const { code, message, nextStep } = price.refusal;
+      const reasons: SaleFiscalBlock['reasons'] = [{ code, model: null, message, nextStep }];
+      throw new SalesApiError(422, code, `${message} O que fazer: ${nextStep} Nada foi gravado nem cobrado.`, { reasons });
+    }
+    if (price.taxesOnTopCents === null && mode === 'sem') throw taxUnknown(price.block?.reasons ?? []);
+    return price;
   }
 
   /**
@@ -1155,7 +1296,7 @@ export class SalesService<Tx = unknown> {
     context: SalesContext,
     source: SalesDocument,
     kind: 'venda' | 'pedido',
-    input: { issueDate?: string; installments?: SalesInstallment[] },
+    input: Pick<SalesConvertCommand, 'issueDate' | 'installments' | 'expectedTotalCents' | 'acknowledgeFiscalBlock'>,
     settings: SalesSettings,
     targetId: string,
   ): Promise<Prepared> {
@@ -1165,15 +1306,22 @@ export class SalesService<Tx = unknown> {
     else command.issueDate = input.issueDate;
     delete command.validUntil;
     if (input.installments !== undefined) command.installments = input.installments;
+    if (input.expectedTotalCents !== undefined) command.expectedTotalCents = input.expectedTotalCents;
+    if (input.acknowledgeFiscalBlock !== undefined) command.acknowledgeFiscalBlock = input.acknowledgeFiscalBlock;
     return this.prepareNew(context, kind, command, settings, {
       id: targetId,
-      origin: source.origin,
+      // `pdv` marca a venda feita no caixa, que tem estoque, título e nota de lá. Orçamento do caixa que vira venda em Vendas é venda de Vendas.
+      origin: source.origin === 'pdv' ? 'manual' : source.origin,
       sourceDocumentId: source.id,
+      priceTaxMode: source.priceTaxMode ?? 'inclui',
+      previousTotalCents: source.totals.totalCents,
+      confirmTotal: true,
+      copiedInstallments: input.installments === undefined,
       ...(source.approvedDiscountBy ? { inheritedApproval: source.approvedDiscountBy } : {}),
     });
   }
 
-  private async preparePatch(context: SalesContext, current: SalesDocument, command: SalesPatchCommand, settings: SalesSettings): Promise<SalesDocumentPatch> {
+  private async preparePatch(context: SalesContext, current: SalesDocument, command: SalesPatchCommand, settings: SalesSettings, expectedTotalCents?: number): Promise<SalesDocumentPatch> {
     const { scope } = context;
     const patch: Record<string, unknown> = { ...command };
     if (!isEditable(current)) return this.lockedPatch(context, current, command);
@@ -1186,7 +1334,8 @@ export class SalesService<Tx = unknown> {
       ...(typeof command.bankAccountId === 'string' ? { bankAccountId: command.bankAccountId } : {}),
     });
 
-    const party = command.partyId === undefined ? null : await this.customer(scope, command.partyId);
+    const party = command.partyId === undefined ? null
+      : await this.customer(scope, command.partyId, command.partyId.toLowerCase() === current.partyId.toLowerCase() ? undefined : context.reachesParty);
     if (command.salespersonId !== undefined && command.salespersonId !== null) {
       const salesperson = await this.salesperson(scope, command.salespersonId);
       if (salesperson.userId && salesperson.userId !== current.ownerId) {
@@ -1196,8 +1345,10 @@ export class SalesService<Tx = unknown> {
     }
     if (command.priceListId !== undefined && command.priceListId !== null) await this.priceListFor(scope, command.priceListId, null);
 
-    const moneyChanged = command.items !== undefined || command.discount !== undefined;
-    if (moneyChanged) {
+    // A aprovação vale para o cliente, os itens, as quantidades e os preços que ela viu: mudou um deles, ou a tabela, mede tudo de novo.
+    const newParty = party !== null && !sameId(party.id, current.partyId);
+    const newPriceList = command.priceListId !== undefined && !sameId(command.priceListId ?? undefined, current.priceListId);
+    if (command.items !== undefined || command.discount !== undefined || newParty || newPriceList) {
       const on = command.issueDate ?? current.issueDate;
       const listId = command.priceListId === undefined ? current.priceListId : command.priceListId ?? undefined;
       const priceList = await this.priceListFor(scope, listId, party ?? await this.lookups.parties.get(scope, current.partyId));
@@ -1211,8 +1362,21 @@ export class SalesService<Tx = unknown> {
         items: priced.items, ...(discount ? { discount } : {}),
         freightCents: command.freightCents ?? current.freightCents, otherCostsCents: command.otherCostsCents ?? current.otherCostsCents,
       });
-      const approval = this.discountApproval(context, computed, settings, undefined, priced);
+      // Preço aprovado de item que saiu do catálogo: não há tabela para medir, então vale como acima do limite.
+      const unmeasured = current.approvedDiscountBy !== undefined && priced.referenceUnitCents.includes(null);
+      const approval = this.discountApproval(context, computed, settings, undefined, priced, unmeasured);
       patch.approvedDiscountBy = approval ?? (current.approvedDiscountBy ? null : undefined);
+    }
+    if (PRICED_FIELDS.some((field) => command[field] !== undefined)) {
+      const agreed = mergeSalesPatch(current, { ...withoutUndefined(patch), taxesOnTopCents: 0, installments: [] });
+      const price = await this.priceOf(scope, current.priceTaxMode, () => agreed);
+      const taxesOnTopCents = paysShelfPrice(current) ? 0 : price?.taxesOnTopCents ?? 0;
+      const agreedCents = agreed.totals.totalCents;
+      if (agreedCents + taxesOnTopCents !== current.totals.totalCents) assertTotalSeen({ kind: current.kind, agreedCents, totalCents: agreedCents + taxesOnTopCents, price }, expectedTotalCents, undefined);
+      if (taxesOnTopCents !== (current.totals.taxesOnTopCents ?? 0)) patch.taxesOnTopCents = taxesOnTopCents;
+      this.patchInstallments(patch, current, agreedCents, taxesOnTopCents);
+    } else if (command.installments !== undefined) {
+      this.patchInstallments(patch, current, agreedCentsOf(current.totals), current.totals.taxesOnTopCents ?? 0);
     }
     return withoutUndefined(patch) as SalesDocumentPatch;
   }
@@ -1271,8 +1435,9 @@ export class SalesService<Tx = unknown> {
     settings: SalesSettings,
     inherited: string | undefined,
     reference?: { items: readonly SalesDraftItem[]; referenceUnitCents: ReadonlyArray<number | null> },
+    unmeasured = false,
   ): string | undefined {
-    const exceeded = exceedsDiscountLimit(computed, settings.maxDiscountBp, reference && reference.items.map((item, index) => ({
+    const exceeded = unmeasured || exceedsDiscountLimit(computed, settings.maxDiscountBp, reference && reference.items.map((item, index) => ({
       quantity: item.quantity, referenceUnitCents: reference.referenceUnitCents[index] ?? null,
     })));
     if (!exceeded) return undefined;
@@ -1285,9 +1450,9 @@ export class SalesService<Tx = unknown> {
     return context.actorId;
   }
 
-  private async customer(scope: SalesScope, partyId: string): Promise<Party> {
+  private async customer(scope: SalesScope, partyId: string, reaches?: PartyReach): Promise<Party> {
     const party = isUuid(partyId) ? await this.lookups.parties.get(scope, partyId) : null;
-    if (!party) throw new SalesApiError(422, 'SALES_PARTY_NOT_FOUND', new SalesError('SALES_PARTY_NOT_FOUND').message);
+    if (!party || reaches?.(party) === false) throw new SalesApiError(422, 'SALES_PARTY_NOT_FOUND', new SalesError('SALES_PARTY_NOT_FOUND').message);
     if (!party.active || !party.roles.includes('customer')) {
       throw new SalesApiError(422, 'SALES_PARTY_NOT_CUSTOMER', 'Esta pessoa não é um cliente ativo. Marque o papel de cliente no cadastro (ou reative) e tente de novo.');
     }
@@ -1460,6 +1625,7 @@ function sameCreateRequest(doc: SalesDocument, input: SalesDocumentCommand & { k
     && (input.discount && input.discount.value > 0
       ? doc.discount.type === input.discount.type && doc.discount.value === input.discount.value
       : doc.discount.value === 0)
+    && (input.expectedTotalCents === undefined || doc.kind !== 'venda' || input.expectedTotalCents === doc.totals.totalCents)
     && (input.freightCents ?? 0) === doc.freightCents
     && (input.otherCostsCents ?? 0) === doc.otherCostsCents
     && sameRestOfBody(doc, input, items);
@@ -1493,7 +1659,8 @@ function storedReference(value: string | undefined): string | undefined {
  * orçamento, parcelas padrão da venda, descrição tirada do catálogo) só é comparado quando veio.
  */
 function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind: SalesDocumentKind }, items: SalesDocumentCommand['items']): boolean {
-  const sentInstallments = input.installments ?? [];
+  // R27: gravadas com o imposto por fora na proporção.
+  const sentInstallments = installmentsWithTaxes(agreedCentsOf(doc.totals), doc.totals.totalCents, input.installments ?? []);
   const installmentsDefaulted = input.kind === 'venda' && sentInstallments.length === 0;
   return (input.validUntil === undefined ? input.kind === 'orcamento' || doc.validUntil === undefined : doc.validUntil === input.validUntil)
     && doc.deliveryDate === input.deliveryDate
@@ -1518,6 +1685,47 @@ function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind
 
 /** FIX-REV-E: campos que mudam o valor combinado: só com a versão lida. */
 const VERSIONED_FIELDS = new Set<string>(['items', 'discount', 'freightCents', 'otherCostsCents', 'installments']);
+
+/** R27: campos que mudam o imposto: a alteração refaz a conta. */
+const PRICED_FIELDS = ['partyId', 'issueDate', 'priceListId', 'items', 'discount', 'freightCents', 'otherCostsCents', 'fiscalOperationRuleId'] as const;
+
+/** R27: o orçamento do caixa vale o preço da prateleira, o mesmo que o caixa cobra; o ajuste da nota só entra se ele virar venda ou pedido em Vendas. */
+const paysShelfPrice = (doc: { kind: SalesDocumentKind; origin?: SalesOrigin }) => doc.kind === 'orcamento' && doc.origin === 'pdv';
+
+/** Combinado, o que soma por cima e total, para a pessoa conferir. */
+function amounts(agreedCents: number, totalCents: number, price: SalePrice | undefined): Record<string, unknown> {
+  return { agreedCents, taxesOnTopCents: totalCents - agreedCents, ...(price?.taxes ? { taxes: price.taxes } : {}), totalCents };
+}
+
+/**
+ * R27: quem confirma precisa ter visto o total. Pede a conferência quando ele é diferente do combinado (imposto por fora ou o ajuste de centavo
+ * da nota de serviço) ou do que estava no documento de origem. No orçamento e no pedido, só o ajuste de centavo pergunta: o imposto por fora
+ * ainda é conferido quando virar venda.
+ */
+function assertTotalSeen(
+  sale: { kind: SalesDocumentKind; agreedCents: number; totalCents: number; price: SalePrice | undefined }, expectedTotalCents: number | undefined, previousTotalCents: number | undefined,
+): void {
+  const { agreedCents, totalCents, price } = sale;
+  if (expectedTotalCents === totalCents || (sale.kind !== 'venda' && previousTotalCents === undefined && totalCents >= agreedCents)) return;
+  if (expectedTotalCents === undefined && totalCents === (previousTotalCents ?? agreedCents)) return;
+  const sum = totalSumText(agreedCents, totalCents);
+
+  const before = previousTotalCents !== undefined && previousTotalCents !== totalCents ? ` (no documento de origem era ${formatBRL(previousTotalCents)})` : '';
+  throw new SalesApiError(409, 'SALES_TOTAL_CHANGED', `Confira o total com o cliente antes de confirmar: ${sum}${before}. Nada foi gravado: se estiver certo, confirme de novo.`, {
+    ...amounts(agreedCents, totalCents, price), ...(previousTotalCents !== undefined ? { previousTotalCents } : {}), ...(sale.kind === 'venda' && price?.block ? price.block : {}),
+  });
+}
+
+const reasonsText = (reasons: SaleFiscalBlock['reasons']) => reasons.map((reason) => `Motivo: ${reason.message} O que fazer: ${reason.nextStep}`).join(' ');
+
+function fiscalNotReady(block: SaleFiscalBlock, values: Record<string, unknown>): SalesApiError {
+  return new SalesApiError(409, 'SALES_FISCAL_NOT_READY', `A nota desta venda não vai sair pelo DZ23. ${reasonsText(block.reasons)}`, { ...values, ...block });
+}
+
+function taxUnknown(reasons: SaleFiscalBlock['reasons']): SalesApiError {
+  return new SalesApiError(422, 'SALES_TAX_UNKNOWN',
+    `O preço é sem imposto e ainda não dá para calcular o que soma por fora, então não há total certo para cobrar. ${reasons.length > 0 ? reasonsText(reasons) : 'Refaça a operação pela tela de Vendas.'}`, { reasons });
+}
 
 const STATUS_TEXT: Record<SalesDocumentStatus, string> = {
   rascunho: 'em rascunho', enviado: 'aguardando a aprovação do cliente', aprovado: 'aprovado', recusado: 'recusado', expirado: 'vencido', convertido: 'convertido',
@@ -1554,6 +1762,13 @@ function sameApprovedTerms(before: SalesDocument, after: SalesDocument): boolean
     [...doc.installments].sort((a, b) => a.number - b.number).map((row) => [row.number, row.dueDate, row.amountCents, row.method]),
   ]);
   return terms(before) === terms(after);
+}
+
+/** Duplicar sem poder aprovar o desconto: o mesmo código da criação, com o que fazer a partir da cópia. */
+function copyNeedsApproval(error: unknown): unknown {
+  if (!(error instanceof SalesApiError) || error.code !== 'SALES_DISCOUNT_APPROVAL_REQUIRED') return error;
+  return new SalesApiError(error.statusCode, error.code,
+    'Os preços deste documento passam do desconto que você pode dar, e a aprovação dele não vale para a cópia. Peça a quem aprova descontos para duplicar, ou comece um orçamento novo com os preços da tabela.', error.details);
 }
 
 function quoteConvertedAtPos(): SalesApiError {
@@ -1631,6 +1846,7 @@ function snapshot(doc: SalesDocument): Record<string, unknown> {
     installments: doc.installments.length,
     itemCount: doc.items.length,
     approvedDiscountBy: doc.approvedDiscountBy,
+    priceTaxMode: doc.priceTaxMode,
     notes: doc.notes,
     internalNotes: doc.internalNotes,
   });

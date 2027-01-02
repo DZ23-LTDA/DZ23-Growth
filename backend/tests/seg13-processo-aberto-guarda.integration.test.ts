@@ -233,6 +233,9 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
     const { send, app, close } = await office();
     try {
       const id = randomUUID();
+      // Documento que não existe responde igual, com ou sem processo aberto.
+      expect(await send('DELETE', `/api/documents/${id}/file`)).toMatchObject({ statusCode: 404, body: expect.stringContaining('DOCUMENT_NOT_FOUND') });
+      vi.spyOn(app.documents, 'getDocument').mockResolvedValue({ id, createdBy: 'colega' } as never);
       const erase = vi.spyOn(app.documents, 'deleteDocument').mockResolvedValue({ id, filename: 'a.pdf', mimeType: 'application/pdf', sizeBytes: 1, sha256: 'a', status: 'deleted', createdAt: new Date() } as never);
       const hold = await lawsuit(A, { partyId: marina });
       const refused = await send('DELETE', `/api/documents/${id}/file`);

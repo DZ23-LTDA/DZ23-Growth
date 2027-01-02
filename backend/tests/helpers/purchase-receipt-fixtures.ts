@@ -27,8 +27,8 @@ export const RP = {
 export const STOCKKEEPER = accessWith(['view', 'create', 'edit']);
 export const RECEIPT_APPROVER = BUYER_APPROVER;
 
-export function receiptFixture(options: { payable?: ReceiptPayablePort<unknown>; today?: string } = {}) {
-  const base = purchaseFixture();
+export function receiptFixture(options: { payable?: ReceiptPayablePort<unknown>; today?: string; now?: () => Date } = {}) {
+  const base = purchaseFixture(options.now ? { now: options.now } : {});
   const ledgerRepository = new InMemoryStockLedgerRepository();
   const ledger = new StockLedgerService(ledgerRepository, { today: () => options.today ?? '2027-03-10' });
   for (const scope of [PURCHASE_SCOPE, PURCHASE_OTHER_SCOPE]) {

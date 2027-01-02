@@ -628,6 +628,18 @@ describe('F2-FIX2: catálogo', () => {
     expect(event?.summary).toContain('1 kit');
   });
 
+  it('"só os seus" em produtos: categoria é da empresa inteira, então mudar e excluir são recusados, exista ou não', async () => {
+    const { app } = await buildFixture();
+    const id = (await call(app, 'dono', 'POST', '/api/catalog/categories', { name: 'Grãos' })).body.data.category.id as string;
+    for (const target of [id, '00000000-0000-4000-8000-0000000000ff']) {
+      for (const [method, payload] of [['PATCH', { name: 'Outro nome' }], ['DELETE', undefined]] as const) {
+        const answer = await call(app, 'proprio', method, `/api/catalog/categories/${target}`, payload);
+        expect([answer.status, answer.body.error?.code], method).toEqual([403, 'ACCESS_OWN_ONLY']);
+      }
+    }
+    expect((await call(app, 'dono', 'GET', '/api/catalog/categories')).body.data.items).toEqual([expect.objectContaining({ id, name: 'Grãos' })]);
+  });
+
   it('PATCH e DELETE reconferem o dono com o item travado: dono trocado no meio → 403 ACCESS_OWN_ONLY e nada muda', async () => {
     const { app, repository, store } = await buildFixture();
     const mine = await create(app, { name: 'Meu item' }, 'proprio');
@@ -642,15 +654,15 @@ describe('F2-FIX2: catálogo', () => {
 
     steal();
     const patched = await call(app, 'proprio', 'PATCH', `/api/catalog/items/${mine.id}`, { salePriceCents: 1, version: mine.version });
-    expect(patched.status, JSON.stringify(patched.body)).toBe(403);
-    expect(patched.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(patched.status, JSON.stringify(patched.body)).toBe(404);
+    expect(patched.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect((await original(scopeA, mine.id))?.salePriceCents).toBe(2990);
 
     internals.state.items.get(mine.id)!.item.ownerId = actors.proprio!.id;
     steal();
     const deleted = await call(app, 'proprio', 'DELETE', `/api/catalog/items/${mine.id}`);
-    expect(deleted.status, JSON.stringify(deleted.body)).toBe(403);
-    expect(deleted.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(404);
+    expect(deleted.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(await original(scopeA, mine.id)).not.toBeNull();
     expect(store.rows.map((row) => row.action)).toEqual(['catalog.item.create']);
   });

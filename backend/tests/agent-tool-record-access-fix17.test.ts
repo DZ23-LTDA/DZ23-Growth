@@ -83,9 +83,9 @@ async function setup() {
 }
 
 describe('F1-FIX17 item 2: ferramenta de agente que toca registro decide com o registro', () => {
-  it('vendedor "só os seus" não pede desconto no negócio do colega (403 ACCESS_OWN_ONLY, nada criado)', async () => {
+  it('vendedor "só os seus" não pede desconto no negócio do colega (404, como inexistente, nada criado)', async () => {
     const { service, request, discountOf, colleagueDeal } = await setup();
-    await expect(request(colleagueDeal, 'vendedor-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(request(colleagueDeal, 'vendedor-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') })).toEqual([]);
     expect(await discountOf(colleagueDeal)).toBe(0);
   });
@@ -96,11 +96,11 @@ describe('F1-FIX17 item 2: ferramenta de agente que toca registro decide com o r
     expect(await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') })).toEqual([]);
   });
 
-  it('no próprio negócio o pedido fica aguardando aprovação; outro vendedor não aprova (403) e nada muda', async () => {
+  it('no próprio negócio o pedido fica aguardando aprovação; outro vendedor não aprova (404) e nada muda', async () => {
     const { service, request, discountOf, ownDeal } = await setup();
     const pending = await request(ownDeal, 'vendedor-1', presetAccess('vendedor'));
     expect(pending.status).toBe('pending_approval');
-    await expect(service.approve(scope, pending.id, 'vendedor-3', 'approve-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.approve(scope, pending.id, 'vendedor-3', 'approve-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await discountOf(ownDeal)).toBe(0);
     expect((await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') }))[0]?.status).toBe('pending_approval');
   });

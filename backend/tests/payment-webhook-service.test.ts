@@ -357,11 +357,12 @@ describe('F3-FIX4 (5.1): aviso "pago" com o provedor ainda "ativa" não fica ign
       checkpoint: async () => undefined } as unknown as FinanceJobContext;
     expect(await createPaymentRecheckJob(() => null).run(ctx)).toEqual({ processed: 0, failed: 0 });
     const recheckPending = vi.fn(async () => ({ checked: 3, settled: 1, failed: 1, errors: ['X'] }));
-    const job = createPaymentRecheckJob(() => ({ service: { recheckPending } }));
+    const reapplyRefundNotices = vi.fn(async () => ({ checked: 2, applied: 1, failed: 1, errors: ['Y'] }));
+    const job = createPaymentRecheckJob(() => ({ service: { recheckPending, reapplyRefundNotices } }));
     expect(job).toMatchObject({ name: PAYMENT_RECHECK_JOB, everyMs: 15 * 60 * 1000 });
     expect(PAYMENT_RECHECK_JOB).toBe('cobranca-reconsulta-pagamento');
-    expect(await job.run(ctx)).toEqual({ processed: 3, failed: 1 });
-    expect(recheckPending).toHaveBeenCalledWith(ctx.scope, { checkpoint: ctx.checkpoint });
+    expect(await job.run(ctx)).toEqual({ processed: 5, failed: 2 });
+    for (const call of [recheckPending, reapplyRefundNotices]) expect(call).toHaveBeenCalledWith(ctx.scope, { checkpoint: ctx.checkpoint });
     await expect(createPaymentRecheckJob(() => { throw new Error('PIX_SIMULATOR_FORBIDDEN_IN_PRODUCTION'); }).run(ctx)).rejects.toMatchObject({ code: 'PIX_SIMULATOR_FORBIDDEN_IN_PRODUCTION' });
   });
 

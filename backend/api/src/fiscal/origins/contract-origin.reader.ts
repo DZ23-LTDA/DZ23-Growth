@@ -6,13 +6,14 @@
  * - Só ciclo com a cobrança GERADA e a venda dela confirmada (`CONTRACT_CYCLE_NOT_BILLED` / `SALE_NOT_CONFIRMED`).
  * - Itens e valores: os da venda gerada pela cobrança (o que foi faturado na competência, já com reajuste e desconto).
  * - Data do fato e competência do serviço: o 1º dia da competência (AAAA-MM-01). Dono ("só os seus"): o dono do contrato.
+ * - Quando o servidor gravou: a venda gerada pela cobrança, e não o contrato nem a competência.
  * - Enriquecedores (adendo DEC-69): `enrichers/index.ts` (junção: M5 NFCom e M6 NFGas entregam a linha) acrescentam os
  *   dados do modelo no ciclo (`payload.enrichments[<nome>]`).
  */
 
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { FISCAL_ORIGIN_ENRICHERS } from './enrichers/index.js';
-import { ORIGIN_UUID, assertConfirmedSale, originNotFound, payloadFromSale } from './sale-origin.reader.js';
+import { ORIGIN_UUID, assertConfirmedSale, assertOriginReach, originNotFound, payloadFromSale } from './sale-origin.reader.js';
 import { FiscalOriginError } from './origin.types.js';
 
 import type { FiscalOriginReader, FiscalOriginSnapshot } from '../issuance/fiscal-document.types.js';
@@ -37,6 +38,7 @@ export function createContractOriginReader<Tx>(sources: FiscalOriginSources<Tx>,
       if (!ids) throw originNotFound('A competência do contrato');
       const contract = await sources.contract(tx as Tx, scope, ids.contractId);
       if (!contract) throw originNotFound('O contrato');
+      assertOriginReach(actor, contract.ownerId, () => originNotFound('O contrato'));
       const billing = (await sources.contractBillings(tx as Tx, scope, contract.id)).find((entry) => entry.id.toLowerCase() === ids.cycleId);
       if (!billing) throw originNotFound('A competência do contrato');
       if (billing.status !== 'gerada' || !billing.salesDocumentId) {
@@ -54,13 +56,14 @@ export function createContractOriginReader<Tx>(sources: FiscalOriginSources<Tx>,
       const competenceDate = `${billing.competence}-01`;
       const payload = await payloadFromSale(sources, tx as Tx, scope, sale, {
         label: `Contrato nº ${contract.number} — competência ${billing.competence}`, contractId: contract.id, contractBillingId: billing.id,
-        serviceCompetenceDate: competenceDate, factDate: competenceDate,
+        serviceCompetenceDate: competenceDate, factDate: competenceDate, priceOrigin: { kind: 'contrato_ciclo', id: contractCycleOriginId(contract.id, billing.id) },
       });
       const snapshot: FiscalOriginSnapshot = {
         kind: 'contrato_ciclo',
         id: contractCycleOriginId(contract.id, billing.id),
         ownerUserId: contract.ownerId,
         factDate: competenceDate,
+        recordedAt: sale.createdAt,
         recipientPartyId: sale.partyId,
         referencedDocumentId: null,
         payload: { origin: payload },

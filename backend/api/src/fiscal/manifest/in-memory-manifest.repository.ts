@@ -19,6 +19,7 @@ import type {
   OpenManifestAlert,
 } from './manifest.repository.js';
 import type { ManifestListQuery, ManifestRow, ManifestScope } from './manifest.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 export interface InMemoryManifestSeed {
   establishments?: Record<string, ManifestEmitterSnapshot & ManifestScope>;
@@ -137,10 +138,10 @@ export class InMemoryManifestRepository implements ManifestRepository<unknown> {
     return Boolean(found && same(found, scope));
   }
 
-  async missingParties(_tx: unknown, scope: ManifestScope, ids: readonly string[]): Promise<string[]> {
+  async missingParties(_tx: unknown, scope: ManifestScope, ids: readonly string[], reaches?: PartyReach): Promise<string[]> {
     return ids.filter((id) => {
       const party = this.seed.parties?.[id];
-      return !party || !same(party, scope) || !party.documentValue;
+      return !party || !same(party, scope) || !party.documentValue || reaches?.({ id }) === false;
     });
   }
 

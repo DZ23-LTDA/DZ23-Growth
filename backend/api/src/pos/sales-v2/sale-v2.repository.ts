@@ -13,10 +13,13 @@ import { ShiftService, postgresShiftBackend } from '../shifts/index.js';
 import { PostgresTefRepository, lockApprovedTefForSale, linkTefToSale } from '../tef/index.js';
 import { SaleV2Error } from './sale-v2.types.js';
 
+import type { PartyRole } from '../../parties/parties.types.js';
+import type { ReachableParty } from '../../parties/party-reach.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { LedgerSqlClient, PostOptions, PostedMovement, StockMovementRequest, StoredMovementRow } from '../../inventory/ledger/index.js';
 import type { CardMethod, CardTransactionRow } from '../tef/index.js';
 import type { PosPaymentMethod } from '../pos.types.js';
+import type { SaleTaxesOnTop } from '../../sales/sale-price.port.js';
 import type { PosSaleV2Line, PosSaleV2Payment, PosSaleV2Status, SaleV2Scope } from './sale-v2.types.js';
 
 /**
@@ -91,10 +94,13 @@ export interface NewSaleV2 {
   discountCents: number;
   totalCents: number;
   changeCents: number;
-  items: Array<Omit<PosSaleV2Line, 'totalCents'>>;
+  items: Array<Omit<PosSaleV2Line, 'totalCents'> & { kitComponents: KitComposition }>;
   payments: PosSaleV2Payment[];
   actorId: string;
 }
+
+/** A composição do kit na hora da venda (`null` no que não é kit): a margem do mês não muda quando o cadastro do kit muda. */
+export type KitComposition = ReadonlyArray<{ productId: string; factor4: number }> | null;
 
 export type ClaimResult = { kind: 'claimed'; claimId: string } | { kind: 'existing'; fingerprint: string | null; saleId: string | null } | { kind: 'invisible' };
 
@@ -134,6 +140,8 @@ export interface FinanceInput {
   total: number;
   actorId: string;
   clientId: string | null;
+  /** R27: tributo dentro do preço, para o título já nascer separado (`null` = nada a separar, ou a conta não ficou pronta a tempo). */
+  taxes?: SaleTaxesOnTop | null;
 }
 
 export interface SaleV2Repository<Tx> {
@@ -143,7 +151,7 @@ export interface SaleV2Repository<Tx> {
   /** SEG-13: limite de desconto da empresa em pontos-base (o mesmo das Vendas); sem configuração, 10 000 (sem limite). */
   maxDiscountBp(tx: Tx, scope: SaleV2Scope): Promise<number>;
   /** FIX-O13C (H-01): a pessoa (cadastro) existe nesta empresa e não foi excluída — o cliente da venda é o id dela, nunca texto livre. */
-  partyExists(tx: Tx, scope: SaleV2Scope, partyId: string): Promise<boolean>;
+  findParty(tx: Tx, scope: SaleV2Scope, partyId: string): Promise<ReachableParty | null>;
   /** `update` só no cancelamento com dinheiro a devolver: o turno da venda é travado uma vez, sem subir de FOR SHARE para FOR UPDATE. */
   shift(tx: Tx, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null>;
   /** Reivindica a chave (`INSERT … ON CONFLICT` com o alvo do índice da unidade ou da empresa): a única espera é a de outra transação com a MESMA chave. */
@@ -275,12 +283,12 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
     return Number(result.rows[0]?.max_discount_bp ?? 10_000);
   }
 
-  async partyExists(tx: DatabaseTransaction, scope: SaleV2Scope, partyId: string): Promise<boolean> {
-    if (!isUuid(partyId)) return false;
-    const result = await tx.execute(sql`
-      SELECT 1 FROM public.parties AS p
+  async findParty(tx: DatabaseTransaction, scope: SaleV2Scope, partyId: string): Promise<ReachableParty | null> {
+    if (!isUuid(partyId)) return null;
+    const result = await tx.execute<{ id: string; ownerId: string; roles: PartyRole[] }>(sql`
+      SELECT p.id::text AS id, p.owner_id AS "ownerId", p.roles FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${partyId.toLowerCase()}::uuid AND p.deleted_at IS NULL`);
-    return result.rows.length > 0;
+    return result.rows[0] ?? null;
   }
 
   async shift(tx: DatabaseTransaction, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null> {
@@ -342,9 +350,10 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
     for (const [index, item] of sale.items.entries()) {
       await tx.execute(sql`
         INSERT INTO public.pos_sale_items (id, tenant_id, company_id, sale_id, product_id, name, unit_price_cents, quantity, discount_cents,
-          lot_id, price_divergence_cents, stock_pending, created_at)
+          lot_id, price_divergence_cents, stock_pending, kit_components, created_at)
         VALUES (${positionalId(index)}::uuid, ${scope.tenantId}, ${scope.companyId}, ${sale.id}::uuid, ${item.productId}, ${item.name}, ${item.unitPriceCents},
-          ${quantityToDecimalString(item.qtyMilli)}::numeric, ${item.discountCents}, ${item.lotId}::uuid, ${item.priceDivergenceCents}, ${item.stockPending}, now())`);
+          ${quantityToDecimalString(item.qtyMilli)}::numeric, ${item.discountCents}, ${item.lotId}::uuid, ${item.priceDivergenceCents}, ${item.stockPending},
+          ${item.kitComponents === null ? null : JSON.stringify(item.kitComponents)}::jsonb, now())`);
     }
     for (const [index, payment] of sale.payments.entries()) {
       await tx.execute(sql`
@@ -478,6 +487,7 @@ export function postgresSaleV2Effects(database: DatabaseService): SaleV2Effects<
     recordFinance: (tx, input) => finance.recordSale({
       db: tx, tenantId: input.scope.tenantId, companyId: input.scope.companyId, ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
       saleId: input.saleId, effectKey: input.effectKey, payments: input.payments, total: input.total, actorId: input.actorId, clientId: input.clientId ?? undefined,
+      taxes: input.taxes ?? null,
     }),
     reverseFinance: (tx, input) => finance.reverseSale({
       db: tx, tenantId: input.scope.tenantId, companyId: input.scope.companyId, ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),

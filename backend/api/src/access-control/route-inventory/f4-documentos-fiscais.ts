@@ -23,6 +23,8 @@ export const fiscalDocumentsRouteAccess: RouteAccessFragment = {
     'GET /api/fiscal/v2/documents/:id/calculation': deny([['fiscal', 'view']],
       `F4-SRV-TELAS: impostos por item e fonte de cada alíquota, do snapshot do cálculo da própria nota. ${OWN}`),
     'POST /api/fiscal/v2/documents/:id/refresh': deny([['fiscal', 'edit']], 'F4-D4: reconsulta no provedor que emitiu; nunca reenvia.'),
+    'POST /api/fiscal/v2/documents/:id/authority-divergences/review': deny([['fiscal', 'edit']],
+      'F4-102: marca como conferida a diferença entre o valor do DZ23 e o da autoridade; não muda a nota nem o financeiro.'),
     'POST /api/fiscal/v2/documents/:id/retry': deny([['fiscal', 'create']],
       'F4-D4 (ONB-021): nova tentativa só de rejeitada, denegada ou erro de envio; referência nova com substitui_referencia.'),
   },

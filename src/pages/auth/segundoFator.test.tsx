@@ -61,7 +61,7 @@ describe("redefinição de senha com segundo fator", () => {
 
     await actor.click(await screen.findByRole("button", { name: "Não fui eu que liguei esta verificação" }));
 
-    expect(await screen.findByText(/Pedido registrado/u)).toBeInTheDocument();
+    expect(await screen.findByText(/Pedido registrado.*se passarem 7 dias sem resposta, peça de novo/u)).toBeInTheDocument();
     expect(post).toHaveBeenLastCalledWith("/api/auth/second-factor-requests", { resetToken: "link-do-email" }, expect.anything());
     expect(screen.queryByText("Tela de entrada")).not.toBeInTheDocument();
   });
@@ -100,7 +100,7 @@ describe("redefinição de senha com segundo fator", () => {
       expect(await screen.findByText("Reativada")).toBeInTheDocument();
       expect(startAuthentication).toHaveBeenCalledWith({ optionsJSON: { challenge: "s" } });
       expect(post).toHaveBeenLastCalledWith("/api/auth/passkeys/review/verify", { ticket: "bilhete", passkeyId: "p1", response: { id: "credencial" } }, expect.anything());
-      await actor.click(screen.getByRole("button", { name: "Concluir e remover a chave que sobrou" }));
+      await actor.click(screen.getByRole("button", { name: "Concluir sem a chave que sobrou" }));
       expect(await screen.findByText("Tela de entrada")).toBeInTheDocument();
       expect(post).toHaveBeenLastCalledWith("/api/auth/passkeys/review/finish", { ticket: "bilhete" }, expect.anything());
     });
@@ -111,7 +111,7 @@ describe("redefinição de senha com segundo fator", () => {
       const actor = await submitPassword();
       await actor.click(await screen.findByRole("button", { name: "Reativar Notebook" }));
       expect(await screen.findByRole("alert")).toHaveTextContent(/Nada mudou/u);
-      expect(screen.getByRole("button", { name: "Concluir e remover as 2 que sobraram" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Concluir sem as 2 que sobraram" })).toBeEnabled();
       await actor.click(screen.getByRole("button", { name: "Decidir depois" }));
       expect(await screen.findByText("Tela de entrada")).toBeInTheDocument();
       expect(post).toHaveBeenCalledTimes(2);
@@ -120,7 +120,7 @@ describe("redefinição de senha com segundo fator", () => {
     it("prazo acabado: diz onde continuar e só deixa entrar", async () => {
       post.mockResolvedValueOnce(reset()).mockRejectedValueOnce(refused("PASSKEY_REVIEW_EXPIRED", 410));
       const actor = await submitPassword();
-      await actor.click(await screen.findByRole("button", { name: "Concluir e remover as 2 que sobraram" }));
+      await actor.click(await screen.findByRole("button", { name: "Concluir sem as 2 que sobraram" }));
       expect(await screen.findByRole("alert")).toHaveTextContent(/Configurações, Segurança/u);
       expect(screen.queryByRole("button", { name: /Concluir/u })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Reativar Celular" })).toBeDisabled();
@@ -136,13 +136,37 @@ describe("redefinição de senha com segundo fator", () => {
     });
   });
 
-  it("Perdi meu aparelho pede a revisão com o link do e-mail, sem trocar a senha", async () => {
-    post.mockResolvedValueOnce({ data: { accepted: true } });
-    render(<MemoryRouter initialEntries={["/auth/reset?token=link-do-email"]}><ResetPasswordPage /></MemoryRouter>);
-    const actor = userEvent.setup();
-    await actor.click(screen.getByRole("button", { name: "Perdi meu aparelho" }));
-    await actor.click(screen.getByRole("button", { name: "Pedir a revisão da minha conta" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Pedido registrado");
-    expect(post).toHaveBeenCalledExactlyOnceWith("/api/auth/second-factor-requests", { resetToken: "link-do-email" }, expect.anything());
+  describe("Perdi meu aparelho", () => {
+    async function ask(password?: string) {
+      render(<MemoryRouter initialEntries={["/auth/reset?token=link-do-email"]}><ResetPasswordPage /></MemoryRouter>);
+      const actor = userEvent.setup();
+      await actor.click(screen.getByRole("button", { name: "Perdi meu aparelho" }));
+      if (password) await actor.type(screen.getByLabelText("Senha atual (se você lembra)"), password);
+      await actor.click(screen.getByRole("button", { name: "Recuperar o acesso" }));
+    }
+
+    it("com a senha atual, diz a partir de quando a própria pessoa conclui; nada é liberado na hora", async () => {
+      post.mockResolvedValueOnce({ data: { accepted: true, waitUntil: "2027-01-04T15:00:00.000Z" } });
+      await ask("Senha#Atual2026");
+      const answer = await screen.findByRole("status");
+      expect(answer).toHaveTextContent(/A partir de 04\/01\/2027/u);
+      expect(answer).toHaveTextContent(/Os donos da empresa foram avisados/u);
+      expect(post).toHaveBeenCalledExactlyOnceWith("/api/auth/second-factor-requests", { resetToken: "link-do-email", currentPassword: "Senha#Atual2026" }, expect.anything());
+      await expectNoAxeViolations(document.body);
+    });
+
+    it("sem a senha, o pedido espera quem confere", async () => {
+      post.mockResolvedValueOnce({ data: { accepted: true, waitUntil: null } });
+      await ask();
+      expect(await screen.findByRole("status")).toHaveTextContent(/dono da empresa ou a administração do DZ23 vai conferir/u);
+      expect(post).toHaveBeenCalledExactlyOnceWith("/api/auth/second-factor-requests", { resetToken: "link-do-email" }, expect.anything());
+    });
+
+    it("senha errada não registra pedido", async () => {
+      post.mockRejectedValueOnce(refused("AUTH_PASSWORD_CURRENT_INVALID", 400));
+      await ask("errada");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/senha atual não confere/u);
+      expect(screen.queryByRole("status")).toBeNull();
+    });
   });
 });

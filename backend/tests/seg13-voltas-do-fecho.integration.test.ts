@@ -70,6 +70,12 @@ describeWithDatabase('SEG-13: voltas das migrações do fecho', () => {
     await admin.query("UPDATE public.tenant_memberships SET status = 'revoked' WHERE id = $1", [id]);
   }
 
+  async function changedRole(): Promise<void> {
+    const id = randomUUID();
+    await admin.query("INSERT INTO public.tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, 'manager', 'active')", [id, tenant, randomUUID()]);
+    await admin.query("UPDATE public.tenant_memberships SET role = 'viewer' WHERE id = $1", [id]);
+  }
+
   async function received(): Promise<void> {
     const id = randomUUID();
     await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at)
@@ -95,6 +101,7 @@ describeWithDatabase('SEG-13: voltas das migrações do fecho', () => {
     ['20261229000900_seg_eliminacao_texto_da_equipe', 'DZ23_SEG_TEXTO_DOWN_DATA', purged('team_chat_text')],
     ['20261229000910_seg_registro_de_acessos', 'DZ23_SEG_ACESSOS_DOWN_DATA', leftCompany],
     ['20261229000940_seg_chave_de_api_espera_o_dono', 'DZ23_SEG_CHAVE_DOWN_DATA', waitingKey],
+    ['20261229000960_seg_registro_de_papeis', 'DZ23_SEG_PAPEIS_DOWN_DATA', changedRole],
   ] as const)('%s: passa sem nada a perder e recusa quando há', async (name, code, fill) => {
     await admin.query('SAVEPOINT vazio');
     await admin.query(down(name));

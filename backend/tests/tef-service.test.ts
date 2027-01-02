@@ -355,14 +355,14 @@ describe('F5-D4: serviço da maquininha (TEF)', () => {
     expect(await service.list(SCOPE, { ownerId: null })).toEqual([]);
   });
 
-  it('"só os seus" pelo dono do turno: turno alheio → 403 ACCESS_OWN_ONLY; a lista vem só com os próprios', async () => {
+  it('"só os seus" pelo dono do turno: turno alheio → 404, como inexistente; a lista vem só com os próprios', async () => {
     const { service, ctx } = setup();
     const own = await service.start(ctx({ ownOnly: true }), charge(1_000, { cartRef: 'carrinho-proprio' }), key());
     const denied = await errorOf(service.start(ctx({ ownOnly: true }), charge(1_000, { shiftId: SHIFT_OF_OTHER, terminalId: TERMINAL_2 }), key()));
-    expect([denied.statusCode, denied.code]).toEqual([403, 'ACCESS_OWN_ONLY']);
+    expect([denied.statusCode, denied.code]).toEqual([404, expect.stringMatching(/_NOT_FOUND$/u)]);
     const others = await service.start(ctx({ actorId: 'operador-2' }), charge(1_000, { shiftId: SHIFT_OF_OTHER, terminalId: TERMINAL_2, cartRef: 'carrinho-alheio' }), key());
-    expect((await errorOf(service.get(SCOPE, others.transaction.id, OPERATOR))).code).toBe('ACCESS_OWN_ONLY');
-    expect((await errorOf(service.check(ctx({ ownOnly: true }), others.transaction.id))).code).toBe('ACCESS_OWN_ONLY');
+    expect((await errorOf(service.get(SCOPE, others.transaction.id, OPERATOR))).code).toMatch(/_NOT_FOUND$/u);
+    expect((await errorOf(service.check(ctx({ ownOnly: true }), others.transaction.id))).code).toMatch(/_NOT_FOUND$/u);
     expect((await service.list(SCOPE, { ownerId: OPERATOR })).map((item) => item.id)).toEqual([own.transaction.id]);
     expect((await service.list(SCOPE, { ownerId: null })).map((item) => item.id).sort()).toEqual([own.transaction.id, others.transaction.id].sort());
   });
@@ -512,7 +512,7 @@ describe('F5-D4: rotas da maquininha (TEF)', () => {
     expect([refused.statusCode, errorCode(refused.body)]).toEqual([409, 'POS_TEF_NOT_CONNECTED']);
   });
 
-  it('operador "só os seus" cobra no próprio turno; no turno alheio → 403 ACCESS_OWN_ONLY', async () => {
+  it('operador "só os seus" cobra no próprio turno; no turno alheio → 404, como inexistente', async () => {
     const own: EffectiveAccess = {
       profileId: 'test:caixa', profileName: 'Caixa só os seus', isOwner: false,
       grants: [{ resource: 'pos', actions: ['view', 'create', 'edit'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
@@ -525,6 +525,6 @@ describe('F5-D4: rotas da maquininha (TEF)', () => {
     const theirs = await send(OPERATOR, 'POST', '/api/pos/v2/tef/transactions', {
       idempotencyKey: key(), terminalId: TERMINAL_2, shiftId: SHIFT_OF_OTHER, cartRef: 'carrinho-op-2', method: 'debito', amountCents: 2_000,
     });
-    expect([theirs.statusCode, errorCode(theirs.body)]).toEqual([403, 'ACCESS_OWN_ONLY']);
+    expect([theirs.statusCode, errorCode(theirs.body)]).toEqual([404, expect.stringMatching(/_NOT_FOUND$/u)]);
   });
 });

@@ -24,6 +24,7 @@
  * exportação, não incidência) sem campo no documento; despesas acessórias rateadas no serviço (a DPS não tem o campo).
  */
 import {
+  approximateTotalOf,
   identificationOf,
   invalidDocument,
   linesOf,
@@ -84,6 +85,8 @@ export interface NfseView {
     pisCofins: null | { cst: string; baseCents: number; pisRatePpm: number; cofinsRatePpm: number; pisCents: number; cofinsCents: number };
     withheld: { pisCents: number; cofinsCents: number; csllCents: number; irrfCents: number; inssCents: number };
     retPisCofins: '0' | '3' | '4' | '5' | '6' | '7' | '8' | '9';
+    /** Lei 12.741/2012 (`vTotTrib`); `null` = sem tabela vigente. */
+    approximateTaxes: { federalCents: number; stateCents: number; cityCents: number } | null;
   };
   ibsCbs: null | { cst: string; cClassTrib: string; indFinal: '0' | '1'; cIndOp: string | null };
   conference: Record<string, number>;
@@ -241,6 +244,7 @@ export function nfseViewOf(doc: Dz23FiscalDocument, model: 'nfse' | 'nfse_nacion
       pisCofins,
       withheld: retained,
       retPisCofins: retentionCode(retained.pisCents > 0, retained.cofinsCents > 0, retained.csllCents > 0),
+      approximateTaxes: approximateTotalOf(doc),
     },
     ibsCbs: reform ? { cst: reform.cst, cClassTrib: reform.cClassTrib, indFinal: doc.destinatario.consumidorFinal ? '1' : '0', cIndOp: indOp } : null,
     conference: { vBC_cents: issBase, ...(charged ? { vISSQN_cents: issValue } : {}) },

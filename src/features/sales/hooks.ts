@@ -143,7 +143,7 @@ export function useCreateContract() {
 
 export function useActivateContract() {
   const invalidate = useInvalidateSales();
-  return useMutation({ mutationFn: (input: { id: string; version: string }) => activateContract(input.id, input.version), onSuccess: () => invalidate() });
+  return useMutation({ mutationFn: (input: { id: string; version: string; expectedTotalCents?: number }) => (input.expectedTotalCents === undefined ? activateContract(input.id, input.version) : activateContract(input.id, input.version, input.expectedTotalCents)), onSuccess: () => invalidate() });
 }
 
 export function useCreateCustomerQuick() {

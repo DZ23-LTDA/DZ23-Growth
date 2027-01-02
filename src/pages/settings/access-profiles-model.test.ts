@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { ACCESS_RESOURCES } from "../../../backend/shared/src/access-control";
+import { ACCESS_ACTIONS, ACCESS_RESOURCES, COMPANY_WIDE_RESOURCES, supportsOwnOnly } from "../../../backend/shared/src/access-control";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
   RESOURCE_DESCRIPTIONS,
   RESOURCE_LABELS,
+  closedByOwnOnly,
   draftFromProfile,
   duplicateDraft,
   emptyDraft,
   explainAccessProfileError,
   previewVisibleScreens,
+  resolveClosedArea,
   toggleAction,
   toggleOwnOnly,
   toInput,
@@ -19,6 +21,29 @@ import {
 function serverError(httpStatus: number, serverCode: string, message = "mensagem do servidor"): ApiError {
   return new ApiError({ code: httpStatus === 403 ? "forbidden" : "conflict", httpStatus, message, details: { serverCode } });
 }
+
+describe("\"só os próprios\" nas áreas da empresa inteira", () => {
+  it("a marca antiga fecha a área em toda área da empresa inteira, e só nelas", () => {
+    for (const resource of ACCESS_RESOURCES) {
+      const marked = closedByOwnOnly([{ resource, actions: [...ACCESS_ACTIONS], ownOnly: true }]);
+      expect(marked, resource).toEqual(supportsOwnOnly(resource) ? [] : [resource]);
+      expect(closedByOwnOnly([{ resource, actions: [...ACCESS_ACTIONS], ownOnly: false }]), resource).toEqual([]);
+    }
+    for (const area of ["payment_batches", "reconciliation", "bank_accounts", "users"] as const) expect(COMPANY_WIDE_RESOURCES).toContain(area);
+  });
+
+  it("a prévia não mostra tela de área fechada, e quem administra escolhe liberar tudo ou tirar", () => {
+    const draft = { ...emptyDraft(), name: "Antigo", grants: { payment_batches: { actions: ["view" as const, "create" as const], ownOnly: true } } };
+    const open = { ...draft, grants: { payment_batches: { ...draft.grants.payment_batches, ownOnly: false } } };
+    expect(previewVisibleScreens(draft).screens.length).toBeLessThan(previewVisibleScreens(open).screens.length);
+    expect(toInput(resolveClosedArea(draft, "payment_batches", "all")).grants).toEqual([{ resource: "payment_batches", actions: ["view", "create"], ownOnly: false }]);
+    expect(toInput(resolveClosedArea(draft, "payment_batches", "none")).grants).toEqual([]);
+  });
+
+  it("a recusa do servidor vira frase simples", () => {
+    expect(explainAccessProfileError(serverError(400, "ACCESS_OWN_ONLY_UNSUPPORTED")).reason).toMatch(/empresa inteira/u);
+  });
+});
 
 describe("rótulos", () => {
   it("todo recurso do servidor tem nome em português", () => {

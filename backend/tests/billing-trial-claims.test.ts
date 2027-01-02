@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   BillingProvisioningService,
   BillingService,
+  ConsentOriginRecorder,
   InMemoryBillingProvisioningRepository,
   InMemoryBillingRepository,
   InMemoryTrialClaimRepository,
   NullProvisioningEmailSender,
   TrialClaimService,
   TrialHasher,
+  browserSummary,
   createBillingPlansFromEnv,
 } from '../api/src/billing/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
@@ -17,7 +19,7 @@ import { buildTestApp } from './helpers/app.js';
 import { validEnv } from './helpers/env.js';
 import { STRIPE_TEST_SECRET, avisar } from './helpers/billing-stripe-events.js';
 
-import type { PublicCheckoutSessionInput } from '../api/src/billing/index.js';
+import type { ConsentOrigin, PublicCheckoutSessionInput } from '../api/src/billing/index.js';
 
 /*
  * Um teste por pessoa e por empresa. Tudo pela rota HTTP real; o código chega por um carteiro falso.
@@ -43,16 +45,18 @@ function cpf(numero: number): string {
   return `${base}${primeiro}${digito(`${base}${primeiro}`)}`;
 }
 
-async function abrir(options: { correio?: boolean; semLimite?: string[]; env?: Record<string, string> } = {}) {
+async function abrir(options: { correio?: boolean; aceiteForaDoAr?: boolean; semLimite?: string[]; env?: Record<string, string> } = {}) {
   const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
   const repository = new InMemoryBillingRepository({ plans, subscriptions: [] });
   const claims = new InMemoryTrialClaimRepository();
   const cartas: Array<{ to: string; code: string }> = [];
   const sessoes: PublicCheckoutSessionInput[] = [];
+  const origens: ConsentOrigin[] = [];
   let agora = Date.now();
   const contas = new InMemoryBillingProvisioningRepository();
   const provisioning = new BillingProvisioningService({
     repository: contas, billingRepository: repository, passwordVerifier: {} as never, emailSender: new NullProvisioningEmailSender(), appPublicUrl: ORIGEM,
+    consentOrigins: new ConsentOriginRecorder({ save: async (origem) => { if (options.aceiteForaDoAr) throw new Error('sem banco'); origens.push(origem); } }, 'chave-de-teste-com-mais-de-32-caracteres'),
     trialClaims: new TrialClaimService({
       repository: claims, hasher: new TrialHasher('chave-de-teste-com-mais-de-32-caracteres'), now: () => new Date(agora),
       ...(options.semLimite ? { exemptDomains: options.semLimite } : {}),
@@ -98,13 +102,47 @@ async function abrir(options: { correio?: boolean; semLimite?: string[]; env?: R
       } },
     });
   };
-  return { app, claims, cartas, sessoes, contas, repository, pedirCodigo, contratar, testar, confirmar, avancar: (ms: number) => { agora += ms; } };
+  return { app, claims, cartas, sessoes, origens, contas, repository, pedirCodigo, contratar, testar, confirmar, avancar: (ms: number) => { agora += ms; } };
 }
 
 const codigo = (response: { json(): unknown }) => {
   const body = response.json() as { code?: string; error?: { code?: string } };
   return body.code ?? body.error?.code;
 };
+
+describe('origem do aceite dos termos', () => {
+  const AGENTE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+
+  it('com e sem teste grátis: uma linha por sessão, com o mínimo de dado, e nada dela vai para a Stripe', async () => {
+    const t = await abrir();
+    expect((await t.testar('dona@exemplo-um.com.br', cpf(900), '198.51.100.23', { 'user-agent': AGENTE })).statusCode).toBe(200);
+    expect((await t.contratar('dona@exemplo-dois.com.br', { trial: false }, '198.51.100.23', { 'user-agent': AGENTE })).statusCode).toBe(200);
+    expect(t.origens.map((origem) => origem.checkoutSessionId)).toEqual(['cs_1', 'cs_2']);
+    for (const origem of t.origens) {
+      expect(origem).toMatchObject({ termsVersion: LEGAL_DOCUMENT_VERSIONS.terms, privacyVersion: LEGAL_DOCUMENT_VERSIONS.privacy, browser: 'Safari 18 no iOS', ipHmac: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+      expect(JSON.stringify(origem)).not.toMatch(/198\.51|Mozilla|@/u);
+    }
+    expect(JSON.stringify(t.sessoes)).not.toMatch(/198\.51|Mozilla|Safari|ipHmac|browser/u);
+  });
+
+  it('sem conseguir guardar a origem, a pessoa não recebe o endereço de pagamento e o teste grátis continua livre', async () => {
+    const t = await abrir({ aceiteForaDoAr: true });
+    for (const response of [await t.contratar('dona@exemplo-um.com.br', { trial: false }), await t.testar('dona@exemplo-dois.com.br', cpf(901))]) {
+      expect(response.statusCode).toBeGreaterThanOrEqual(500);
+      expect(response.body).not.toContain('checkout.stripe.test');
+    }
+  });
+
+  it('o navegador vira palavras de uma lista fechada, seja qual for o texto recebido', () => {
+    expect(browserSummary('Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0')).toBe('Edge 131 no Windows');
+    expect(browserSummary('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0')).toBe('Firefox 130 no Linux');
+    expect(browserSummary(undefined)).toBe('Navegador não identificado');
+    for (let i = 0; i < 500; i += 1) {
+      const text = Array.from({ length: 1 + (i % 60) }, (_, at) => String.fromCharCode(32 + ((i * 31 + at * 17) % 95))).join('') + ' Chrome/99999999 <b>dona@exemplo.test</b>';
+      expect(browserSummary(text)).toMatch(/^(?:Navegador não identificado|[A-Za-z ]{4,20} \d{1,4})(?: no [A-Za-z]{3,10})?$/u);
+    }
+  });
+});
 
 const LIMITE = [409, 'BILLING_TRIAL_LIMIT_REACHED'];
 const HORA_MS = 3_600_000;

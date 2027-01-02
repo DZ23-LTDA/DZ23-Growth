@@ -282,20 +282,21 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
 
   it('envelope: métricas do catálogo com base emissão, colunas tipadas e o catálogo inteiro válido', async () => {
     const result = await execute();
-    expect(result.metrics).toEqual(['faturamento', 'devolucoes_vendas', 'faturamento_liquido_devolucoes', 'vendas_quantidade', 'ticket_medio']);
-    expect(result.metricBases).toEqual({ faturamento: 'emissao', devolucoes_vendas: 'emissao', faturamento_liquido_devolucoes: 'emissao', vendas_quantidade: 'emissao', ticket_medio: 'emissao' });
+    expect(result.metrics).toEqual(['faturamento', 'total_cobrado', 'devolucoes_vendas', 'faturamento_liquido_devolucoes', 'vendas_quantidade', 'ticket_medio']);
+    expect(result.metricBases).toEqual({ faturamento: 'emissao', total_cobrado: 'emissao', devolucoes_vendas: 'emissao', faturamento_liquido_devolucoes: 'emissao', vendas_quantidade: 'emissao', ticket_medio: 'emissao' });
     expect(result.columns.map((column) => [column.key, column.kind])).toEqual([['rotulo', 'texto'], ['canal', 'texto'], ['vendas', 'inteiro'], ['faturamentoCents', 'centavos'],
       ['devolucoesCents', 'centavos'], ['faturamentoLiquidoCents', 'centavos']]);
     expect(validateCatalog([...METRIC_CATALOG.filter((metric) => !SALES_METRICS.some((own) => own.key === metric.key)), ...SALES_METRICS])).toEqual([]);
     expect(() => assertLibrary([salesReport as unknown as AnyLibraryReport])).not.toThrow();
   });
 
-  it('salesBaseExcludingMirrors: base do canal Vendas para o construtor — confirmada, não apagada e origem diferente de pdv', () => {
+  it('salesBaseExcludingMirrors: base do canal Vendas para o construtor — confirmada, não apagada e sem o espelho do caixa; a venda nascida de orçamento do caixa conta', () => {
     const query = new PgDialect().sqlToQuery(salesBaseExcludingMirrors({ tenantId: TENANT, companyId: COMPANY }, 'doc'));
     expect(query.sql).toContain('doc.kind = \'venda\'');
     expect(query.sql).toContain('doc.status = \'confirmada\'');
     expect(query.sql).toContain('doc.deleted_at IS NULL');
     expect(query.sql).toContain('doc.origin <>');
+    expect(query.sql).toContain('doc.source_document_id IS NOT NULL');
     expect(query.params).toEqual([TENANT, COMPANY, 'pdv']);
     expect(() => salesBaseExcludingMirrors({ tenantId: TENANT, companyId: COMPANY }, 's; DROP TABLE x')).toThrow('REPORT_SALES_ALIAS_INVALID');
   });

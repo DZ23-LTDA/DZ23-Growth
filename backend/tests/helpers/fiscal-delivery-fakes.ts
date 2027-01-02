@@ -60,6 +60,8 @@ export interface DeliveryEnvOptions {
   environment?: FiscalEnvironment;
   owners?: Record<string, string>;
   scope?: { tenantId: string; companyId: string };
+  /** Fuso do estabelecimento (padrão: São Paulo). */
+  timeZone?: string;
 }
 
 export async function deliveryEnv(options: DeliveryEnvOptions = {}) {
@@ -105,7 +107,7 @@ export async function deliveryEnv(options: DeliveryEnvOptions = {}) {
 
   const deliveryBackend = inMemoryFiscalDeliveryBackend({
     issuance: issuanceBackend, archive: archiveBackend,
-    establishments: { [SINTETICO_EST]: { name: 'Empresa SINTETICO Ltda', cnpj: SINTETICO_CNPJ } },
+    establishments: { [SINTETICO_EST]: { name: 'Empresa SINTETICO Ltda', cnpj: SINTETICO_CNPJ, timeZone: options.timeZone ?? 'America/Sao_Paulo' } },
   });
   const channel = new InMemoryMessageChannel('email');
   const logs: Array<{ level: string; payload: Record<string, unknown>; message: string }> = [];

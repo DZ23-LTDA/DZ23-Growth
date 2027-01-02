@@ -195,11 +195,11 @@ describeWithDatabase('FIX-GUARDA-19: guarda das classes 19 e 20 e autor do expur
     expect(await snapshot()).toEqual(before);
   });
 
-  it('a tabela tem as classes 19 (v1 e v2), 20 e 21 iguais ao catálogo', async () => {
+  it('a tabela tem as classes 19 (v1 e v2), 20, 21 e 22 iguais ao catálogo', async () => {
     const rows = (await admin.query(`SELECT policy_class AS "policyClass", class_number AS "classNumber", version, title, reference_fact AS "referenceFact", rule, amount,
         follows_linked AS "followsLinked", extended_hold AS "extendedHold", legal_basis AS "legalBasis", after_period AS "afterPeriod", value_origin AS "valueOrigin", a_validar AS "aValidar"
       FROM public.privacy_retention_policies WHERE class_number >= 19 ORDER BY class_number, version`)).rows;
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     expect(rows).toEqual(RETENTION_POLICIES.filter((policy) => policy.classNumber >= 19).map((policy) => ({ ...policy })));
   });
 

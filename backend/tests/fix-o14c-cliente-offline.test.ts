@@ -44,6 +44,28 @@ describe('FIX-O14C: cliente desconhecido na venda offline', () => {
     expect(env.sales.get(none.saleId!)!.clientId).toBeNull();
   });
 
+  it('R27: cliente órgão público sem internet: a venda paga entra, com o conflito à vista e o que fazer; a repetição devolve o mesmo', async () => {
+    const perguntas: string[] = [];
+    const recusa = { code: 'PUBLIC_BUYER_UNSUPPORTED' as const, message: 'O cliente é órgão público.', nextStep: 'Combine com o contador.' };
+    const env = fakeOfflineSync({ buyerRefusal: async (_scope, partyId, at) => { perguntas.push(` ${at.toISOString()}`); return recusa; } });
+    await env.register();
+    const input = env.sale({ clientId: CLIENTE });
+    const first = await env.service.submit(env.ctx(), env.deviceId, input);
+    expect(first).toMatchObject({ state: 'aceita', conflicts: [{ kind: 'comprador_publico', ...recusa }] });
+    expect(env.sales.get(first.saleId!)!.clientId).toBe(CLIENTE.toLowerCase());
+    expect((await env.service.submit(env.ctx(), env.deviceId, input)).conflicts).toEqual(first.conflicts);
+    // O dia é o da venda; sem cliente não há pergunta.
+    expect(perguntas).toEqual([` ${input.offline.soldAt}`]);
+    await env.service.submit(env.ctx(), env.deviceId, env.sale());
+    expect(perguntas).toHaveLength(1);
+  });
+
+  it('R27: a pergunta falhou: a venda paga entra do mesmo jeito', async () => {
+    const env = fakeOfflineSync({ buyerRefusal: async () => { throw new Error('fora do ar'); } });
+    await env.register();
+    expect(await env.service.submit(env.ctx(), env.deviceId, env.sale({ clientId: CLIENTE }))).toMatchObject({ state: 'aceita', conflicts: [] });
+  });
+
   it('o aviso do cliente convive com os outros (preço) e a repetição devolve a mesma resposta', async () => {
     const env = fakeOfflineSync();
     await env.register();

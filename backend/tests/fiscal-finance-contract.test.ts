@@ -12,6 +12,7 @@ import {
   withSettlementEffects,
 } from '../api/src/fiscal/settlement/index.js';
 import { FINANCIAL_EFFECT_ENVIRONMENTS, generatesFinancialEffect } from '../api/src/fiscal/issuance/financial-effects.js';
+import { noReturnRequests } from './helpers/fiscal-return-harness.js';
 import { fiscalFinanceFixture } from './helpers/fiscal-finance-fixture.js';
 
 import type { FiscalAccountingPort, FiscalDocumentFact } from '../api/src/accounting-events/index.js';
@@ -41,6 +42,8 @@ function harness() {
   const calculations = new Map<string, unknown>();
   const service = new SettlementLinkService({
     fiscal: store.fiscal, links: store.links, finance: fx.withholding,
+    returns: { undoReturn: async () => ({ reversedCents: 0, cancelledCreditCents: 0, usedCreditCents: 0, blockedCents: 0 }) },
+    stock: { undoReturn: async () => ({ undone: 0, pending: 0 }) },
     calculations: { get: async (_tx, _scope, id) => (calculations.has(id) ? { result: calculations.get(id) } : null) },
   });
   const accounting = withSettlementEffects(noopRecorder, service);
@@ -120,6 +123,19 @@ describe('F4-H4: contrato F3↔F4 na autorização e no cancelamento', () => {
     expect(h.fx.events.all(scope).filter((event) => event.type === 'finance.withholding.reversed')).toHaveLength(1);
   });
 
+  it('a porta contábil recebe a data do título da venda, com ou sem retenção, para tudo sair no mesmo mês (R-DIN-06)', async () => {
+    const h = harness();
+    const scope = await h.fx.freshScope();
+    const received: unknown[] = [];
+    const accounting = withSettlementEffects({ ...noopRecorder, onDocumentCancelled: async (_tx, _scope, document) => { received.push(document.titleDates); return { recorded: true, eventId: null }; } }, h.service);
+    for (const amountCents of [0, 5_000]) {
+      const { fact } = await h.note(scope, { installments: [100_000], taxes: amountCents > 0 ? [{ taxKind: 'iss', amountCents, withheld: true }] : [] });
+      await accounting.onDocumentAuthorized(undefined, scope, fact, { actorId: 'pessoa-SINTETICO', actorKind: 'pessoa' });
+      await accounting.onDocumentCancelled(undefined, scope, { ...fact, cancelledAt: '2026-12-21T12:00:00.000Z' }, { actorId: 'pessoa-SINTETICO', actorKind: 'pessoa' });
+    }
+    expect(received).toEqual([['2026-12-20'], ['2026-12-20']]);
+  });
+
   it('cancelar a nota não cancela o título e deixa o vínculo divergente', async () => {
     const h = harness();
     const scope = await h.fx.freshScope();
@@ -167,7 +183,7 @@ describe('F4-H4: devolução avisa o financeiro', () => {
     const sale = await fx.saleTitle(scope, { installments: [40_000] });
     const original = randomUUID();
     fx.linkTitles(scope, original, [sale.document.id]);
-    const effects = returnFinanceEffects(fx.returns);
+    const effects = returnFinanceEffects(fx.returns, noReturnRequests);
     const devolucao = { id: randomUUID(), origin: { kind: 'devolucao', id: randomUUID() }, referencedDocumentId: original, environment: 'producao',
       totals: { documentCents: 10_000 }, factDate: '2026-12-22' } as unknown as FiscalDocumentV2;
     await effects.onReturnAuthorized(undefined, scope, devolucao);
@@ -203,7 +219,7 @@ describe('FIX-O8 item 3 (ruling R-F4-18): ambiente e efeito financeiro', () => {
     const sale = await fx.saleTitle(scope, { installments: [40_000] });
     const original = randomUUID();
     fx.linkTitles(scope, original, [sale.document.id]);
-    await returnFinanceEffects(fx.returns).onReturnAuthorized(undefined, scope, { id: randomUUID(), origin: { kind: 'devolucao', id: randomUUID() },
+    await returnFinanceEffects(fx.returns, noReturnRequests).onReturnAuthorized(undefined, scope, { id: randomUUID(), origin: { kind: 'devolucao', id: randomUUID() },
       referencedDocumentId: original, environment, totals: { documentCents: 10_000 }, factDate: '2026-12-22' } as unknown as FiscalDocumentV2);
     expect((await fx.installment(scope, sale.installments[0]!.id)).paidCents).toBe(effect ? 10_000 : 0);
   });

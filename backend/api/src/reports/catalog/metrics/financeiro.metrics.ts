@@ -1,4 +1,4 @@
-import { CARD_BALANCE_NOTE, CARD_NOTE, OFFLINE_NOTE } from '../../../../../shared/src/report-metric-texts.js';
+import { CARD_BALANCE_NOTE, CARD_NOTE, OFFLINE_NOTE, SALE_TAXES_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
@@ -64,15 +64,16 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
     basis: 'competencia',
     allowedBases: ['competencia', 'caixa'],
     origin: {
-      tables: DRE_TABLES,
+      tables: [...DRE_TABLES, 'sales_documents', 'pos_sales', 'fiscal_documents', 'fiscal_document_origins', 'fiscal_tax_calculations', 'purchase_receipts', 'purchase_receipt_lines', 'purchase_returns'],
       columns: ['fin_ledger_entries.amount_cents', 'fin_ledger_entries.basis', 'fin_ledger_entries.entry_date', 'fin_categories.dre_group'],
     },
-    formula: 'Linha de resultado do modelo de DRE (lucro líquido) mais a parte de resultado do "Não classificado": Σ do razão financeiro em todos os grupos menos Investimentos e Retiradas, na base escolhida (competência ou caixa).',
+    formula: 'Linha de resultado do modelo de DRE (lucro líquido) mais a parte de resultado do "Não classificado": Σ do razão financeiro em todos os grupos menos Investimentos e Retiradas, na base escolhida (competência ou caixa). Por competência, menos também o ICMS, o PIS e a Cofins das notas de venda, sem o crédito das compras, ainda não lançados nas deduções.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       GERENCIAL,
       'Base escolhida na consulta (competência ou caixa); o relatório informa a base usada.',
       `Na base caixa: ${CARD_NOTE}`,
+      SALE_TAXES_NOTE,
       'Investimentos e retiradas dos sócios ficam fora do resultado; transferência entre contas não tem categoria e fica fora da DRE.',
       'Conferido com a soma do razão financeiro no bloco de conferência do relatório.',
       DRE_MONTHS,

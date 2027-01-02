@@ -13,6 +13,7 @@ import {
   CrmApiError,
 } from './crm.types.js';
 
+import type { PartyReach } from '../parties/party-reach.js';
 import type { SalesDocument } from '../../../shared/src/sales.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -128,7 +129,10 @@ export interface CrmContext {
   actorId: string;
   audit: CrmAuditWriter;
   /** Perfil (recurso `sales`) sobre o dono da oportunidade; lança 403/404 quando não pode. */
-  authorize: (ownerId: string, action: CrmRecordAction) => void;
+  /** `destination`: a conferência é de quem vai RECEBER a oportunidade (a pessoa já vê a oportunidade), não de um registro lido. */
+  authorize: (ownerId: string, action: CrmRecordAction, destination?: boolean) => void;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
   /** Contexto de vendas para gerar o orçamento pelo funil (`SalesService.create`). */
   sales?: SalesContext;
 }
@@ -448,7 +452,7 @@ export class CrmService<Tx = unknown> {
     const pipelines = await this.listPipelines(context);
     const { pipeline, stage } = placement(pipelines, input.pipelineId, input.stageId);
     const closing = closingFields(stage.kind, input.lostReason, undefined, this.now());
-    if (input.partyId !== undefined) await this.party(scope, input.partyId);
+    if (input.partyId !== undefined) await this.party(scope, input.partyId, context.reachesParty);
     const salesperson = input.salespersonId === undefined ? null : await this.salesperson(scope, input.salespersonId);
     const ownerId = salesperson?.userId ?? actorId;
     context.authorize(ownerId, 'create');
@@ -517,7 +521,7 @@ export class CrmService<Tx = unknown> {
       patch.expectedCloseDate = input.expectedCloseDate;
     }
     if (input.partyId !== undefined) {
-      if (input.partyId !== null) await this.party(scope, input.partyId);
+      if (input.partyId !== null) await this.party(scope, input.partyId, input.partyId.toLowerCase() === seen.partyId?.toLowerCase() ? undefined : context.reachesParty);
       patch.partyId = input.partyId === null ? null : input.partyId.toLowerCase();
     }
     if (input.salespersonId !== undefined) {
@@ -527,7 +531,7 @@ export class CrmService<Tx = unknown> {
         const salesperson = await this.salesperson(scope, input.salespersonId);
         patch.salespersonId = salesperson.id;
         if (salesperson.userId && salesperson.userId !== seen.ownerId) {
-          context.authorize(salesperson.userId, 'edit');
+          context.authorize(salesperson.userId, 'edit', true);
           patch.ownerId = salesperson.userId;
         }
       }
@@ -827,9 +831,9 @@ export class CrmService<Tx = unknown> {
     }
   }
 
-  private async party(scope: CrmScope, partyId: string): Promise<void> {
+  private async party(scope: CrmScope, partyId: string, reaches?: PartyReach): Promise<void> {
     const party = isCrmUuid(partyId) ? await this.lookups.parties.get(scope, partyId.toLowerCase()) : null;
-    if (!party || party.active === false) throw new CrmApiError('OPPORTUNITY_PARTY_NOT_FOUND');
+    if (!party || party.active === false || reaches?.(party) === false) throw new CrmApiError('OPPORTUNITY_PARTY_NOT_FOUND');
   }
 
   private async salesperson(scope: CrmScope, id: string) {

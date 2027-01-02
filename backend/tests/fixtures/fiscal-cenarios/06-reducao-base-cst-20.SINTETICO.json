@@ -2,7 +2,7 @@
   "rotulo": "SINTETICO",
   "id": "06",
   "titulo": "Redução de base de 33,33% (CST 20)",
-  "porque": "Benefício de redução de base (configuração da regra de operação): base de R$ 1.000,00 vira R$ 666,70 e o ICMS de 18% dá R$ 120,01 (o exemplo do plano). PIS/COFINS sobre o valor cheio (PEND-65).",
+  "porque": "Benefício de redução de base (configuração da regra de operação): base de R$ 1.000,00 vira R$ 666,70 e o ICMS de 18% dá R$ 120,01 (o exemplo do plano). PIS/COFINS sobre R$ 879,99: o valor da venda menos o ICMS destacado, já reduzido.",
   "fonte": [
     {
       "act": "Lei Complementar nº 87, de 13 de setembro de 1996 (redação vigente)",
@@ -33,6 +33,11 @@
       "act": "ADR-0001 e ADR-0004 do DZ23 (dinheiro e motor tributário)",
       "article": "imposto por item com ABNT NBR 5891 (meio para o par); total = soma dos itens; rateio do cabeçalho pelo maior resto",
       "url": ""
+    },
+    {
+      "act": "Leis nº 10.637/2002 e nº 10.833/2003 (redação da Lei nº 14.592/2023) e Instrução Normativa RFB nº 2.121/2022",
+      "article": "art. 1º, § 3º, XIV (PIS) e XIII (COFINS); art. 26, XII (o ICMS destacado no documento fiscal sai da base)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2002/l10637compilado.htm"
     }
   ],
   "regras": [
@@ -137,9 +142,9 @@
           {
             "tipo": "pis",
             "cst": "01",
-            "base": 100000,
+            "base": 87999,
             "aliquotaPpm": 6500,
-            "valor": 650,
+            "valor": 572,
             "informativo": false,
             "retido": false,
             "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
@@ -147,9 +152,9 @@
           {
             "tipo": "cofins",
             "cst": "01",
-            "base": 100000,
+            "base": 87999,
             "aliquotaPpm": 30000,
-            "valor": 3000,
+            "valor": 2640,
             "informativo": false,
             "retido": false,
             "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
@@ -157,9 +162,9 @@
           {
             "tipo": "cbs",
             "cst": "000",
-            "base": 84349,
+            "base": 84787,
             "aliquotaPpm": 9000,
-            "valor": 759,
+            "valor": 763,
             "informativo": true,
             "retido": false,
             "regra": "nacional.cbs.ano-teste-2026@v1"
@@ -167,9 +172,9 @@
           {
             "tipo": "ibs_uf",
             "cst": "000",
-            "base": 84349,
+            "base": 84787,
             "aliquotaPpm": 1000,
-            "valor": 84,
+            "valor": 85,
             "informativo": true,
             "retido": false,
             "regra": "nacional.ibs-uf.ano-teste-2026@v1"
@@ -177,7 +182,7 @@
           {
             "tipo": "ibs_mun",
             "cst": "000",
-            "base": 84349,
+            "base": 84787,
             "aliquotaPpm": 0,
             "valor": 0,
             "informativo": true,
@@ -194,10 +199,10 @@
       "liquidoEsperado": 100000,
       "impostos": {
         "icms": 12001,
-        "pis": 650,
-        "cofins": 3000,
-        "cbs": 759,
-        "ibs_uf": 84,
+        "pis": 572,
+        "cofins": 2640,
+        "cbs": 763,
+        "ibs_uf": 85,
         "ibs_mun": 0
       }
     }

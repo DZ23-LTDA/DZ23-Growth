@@ -9,11 +9,14 @@ import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../pos/pos-sal
 import { POS_PAYMENT_METHODS, SaleV2Service, legacyPosSaleOf } from '../pos/sales-v2/index.js';
 import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/pos-advanced.handlers.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
+import { posSaleTaxesOf } from '../routes/pos/pos-sale-taxes.js';
 import { canApproveCompanySales, canApproveSales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { licenseLostAtOf } from './license-gate.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
+import { reachWithOwnRecord } from '../parties/own-record-party.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -159,7 +162,7 @@ type Gate = { resource?: 'pos' | 'sales'; actions: readonly AccessAction[]; perm
 
 export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: PosSyncPluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresOfflineSyncBackend(app.database) as OfflineSyncBackend<unknown>);
-  const service = new OfflineSyncService<unknown>(backend, { ...(dependencies.now ? { now: dependencies.now } : {}) });
+  const service = new OfflineSyncService<unknown>(backend, { taxes: posSaleTaxesOf(app), buyerRefusal: (scope, partyId, at) => app.posSales.buyerRefusal(scope, partyId, at), ...(dependencies.now ? { now: dependencies.now } : {}) });
   const sales = new SaleV2Service<unknown>(backend.sales, { ...(dependencies.now ? { now: dependencies.now } : {}) });
   const sink = dependencies.audit ?? auditSinkOf(app);
   const requireModule = dependencies.requireModule ?? requirePosModule;
@@ -211,6 +214,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
       ownerOnly: decided.gate.companyWide ? false : ownOnly(session.actorId, decided.access, decided.gate.actions),
       foreignShift: 'not_found',
       canApproveDiscount: canApproveSales(session.actorId, decided.access),
+      reachesParty: partyReach(session.actorId, decided.access, session.scope),
       canApproveCompanySales: canApproveCompanySales(session.actorId, decided.access),
       isOwner: decided.access.isOwner === true,
       audit: async (event, transaction) => {
@@ -294,12 +298,16 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   app.post('/api/pos/v2/devices/:id/sales', {
     schema: doc('Envia uma venda da fila offline',
       'Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. '
-      + 'Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, approval, reason? }. Abaixo da alçada de desconto da empresa a venda entra com approval { state: pendente, diffCents }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.', write),
+      + 'Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, approval, reason? }. Abaixo da alçada de desconto da empresa a venda entra com approval { state: pendente, diffCents }. Cliente que é órgão público, ou que o cadastro não diz se é: a venda paga entra com o conflito comprador_publico ({ code, message, nextStep }). FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.', write),
     preValidation: accessFirst(create),
   }, async (request) => {
     const id = idOf(request);
     const body = offlineSaleBody.parse(request.body);
-    const ctx = contextOf(request);
+    const base = contextOf(request);
+    // O cliente do orçamento do caixa que a pessoa fez continua na venda sem internet.
+    const ctx: SaleV2ActorContext = base.reachesParty
+      ? { ...base, reachesParty: await reachWithOwnRecord(dependencies.backend ? undefined : app.database, base.reachesParty, { from: 'orcamento_do_caixa', scope: base.scope, actorId: base.actorId, partyId: body.clientId }) }
+      : base;
     const result = await service.submit(ctx, id, body, { accessLostAt: licenseLostAtOf(request) });
     if (result.saleId && !result.replayed) await mirror(request, ctx, result.saleId, 'espelhar');
     return successResponse({ result }, request.id);

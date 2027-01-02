@@ -282,13 +282,13 @@ describe('F1-C3: ação exigida por operação', () => {
     const list = await call(app, 'semPerfil', 'GET', '/api/purchases');
     expect(list.status).toBe(403);
     expect(list.body.error?.code).toBe('ACCESS_ACTION_DENIED');
-    expect((await call(app, 'semPerfil', 'GET', `/api/purchases/${id}`)).status).toBe(403);
+    expect((await call(app, 'semPerfil', 'GET', `/api/purchases/${id}`)).status).toBe(404);
     // Quem só vê as próprias tarefas lista, mas não recebe a de outra pessoa (nem o detalhe dela).
     const other = records.seed('tasks', { title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
     const own = await call(app, 'tarefasProprias', 'GET', '/api/tasks');
     expect(own.status).toBe(200);
     expect(JSON.stringify(own.body)).not.toContain(other);
-    expect((await call(app, 'tarefasProprias', 'GET', `/api/tasks/${other}`)).status).toBe(403);
+    expect((await call(app, 'tarefasProprias', 'GET', `/api/tasks/${other}`)).status).toBe(404);
   });
 
   it('dono passa em tudo', async () => {
@@ -348,7 +348,7 @@ describe('F1-C3: lista filtra pelo alcance do perfil (risco 2)', () => {
 
 describe('F1-C3: registro sem dono diante de perfil "só os seus" (risco 3)', () => {
   // F3-C5: o exemplo era o lançamento antigo sem conta diante de perfil com escopo de conta.
-  it('tarefa antiga sem dono: some da lista e o detalhe nega com 403, nunca 500', async () => {
+  it('tarefa antiga sem dono: some da lista e o detalhe nega com 404, nunca 500', async () => {
     const { app, records } = await buildFixture();
     const legacy = records.seed('tasks', { title: 'Tarefa 9 antiga' });
     const list = await call(app, 'tarefasProprias', 'GET', '/api/tasks');
@@ -356,10 +356,11 @@ describe('F1-C3: registro sem dono diante de perfil "só os seus" (risco 3)', ()
     expect(list.body.data.items).toEqual([]);
     expect(list.body.data.total).toBe(0);
     const detail = await call(app, 'tarefasProprias', 'GET', `/api/tasks/${legacy}`);
-    expect(detail.status).toBe(403);
-    expect(detail.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(detail.status).toBe(404);
+    expect(detail.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(JSON.stringify(detail.body)).not.toContain('Tarefa 9 antiga');
-    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${legacy}`, { title: 'x' })).status).toBe(403);
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${legacy}`, { title: 'x' })).status).toBe(404);
+    // Este perfil não exclui tarefa nenhuma: 403 antes de ler, exista ela ou não.
     expect((await call(app, 'tarefasProprias', 'DELETE', `/api/tasks/${legacy}`)).status).toBe(403);
   });
 });
@@ -417,14 +418,14 @@ describe('F1-C3: vendedor só com as próprias vendas (ownOnly)', () => {
     expect(created.body.data.ownerId).toBe(actors.tarefasProprias!.id);
   });
 
-  it('editar a do colega → 403 ACCESS_OWN_ONLY; a própria → 200; passar a própria para o colega → 403', async () => {
+  it('editar a do colega → 404, como inexistente; a própria → 200; passar a própria para o colega → 404', async () => {
     const { app, records } = await buildFixture();
     const mine = records.seed('tasks', { title: 'Minha', ownerId: actors.tarefasProprias!.id });
     const other = records.seed('tasks', { title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
     const denied = await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${other}`, { title: 'Roubada' });
-    expect(denied.status).toBe(403);
-    expect(denied.body.error?.code).toBe('ACCESS_OWN_ONLY');
-    expect((await call(app, 'tarefasProprias', 'GET', `/api/tasks/${other}`)).status).toBe(403);
+    expect(denied.status).toBe(404);
+    expect(denied.body.error?.code).toMatch(/_NOT_FOUND$/u);
+    expect((await call(app, 'tarefasProprias', 'GET', `/api/tasks/${other}`)).status).toBe(404);
     expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${mine}`, { title: 'Minha editada' })).status).toBe(200);
     expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${mine}`, { ownerId: actors.tarefasProprias2!.id })).status).toBe(403);
   });
@@ -510,7 +511,7 @@ describe('F1-FIX11: quais módulos a empresa ligou é leitura de todo membro ati
   it('o detalhe de um registro de módulo (com configurações) continua só para quem vê configurações', async () => {
     const { app, records } = await buildFixture();
     const ids = seedModules(records);
-    expect((await call(app, 'vendedor', 'GET', `/api/modules/${ids.calendar}`)).status).toBe(403);
+    expect((await call(app, 'vendedor', 'GET', `/api/modules/${ids.calendar}`)).status).toBe(404);
     expect((await call(app, 'dono', 'GET', `/api/modules/${ids.calendar}`)).status).toBe(200);
   });
 });
@@ -583,7 +584,7 @@ describe('F1-FIX12: sem permissão é sempre 403, antes de validar estado ou cha
     expect((await call(app, 'vendedor', 'PATCH', `/api/tasks/${uuid(999)}`, { title: 'x' })).status).toBe(404);
     // E a tarefa de outro dono continua negada pela conferência completa.
     const other = records.seed('tasks', { title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
-    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${other}`, { title: 'x' })).status).toBe(403);
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${other}`, { title: 'x' })).status).toBe(404);
     // Financeiro antigo: 410 para qualquer perfil, com corpo inválido ou id inexistente.
     for (const actor of ['vendedor', 'semPerfil']) {
       expect((await call(app, actor, 'POST', '/api/finance', { amount: 'abc' })).status, actor).toBe(410);
@@ -696,6 +697,20 @@ describe('F1-C3: AccessService, requireAccess e filterByAccess', () => {
     const request = { authenticated: true, actor: { id: 'x' }, membershipContext: undefined, server: { access: service } } as unknown as FastifyRequest;
     await expect(requireAccess(request, { resource: 'customers', action: 'view' })).rejects.toMatchObject({ statusCode: 403 });
     await expect(filterByAccess(request, 'contacts', [{ id: 'a' }])).resolves.toEqual([]);
+  });
+
+  it('filterByAccess segue a unidade onde o registro tem uma: a da pessoa e o que é da empresa toda; o dono vê tudo', async () => {
+    const [mine, other] = [randomUUID(), randomUUID()];
+    const records = [{ id: 'minha', businessUnitId: mine }, { id: 'outra', businessUnitId: other }, { id: 'empresa' }];
+    const seen = async (isOwner: boolean, businessUnitIds: string[], resource: 'tasks' | 'contacts' = 'tasks') => (await filterByAccess({
+      actor: { id: 'x' }, authContext: { businessUnitIds }, server: { access: { forRequest: async () => ({
+        profileId: 'p', profileName: 'P', isOwner, scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+        grants: (['tasks', 'customers'] as const).map((name) => ({ resource: name, actions: ['view'], ownOnly: false })) }) } },
+    } as unknown as FastifyRequest, resource, records)).map((record) => record.id);
+    expect(await seen(false, [mine])).toEqual(['minha', 'empresa']);
+    expect(await seen(false, [])).toEqual(['empresa']);
+    expect(await seen(true, [])).toEqual(['minha', 'outra', 'empresa']);
+    expect(await seen(false, [mine], 'contacts'), 'cadastro não se separa por unidade').toEqual(['minha', 'outra', 'empresa']);
   });
 });
 

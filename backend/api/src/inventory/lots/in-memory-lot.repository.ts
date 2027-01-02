@@ -12,6 +12,7 @@ import type {
   ExpiringLotCandidate, ExpiringLotFilter, ExpiryAlertBellRow, LotBalanceFilter, LotBalanceRow, LotRepository, LotUpdate,
 } from './lot.repository.js';
 import type { InventoryLot, InventoryScope, LotExpiryAlertRow } from './lot.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 type Scoped<T> = T & { tenantId: string; companyId: string };
 
@@ -127,8 +128,8 @@ export class InMemoryLotRepository implements LotRepository<unknown> {
     return (await this.productNames(scope, [productId.toLowerCase()])).get(productId.toLowerCase())?.tracksExpiry ?? false;
   }
 
-  async supplierExists(_tx: unknown, scope: InventoryScope, partyId: string): Promise<boolean> {
-    return this.state.suppliers.some((row) => same(row, scope) && row.partyId === partyId.toLowerCase());
+  async supplierExists(_tx: unknown, scope: InventoryScope, partyId: string, reaches?: PartyReach): Promise<boolean> {
+    return this.state.suppliers.some((row) => same(row, scope) && row.partyId === partyId.toLowerCase() && reaches?.({ id: row.partyId }) !== false);
   }
 
   async updateLot(_tx: unknown, scope: InventoryScope, _actorId: string, lotId: string, update: LotUpdate): Promise<void> {

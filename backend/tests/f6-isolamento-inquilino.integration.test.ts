@@ -24,6 +24,7 @@ import { REPORTS_LIBRARY } from '../api/src/reports/library/index.js';
 import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { StorageService } from '../api/src/storage/index.js';
 import { businessToday } from '../shared/src/business-date.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { ensureBillingPlansAsMigrator } from './helpers/billing-plans-migrator.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -36,6 +37,8 @@ import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 import type { ObjectStorageClient, PutObjectInput, SignedUrlInput, SignedUrlService, StoredObject } from '../api/src/storage/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+
+await awayFromMidnight();
 
 /*
  * F6-H3 (REQ-F6-026 a 030, 036 e 037): matriz de acesso e isolamento dos relatórios contra o app REAL (`buildApp`, sem nenhum repositório de
@@ -211,26 +214,28 @@ function visoesDe(key: string): string[] {
  * A matriz: rota · situação → o status de cada coluna de COLUNAS, na ordem
  *   dono administrador financeiro financeiro_cc1 financeiro_conta1 contador vendedora comprador estoquista caixa tecnico atendente leitura
  *   so_exportar so_custo carteira uma_unidade sem_unidade sem_custo estoque_meus vazio
+ * Estoque é da empresa inteira: com "só os seus" ali, `estoque_meus` fica sem fonte nenhuma e a biblioteca fecha.
+ * Relatório salvo antigo fora do perfil responde como o que não existe (404).
  * ---------------------------------------------------------------------------------------------- */
 const MATRIZ: Readonly<Record<string, string>> = {
   'GET /api/reports/library': '200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200',
-  'GET /api/reports/library/:key · compras': '200 200 200 200 200 200 404 200 200 404 404 404 200 404 200 404 200 200 404 404 403',
+  'GET /api/reports/library/:key · compras': '200 200 200 200 200 200 404 200 200 404 404 404 200 404 200 404 200 200 404 403 403',
   'GET /api/reports/library/:key · cmv': '200 200 200 200 200 200 403 200 200 403 403 404 200 404 200 404 200 200 403 403 403',
-  'GET /api/reports/library/:key · contratos': '200 200 404 404 404 404 404 404 404 404 404 404 200 404 404 200 404 404 404 404 403',
-  'GET /api/reports/library/:key · dre_gerencial': '200 200 200 200 200 200 404 404 404 404 404 404 200 404 404 404 404 404 404 404 403',
-  'GET /api/reports/library/:key · fluxo_caixa': '200 200 200 200 200 200 404 404 404 404 404 404 200 404 404 404 404 404 404 404 403',
-  'GET /api/reports/library/:key · vendas': '200 200 404 404 404 404 200 404 404 404 404 200 200 200 404 200 200 200 200 404 403',
+  'GET /api/reports/library/:key · contratos': '200 200 404 404 404 404 404 404 404 404 404 404 200 404 404 200 404 404 404 403 403',
+  'GET /api/reports/library/:key · dre_gerencial': '200 200 200 200 200 200 404 404 404 404 404 404 200 404 404 404 404 404 404 403 403',
+  'GET /api/reports/library/:key · fluxo_caixa': '200 200 200 200 200 200 404 404 404 404 404 404 200 404 404 404 404 404 404 403 403',
+  'GET /api/reports/library/:key · vendas': '200 200 404 404 404 404 200 404 404 404 404 200 200 200 404 200 200 200 200 403 403',
   'GET /api/reports/library/:key · estoque': '200 200 200 200 200 200 200 200 200 200 200 404 200 404 200 404 200 200 200 403 403',
   'GET /api/reports/library/:key · movimentacoes_estoque': '200 200 200 200 200 200 200 200 200 200 200 404 200 404 200 404 200 200 200 403 403',
-  'GET /api/reports/library/:key · indicadores': '200 200 200 200 200 200 404 404 404 404 404 404 200 200 200 200 200 200 200 200 403',
-  'GET /api/reports/library/:key · resumo_operacional': '200 200 200 200 200 200 200 200 200 200 200 200 200 200 404 200 200 200 200 404 403',
-  'GET /api/reports/library/:key · contas_do_periodo': '200 200 200 200 200 200 200 200 404 404 404 404 200 404 404 200 404 404 404 404 403',
-  'GET /api/reports/library/:key · oportunidades': '200 200 404 404 404 404 200 404 404 404 404 200 200 200 404 200 200 200 200 404 403',
-  'GET /api/reports/library/:key · tarefas': '200 200 404 404 404 404 200 404 404 404 404 200 200 404 404 200 404 404 404 404 403',
-  'GET /api/reports/library/:key · catalogo_itens': '200 200 404 404 404 404 200 200 200 200 200 404 200 404 404 404 404 404 200 404 403',
-  'GET /api/reports/library/:key · atendimentos': '200 200 404 404 404 404 200 404 404 404 404 200 200 404 404 200 404 404 404 404 403',
-  'GET /api/reports/library/:key · vendas_do_caixa': '200 200 200 200 200 200 200 404 404 200 404 404 200 404 404 200 200 200 200 404 403',
-  'GET /api/reports/library/:key · nao_existe': '404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 403',
+  'GET /api/reports/library/:key · indicadores': '200 200 200 200 200 200 404 404 404 404 404 404 200 200 200 200 200 200 200 403 403',
+  'GET /api/reports/library/:key · resumo_operacional': '200 200 200 200 200 200 200 200 200 200 200 200 200 200 404 200 200 200 200 403 403',
+  'GET /api/reports/library/:key · contas_do_periodo': '200 200 200 200 200 200 200 200 404 404 404 404 200 404 404 200 404 404 404 403 403',
+  'GET /api/reports/library/:key · oportunidades': '200 200 404 404 404 404 200 404 404 404 404 200 200 200 404 200 200 200 200 403 403',
+  'GET /api/reports/library/:key · tarefas': '200 200 404 404 404 404 200 404 404 404 404 200 200 404 404 200 404 404 404 403 403',
+  'GET /api/reports/library/:key · catalogo_itens': '200 200 404 404 404 404 200 200 200 200 200 404 200 404 404 404 404 404 200 403 403',
+  'GET /api/reports/library/:key · atendimentos': '200 200 404 404 404 404 200 404 404 404 404 200 200 404 404 200 404 404 404 403 403',
+  'GET /api/reports/library/:key · vendas_do_caixa': '200 200 200 200 200 200 200 404 404 200 404 404 200 404 404 200 200 200 200 403 403',
+  'GET /api/reports/library/:key · nao_existe': '404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 404 403 403',
   'GET /api/reports/library/:key/export · compras': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 200 404 200 200 404 404 403',
   'GET /api/reports/library/:key/export · cmv': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 200 404 200 200 403 403 403',
   'GET /api/reports/library/:key/export · contratos': '200 200 404 404 404 404 403 403 403 403 403 403 200 404 404 200 404 404 404 404 403',
@@ -239,7 +244,7 @@ const MATRIZ: Readonly<Record<string, string>> = {
   'GET /api/reports/library/:key/export · vendas': '200 200 404 404 404 404 403 403 403 403 403 403 200 200 404 200 200 200 200 404 403',
   'GET /api/reports/library/:key/export · estoque': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 200 404 200 200 200 403 403',
   'GET /api/reports/library/:key/export · movimentacoes_estoque': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 200 404 200 200 200 403 403',
-  'GET /api/reports/library/:key/export · indicadores': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
+  'GET /api/reports/library/:key/export · indicadores': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 404 403',
   'GET /api/reports/library/:key/export · resumo_operacional': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 404 200 200 200 200 404 403',
   'GET /api/reports/library/:key/export · contas_do_periodo': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 404 200 404 404 404 404 403',
   'GET /api/reports/library/:key/export · oportunidades': '200 200 404 404 404 404 403 403 403 403 403 403 200 200 404 200 200 200 200 404 403',
@@ -272,7 +277,7 @@ const MATRIZ: Readonly<Record<string, string>> = {
   'POST /api/reports/definitions/:id/share · própria': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'PATCH /api/reports/views/:id · própria': '200 200 200 200 200 200 403 403 403 403 403 403 403 200 200 200 200 200 200 200 403',
   'DELETE /api/reports/views/:id · própria': '200 200 200 200 200 200 403 403 403 403 403 403 403 200 200 200 200 200 200 200 403',
-  'GET /api/reports/views/:id/run · própria': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
+  'GET /api/reports/views/:id/run · própria': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 404 403',
   'POST /api/reports/views/:id/share/preview · própria': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'POST /api/reports/views/:id/share · própria': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'GET /api/reports/definitions/:id · privada do dono': '200 200 404 404 404 404 403 403 403 403 403 403 404 404 404 404 404 404 404 404 403',
@@ -296,18 +301,18 @@ const MATRIZ: Readonly<Record<string, string>> = {
   'POST /api/reports/definitions/:id/share · da empresa': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'PATCH /api/reports/views/:id · da empresa': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'DELETE /api/reports/views/:id · da empresa': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
-  'GET /api/reports/views/:id/run · da empresa': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
+  'GET /api/reports/views/:id/run · da empresa': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 404 403',
   'POST /api/reports/views/:id/share/preview · da empresa': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'POST /api/reports/views/:id/share · da empresa': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'GET /api/reports/views': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
-  'POST /api/reports/views': '201 201 201 201 201 201 403 403 403 403 403 403 403 201 201 201 201 201 201 201 403',
+  'POST /api/reports/views': '201 201 201 201 201 201 403 403 403 403 403 403 403 201 201 201 201 201 201 404 403',
   'GET /api/reports/views/:id/run · da empresa, de compras': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 200 404 200 200 404 404 403',
   'GET /api/reports/views/:id/run · da empresa, de cmv': '200 200 200 200 200 200 403 403 403 403 403 403 200 404 200 404 200 200 403 403 403',
-  'POST /api/reports/exports · indicadores': '202 202 202 202 202 202 403 403 403 403 403 403 202 202 202 202 202 202 202 202 403',
+  'POST /api/reports/exports · indicadores': '202 202 202 202 202 202 403 403 403 403 403 403 202 202 202 202 202 202 202 404 403',
   'POST /api/reports/exports · cmv': '202 202 202 202 202 202 403 403 403 403 403 403 202 404 202 404 202 202 403 403 403',
   'GET /api/reports/exports': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
   'GET /api/reports/exports/:id · própria': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
-  'GET /api/reports/exports/:id/download · própria': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
+  'GET /api/reports/exports/:id/download · própria': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 403 403',
   'GET /api/reports/exports/:id · do dono': '200 200 404 404 404 404 403 403 403 403 403 403 404 404 404 404 404 404 404 404 403',
   'GET /api/reports/exports/:id/download · do dono': '200 403 404 404 404 404 403 403 403 403 403 403 404 404 404 404 404 404 404 404 403',
   'POST /api/reports/schedules · indicadores': '201 201 201 201 201 201 403 403 403 403 403 403 403 403 403 201 403 403 403 403 403',
@@ -339,10 +344,10 @@ const MATRIZ: Readonly<Record<string, string>> = {
   'GET /api/reports/schedules/:id/deliveries · do dono, para mim': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
   'GET /api/reports': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
   'POST /api/reports': '200 200 200 200 200 200 403 403 403 403 403 403 403 403 403 200 403 403 403 403 403',
-  'GET /api/reports/:id · próprio': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
+  'GET /api/reports/:id · próprio': '200 200 200 200 200 200 404 404 404 404 404 404 200 200 200 200 200 200 200 200 404',
   'PATCH /api/reports/:id · próprio': '200 200 200 200 200 200 403 403 403 403 403 403 403 403 403 200 403 403 403 403 403',
   'DELETE /api/reports/:id · próprio': '200 200 200 200 200 200 403 403 403 403 403 403 403 403 403 200 403 403 403 403 403',
-  'GET /api/reports/:id · do dono': '200 200 200 200 200 200 403 403 403 403 403 403 200 200 200 200 200 200 200 200 403',
+  'GET /api/reports/:id · do dono': '200 200 200 200 200 200 404 404 404 404 404 404 200 200 200 200 200 200 200 200 404',
   'PATCH /api/reports/:id · do dono': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
   'DELETE /api/reports/:id · do dono': '200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403',
 };
@@ -360,9 +365,10 @@ describeWithDatabase('F6-H3: matriz de acesso e isolamento dos relatórios (app 
   const consultas: string[] = [];
   /**
    * FIX-F6-RISCO (R-F6-54): a checagem de saúde do banco (`DatabaseService.health`) tem memória de 1 s e roda no primeiro pedido depois que
-   * ela vence, seja qual for: caía ora no id alheio, ora no inexistente. É a ÚNICA consulta fora da conta; não lê dado nem depende do pedido.
+   * ela vence, seja qual for: caía ora no id alheio, ora no inexistente. A pergunta "o segundo fator já é exigido?" (`SecondFactorPolicy.enforced`) tem memória de 60 s e cai do mesmo jeito: vale
+   * para o sistema inteiro, sem empresa, pessoa nem parâmetro. São as ÚNICAS consultas fora da conta, pelo texto exato; nenhuma depende do pedido.
    */
-  const CHECAGEM_DE_SAUDE = 'select 1';
+  const DO_RELOGIO: ReadonlySet<string> = new Set(['select 1', 'SELECT public.second_factor_enforced_since() AS since']);
   const consultaOriginal = Client.prototype.query;
   let numero = 100;
 
@@ -834,7 +840,7 @@ describeWithDatabase('F6-H3: matriz de acesso e isolamento dos relatórios (app 
     // Conta as consultas do app no banco: o id alheio e o inexistente têm de custar o mesmo.
     Client.prototype.query = new Proxy(consultaOriginal, { apply: (alvo, isto, argumentos) => {
       const texto = typeof argumentos[0] === 'string' ? argumentos[0] : String(argumentos[0]?.text);
-      if (texto !== CHECAGEM_DE_SAUDE) consultas.push(texto);
+      if (!DO_RELOGIO.has(texto)) consultas.push(texto);
       return Reflect.apply(alvo, isto, argumentos);
     } });
   }, 300_000);

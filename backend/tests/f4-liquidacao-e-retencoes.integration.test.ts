@@ -21,6 +21,7 @@ import {
 } from '../api/src/fiscal/settlement/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { businessToday } from '../shared/src/finance.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { ALL } from './helpers/dre-service-contract.js';
 import { validEnv } from './helpers/env.js';
 import { runRoundsUntil } from './helpers/event-rounds.js';
@@ -32,6 +33,8 @@ import type { FiscalDocumentFact } from '../api/src/accounting-events/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { FinanceActor } from '../api/src/finance/ledger/ledger.service.js';
 import type { FiscalDocumentV2 } from '../api/src/fiscal/issuance/index.js';
+
+await awayFromMidnight();
 
 /*
  * F4-H4 no Postgres real (banco descartável dz23_f4_f3h4, todas as migrações até a 20261210001371), como dz23_app:

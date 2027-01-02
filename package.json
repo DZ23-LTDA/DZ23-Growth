@@ -133,17 +133,17 @@
     "@types/react-dom": "^19.2.0",
     "@typescript/native-preview": "^7.0.0-dev.20260627.2",
     "@vitejs/plugin-react": "^5.2.0",
-    "@vitest/coverage-v8": "^4.1.10",
-    "@vitest/ui": "^4.1.10",
+    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/ui": "^4.1.12",
     "axe-core": "^4.14.1",
-    "eslint": "10.8.0",
+    "eslint": "10.17.0",
     "eslint-config-prettier": "^10.1.1",
     "eslint-plugin-prettier": "^5.2.6",
     "eslint-plugin-react-hooks": "7.1.1",
     "eslint-plugin-react-refresh": "^0.4.20",
     "fake-indexeddb": "^6.2.9",
     "globals": "^15.15.0",
-    "jsdom": "^25.0.1",
+    "jsdom": "^27.4.0",
     "postcss": "8.5.23",
     "prettier": "^3.7.3",
     "sharp": "^0.35.3",
@@ -151,11 +151,13 @@
     "typescript-eslint": "^8.56.1",
     "vite": "^8.3.8",
     "vite-plugin-pwa": "^1.3.0",
-    "vitest": "^4.1.10",
+    "vitest": "^4.1.12",
     "workbox-window": "^7.4.1"
   },
   "overrides": {
-    "brace-expansion": "5.0.9",
-    "source-map-js": "1.2.2"
+    "source-map-js": "1.2.2",
+    "workbox-build": {
+      "glob": "15.0.14"
+    }
   }
 }

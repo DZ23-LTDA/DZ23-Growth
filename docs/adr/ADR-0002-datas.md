@@ -39,7 +39,8 @@ Regras:
    Saldo e fluxo leem a base `caixa`; a DRE lê a base pedida. Liquidação só com evidência: a baixa por cobrança exige a
    reconsulta do provedor (ledger F3, Ruling K1/E5).
 4. **Arquivo de extrato:** o instante do OFX com fuso vira dia de negócio em São Paulo (`backend/shared/src/ofx.ts:66`;
-   ainda não usa o fuso da empresa — ver §2.3, "fora do alcance").
+   o mesmo no Open Finance). É o dia do banco, de propósito, também para empresa em outro fuso: o extrato do DZ23 tem de fechar
+   com o do banco, dia a dia (`backend/tests/extrato-virada-do-mes.test.ts`).
 5. **Rotinas do worker (F3-FUSO):** cada empresa roda no relógio dela: `notBeforeHour` é hora LOCAL, a rodada recebe
    `ctx.timeZone` e `ctx.today`, e a rotina diária (`oncePerBusinessDay`: DDA às 7h, Pix Automático às 9h) roda uma vez
    por dia de negócio da empresa, a partir da meia-noite local dela (`backend/api/src/scheduler/finance-worker.runtime.ts`).
@@ -100,6 +101,11 @@ Regras:
 - **Agenda (FUSO-3):** o compromisso é um instante (`timestamptz`) e nunca foi alterado. A tela, que escrevia Brasília, escreve a hora da
   empresa; fora de Brasília mostra também a hora antiga, "em Brasília", e um aviso. Corrigir compromisso marcado pela hora antiga é
   decisão da dona (evidencias/F06/FUSO-3/README.md, §2).
+- **Nota da venda do caixa (REQ-F4-095, 01/01/2027):** a data do fato é o dia em que a venda foi feita (`sold_at` na venda sem internet,
+  `created_at` na outra), no fuso do **estabelecimento do terminal** (sem ele, o da matriz). Um cálculo só, `pos/pos-sale-day.ts`, serve ao preço,
+  à regra de imposto e à nota. A hora do aparelho nunca leva a venda para antes da abertura do turno, gravada pelo servidor,
+  nem para depois da prova do servidor (a chegada da venda ou, se antes, o fechamento do turno); o ano é sempre o da prova. O dia da venda em Vendas, no financeiro e nos relatórios
+  continua o da empresa. Venda digitada, contrato e nota manual já trazem uma data, não um instante: vale a data gravada.
 - **Fora do alcance (continua em `America/Sao_Paulo`; registrado em evidencias/F03/FUSO/README.md):** dia do extrato
   OFX e do Open Finance quando o arquivo/provedor manda instante com hora (`ofx.ts`, `open-finance/http.ts`); fontes de
   automação, painel, importações, saúde de integrações, dados de demonstração e referência fiscal (fora da trava); o

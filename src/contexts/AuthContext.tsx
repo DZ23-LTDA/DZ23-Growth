@@ -123,6 +123,7 @@ function persistNormalizedSession(normalized: NormalizedAuthSession): void {
     accessCompanyId: normalized.accessCompanyId,
     onboardingRequired: normalized.onboardingRequired,
     nextRoute: normalized.nextRoute,
+    secondFactor: normalized.secondFactor,
   });
   useAuthStore.getState().markReady();
 }

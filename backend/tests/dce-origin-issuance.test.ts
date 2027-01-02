@@ -160,7 +160,7 @@ describe('F4-M4: DC-e pela emissão da D4', () => {
     const denied = await failureOf(env.issuance.issue(env.ctx('vendedor-1', true), {
       origin: { kind: 'declaracao_conteudo', id: theirs.id }, type: 'dce', establishmentId: DCE_ESTABLISHMENT_ID, previewHash: preview.previewHash, idempotencyKey: 'chave-dce-m4-own-0001',
     }));
-    expect(denied.code).toBe('ACCESS_OWN_ONLY');
+    expect(denied.code).toMatch(/_NOT_FOUND$/u);
     const crossCompany = await failureOf(env.issuance.issue(env.ctx('vendedor-1', false, OTHER_SCOPE), {
       origin: { kind: 'declaracao_conteudo', id: mine.id }, type: 'dce', establishmentId: DCE_ESTABLISHMENT_ID, previewHash: preview.previewHash, idempotencyKey: 'chave-dce-m4-cross-0001',
     }));

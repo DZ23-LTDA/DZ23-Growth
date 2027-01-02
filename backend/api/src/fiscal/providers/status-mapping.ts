@@ -445,7 +445,7 @@ function mapOpenNotasV2(type: DocumentKind, body: Record<string, unknown>, envir
     case 'denied':
       return result('denegada', openNotasRejection(record(body.rejeicao), 'denegado', 'A autoridade denegou o uso do documento.'));
     case 'send_error':
-      return result('erro_envio', openNotasRejection(record(body.erro), 'erro_envio', 'O open_notas_br não enviou o documento à autoridade.'));
+      return result('erro_envio', openNotasRejection(record(body.erro), 'erro_envio', 'O emissor fiscal não enviou o documento à autoridade.'));
   }
 }
 

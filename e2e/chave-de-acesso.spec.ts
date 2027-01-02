@@ -138,8 +138,18 @@ async function goInside(page: Page, path: string) {
   await expect(page.locator("h1").first()).toBeVisible();
 }
 
-/** Cadastra uma chave na seção Segurança; no primeiro método a janela pede a senha. */
-async function addKey(page: Page, user: Person, name: string, options: { asksPassword?: boolean } = { asksPassword: true }) {
+/** Os códigos de recuperação que vêm com a primeira chave, mostrados uma vez. */
+async function keepCodes(page: Page): Promise<string[]> {
+  const list = page.getByRole("list", { name: "Códigos de recuperação" });
+  await expect(list.getByRole("listitem")).toHaveCount(10);
+  const codes = (await list.getByRole("listitem").allInnerTexts()).map((code) => code.trim());
+  await page.getByRole("button", { name: "Já guardei os códigos" }).click();
+  await expect(page.getByText("Restam 10 códigos")).toBeVisible();
+  return codes;
+}
+
+/** Cadastra uma chave na seção Segurança; no primeiro método a janela pede a senha e a tela entrega os códigos. */
+async function addKey(page: Page, user: Person, name: string, options: { asksPassword?: boolean } = { asksPassword: true }): Promise<string[]> {
   await goInside(page, SECURITY);
   await page.getByLabel("Nome da chave de acesso").fill(name);
   await page.getByRole("button", { name: ADD }).click();
@@ -149,6 +159,7 @@ async function addKey(page: Page, user: Person, name: string, options: { asksPas
     await dialog.getByRole("button", { name: "Continuar" }).click();
   }
   await expect(page.getByRole("listitem").filter({ hasText: name })).toContainText("Ainda não usada");
+  return options.asksPassword ? keepCodes(page) : [];
 }
 
 async function openNewKey(page: Page, name: string) {
@@ -198,6 +209,8 @@ test("cadastrar, entrar com a chave, confirmar a criação da chave de integraç
   const row = page.getByRole("listitem").filter({ hasText: keyName });
   await expect(row).toContainText("Ainda não usada");
   await expect(row).toContainText("Só em um aparelho");
+  await audit(page, testInfo, "03-codigos-da-primeira-chave");
+  await keepCodes(page);
   await audit(page, testInfo, "03-seguranca-com-chave");
 
   await signOut(page);
@@ -251,12 +264,13 @@ test("chave que não confere a pessoa pede a senha ou um código; cada código d
   const user = person(testInfo, "vendedor");
 
   await login(page, user);
-  await addKey(page, user, "Aparelho sem PIN ficticio");
+  const codes = await addKey(page, user, "Aparelho sem PIN ficticio");
 
   await watched.verifiesPerson(false);
   await watched.findsKeyWithoutCheck();
   await signOut(page);
   await enterWithKey(page, user);
+  await page.getByRole("button", { name: "Usar minha senha" }).click();
   await expect(page.getByRole("heading", { name: "Falta a sua senha" })).toBeVisible();
   await audit(page, testInfo, "08-falta-a-senha");
   await page.getByLabel("Senha", { exact: true }).fill("Senha-errada-ficticia-1!");
@@ -266,17 +280,11 @@ test("chave que não confere a pessoa pede a senha ou um código; cada código d
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await inside(page);
 
-  // Códigos de recuperação da conta: logo depois de entrar com chave e senha.
   await goInside(page, SECURITY);
-  await page.getByRole("button", { name: "Gerar códigos", exact: true }).click();
-  const list = page.getByRole("list", { name: "Códigos de recuperação" });
-  await expect(list.getByRole("listitem")).toHaveCount(10);
-  const codes = (await list.getByRole("listitem").allInnerTexts()).map((code) => code.trim());
-  await page.getByRole("button", { name: "Já guardei os códigos" }).click();
   await expect(page.getByText("Restam 10 códigos")).toBeVisible();
-  await audit(page, testInfo, "09-codigos-gerados");
+  await audit(page, testInfo, "09-codigos-guardados");
 
-  // Entrada: a chave sem conferência agora aceita um código.
+  // Entrada: a chave sem conferência também aceita um código.
   await signOut(page);
   await enterWithKey(page, user);
   await expect(page.getByRole("button", { name: "Usar minha senha" })).toBeVisible();
@@ -308,7 +316,7 @@ test("chave que não confere a pessoa pede a senha ou um código; cada código d
   await expect(confirmation.getByRole("alert")).toContainText("Código incorreto");
   await confirmation.getByLabel("Código de recuperação").fill(codes[2]!);
   await confirmation.getByRole("button", { name: "Confirmar código" }).click();
-  await expect(list.getByRole("listitem")).toHaveCount(10);
+  await expect(page.getByRole("list", { name: "Códigos de recuperação" }).getByRole("listitem")).toHaveCount(10);
   noProblems(watched);
 });
 
@@ -388,7 +396,8 @@ test("a chave que o aparelho acha entra sozinha; a que ele não acha entra depoi
   await inside(page);
   // A senha e a chave juntas confirmam quem é para cuidar das próprias chaves.
   await goInside(page, SECURITY);
-  await page.getByRole("button", { name: "Gerar códigos", exact: true }).click();
+  await page.getByRole("button", { name: "Gerar novos códigos" }).click();
+  await page.getByRole("button", { name: "Gerar novos", exact: true }).click();
   await expect(page.getByRole("list", { name: "Códigos de recuperação" }).getByRole("listitem")).toHaveCount(10);
   noProblems(watched);
 });
@@ -488,7 +497,7 @@ test("redefinir a senha suspende as chaves; a pessoa reativa a que reconhece e a
   await page.getByRole("button", { name: `Reativar ${mine}` }).press("Enter");
   await expect(page.getByRole("listitem").filter({ hasText: mine })).toContainText("Reativada");
   await audit(page, testInfo, "16-revisao-uma-reativada");
-  await page.getByRole("button", { name: "Concluir e remover a chave que sobrou" }).click();
+  await page.getByRole("button", { name: "Concluir sem a chave que sobrou" }).click();
   await expect(page).toHaveURL(/\/auth\/login/u);
   await enterWithKey(page, user);
   await inside(page);

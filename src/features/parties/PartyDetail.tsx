@@ -26,6 +26,8 @@ import { PartyPrivacyTab } from "@/features/privacy/PartyPrivacyTab";
 import { PartyReceivablesList } from "@/features/sales-reports/PartyReceivablesList";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { BUYER_TYPE_LABELS, looksLikePublicBuyer, needsBuyerType } from "../../../backend/shared/src/public-buyer";
+
 import { resourceOfRole, serverCodeOf, type Party, type PartySummary } from "./api";
 import { CreditCheckCard } from "./CreditCheckCard";
 import {
@@ -108,10 +110,10 @@ function SummaryTab({ query }: { query: SummaryQuery }) {
         />
       </MetricCard>
       <MetricCard label="Em aberto">
-        <MoneyMetric query={query} section="receivables" source="Contas a receber em aberto deste cadastro" cents={(summary) => summary.openReceivablesCents} />
+        <MoneyMetric query={query} section="receivables" source="Contas a receber em aberto hoje deste cadastro" cents={(summary) => summary.openReceivablesCents} />
       </MetricCard>
       <MetricCard label="Atrasado">
-        <MoneyMetric query={query} section="receivables" source="Contas a receber vencidas deste cadastro" cents={(summary) => summary.overdueReceivablesCents} />
+        <MoneyMetric query={query} section="receivables" source="Contas a receber vencidas hoje deste cadastro" cents={(summary) => summary.overdueReceivablesCents} />
       </MetricCard>
       <MetricCard label="Última compra">
         {query.isPending ? <p className="text-sm text-muted-foreground">Carregando…</p> : null}
@@ -245,6 +247,9 @@ export function PartyDetail({ partyId, open, onOpenChange, onEdit, onDeleted }: 
           <div><dt className="text-muted-foreground">Cidade</dt><dd className="text-foreground">{partyCity(party)}</dd></div>
           <div><dt className="text-muted-foreground">E-mail</dt><dd className="break-words text-foreground">{party.email ?? "—"}</dd></div>
           <div><dt className="text-muted-foreground">Telefone</dt><dd className="text-foreground">{party.phone ?? party.mobile ?? "—"}</dd></div>
+          {party.buyerType || (party.roles.includes("customer") && needsBuyerType(party)) ? (
+            <div><dt className="text-muted-foreground">Tipo de comprador</dt><dd className="text-foreground">{party.buyerType ? BUYER_TYPE_LABELS[party.buyerType] : `Falta responder${looksLikePublicBuyer(party.name) ? ": parece um órgão público" : ""}. Edite o cadastro, na parte Fiscal, antes da primeira venda de 2027.`}</dd></div>
+          ) : null}
         </dl>
 
         {canEdit || canDelete ? (

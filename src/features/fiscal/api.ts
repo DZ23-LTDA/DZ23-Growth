@@ -54,7 +54,8 @@ export interface FiscalDocument {
   authorizedAt: string | null;
   /** Data do fato gerador (AAAA-MM-DD, no fuso do estabelecimento). */
   factDate: string;
-  totals: { documentCents: number; withheldCents: number; expectedNetCents: number };
+  /** `payableCents` (R27): o que o cliente paga quando CBS e IBS são cobrados por fora de `documentCents`. */
+  totals: { documentCents: number; withheldCents: number; expectedNetCents: number; payableCents?: number };
   recipientPartyId: string | null;
   rejection: FiscalRejection | null;
   /** Só simulação e homologação deixam isto falso: a nota nunca vale como nota fiscal. */
@@ -331,15 +332,30 @@ export interface SalesWithoutDocument {
 export const SALES_WITHOUT_DOCUMENT_SAMPLE = 5;
 
 /** F4-PEND-SRV: `GET /api/fiscal/v2/alerts/sales-without-document?limit=5` → `{ count, items }` (notas fiscais: ver). */
-export async function getSalesWithoutDocument(): Promise<SalesWithoutDocument> {
+export async function getSalesWithoutDocument(from: string | null = null): Promise<SalesWithoutDocument> {
   const data = unwrap<Partial<SalesWithoutDocument>>(
-    await api.get("/api/fiscal/v2/alerts/sales-without-document", { query: { limit: SALES_WITHOUT_DOCUMENT_SAMPLE }, skipGlobalErrorHandler: true }),
+    await api.get("/api/fiscal/v2/alerts/sales-without-document", { query: { limit: SALES_WITHOUT_DOCUMENT_SAMPLE, ...(from ? { from } : {}) }, skipGlobalErrorHandler: true }),
   );
   return {
     count: typeof data?.count === "number" ? data.count : 0,
     items: Array.isArray(data?.items) ? data.items : [],
   };
 }
+
+/** F4-102: notas com valor da autoridade diferente do DZ23, ainda sem conferência (aviso do sino). */
+export interface AuthorityDivergenceNotes {
+  count: number;
+  items: Array<{ documentId: string; type: string; number: string | null; environment: FiscalEnvironment; detectedAt: string }>;
+}
+
+/** `GET /api/fiscal/v2/alerts/authority-divergences?limit=1`: o total e a mais recente (notas fiscais: ver). */
+export async function getAuthorityDivergences(): Promise<AuthorityDivergenceNotes> {
+  const data = unwrap<Partial<AuthorityDivergenceNotes>>(
+    await api.get("/api/fiscal/v2/alerts/authority-divergences", { query: { limit: 1 }, skipGlobalErrorHandler: true }),
+  );
+  return { count: typeof data?.count === "number" ? data.count : 0, items: Array.isArray(data?.items) ? data.items : [] };
+}
+
 /** Versões do regime tributário do estabelecimento (vazio = ainda sem regime informado). */
 export async function countRegimeVersions(establishmentId: string): Promise<number> {
   const data = unwrap<{ versions?: unknown[] }>(await api.get(`/api/fiscal/profile/${enc(establishmentId)}/regime`, { skipGlobalErrorHandler: true }));

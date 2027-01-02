@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import type { DatabaseTransaction } from '../../database/index.js';
+import type { KitComposition } from '../sales-v2/sale-v2.repository.js';
 import type { SaleV2Scope } from '../sales-v2/sale-v2.types.js';
 import type { OfflineSaleHabits } from './offline-sale-unusual.js';
 import type {
@@ -278,8 +279,8 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
         ${JSON.stringify({ ...input.payload, vendaId: input.saleId, esperadoRecalculado: recalculated })}::jsonb, ${input.actorId})`);
   }
 
-  async markItemsStocked(tx: DatabaseTransaction, scope: SaleV2Scope, saleId: string): Promise<void> {
-    await tx.execute(sql`UPDATE public.pos_sale_items SET stock_pending = false
+  async markItemsStocked(tx: DatabaseTransaction, scope: SaleV2Scope, saleId: string, components: ReadonlyMap<string, NonNullable<KitComposition>>): Promise<void> {
+    await tx.execute(sql`UPDATE public.pos_sale_items SET stock_pending = false, kit_components = COALESCE(${JSON.stringify(Object.fromEntries(components))}::jsonb -> pg_catalog.lower(product_id), kit_components)
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sale_id = ${saleId}::uuid AND stock_pending`);
   }
 }

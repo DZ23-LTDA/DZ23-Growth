@@ -90,7 +90,7 @@ describe('F4-C4: Imposto Seletivo (motor puro)', () => {
     expect(mineral.source.act).toContain('Medida Provisória nº 1.399');
     expect(mineral.source.article).toContain('art. 6º, III, a, 3');
     expect(mineral.scenarios).toContain(RULE_EFFECT_TAGS.provisional);
-    expect([mineral.validFrom, mineral.validTo]).toEqual(['2027-02-02', '2028-01-01']); // MP art. 19 e art. 6º (até 31/12/2027)
+    expect([mineral.validFrom, mineral.validTo]).toEqual(['2027-03-01', '2028-01-01']); // início da cobrança (depois da MP, art. 19) e art. 6º (até 31/12/2027)
 
     const item2601 = item({ ncm: '26011100', valueCents: 80_000, excludedTaxesCents: { icms: 9_600 } });
     const result = okResult(calculateSelectiveTax(context(), [item2601], resolve));
@@ -101,8 +101,8 @@ describe('F4-C4: Imposto Seletivo (motor puro)', () => {
     expect(result.items[0]!.notes.join(' ')).toContain('provisória');
     expect(result.totals.provisional).toBe(true);
 
-    // Antes dos efeitos da MP (02/02/2027) e de 2028 em diante: sem alíquota em vigor → recusa.
-    expect(calculateSelectiveTax(context({ factDate: '2027-01-15' }), [item2601], resolve).ok).toBe(false);
+    // Antes do início da cobrança: sem imposto. De 2028 em diante: sem alíquota em vigor → recusa.
+    expect(okResult(calculateSelectiveTax(context({ factDate: '2027-02-28' }), [item2601], resolve)).items[0]!.lines).toEqual([]);
     expect(calculateSelectiveTax(context({ factDate: '2028-03-01' }), [item2601], resolve).ok).toBe(false);
   });
 
@@ -119,7 +119,7 @@ describe('F4-C4: Imposto Seletivo (motor puro)', () => {
   it('todo código do Anexo XVII tem regra de IS desde 2027 (nunca fica sem cálculo calado)', () => {
     for (const prefix of ANEXO_XVII_NCM) {
       const ncm = prefix.padEnd(8, '0');
-      for (const factDate of ['2027-01-15', '2027-06-01', '2028-06-01']) {
+      for (const factDate of ['2027-03-01', '2027-06-01', '2028-06-01']) {
         const outcome = calculateSelectiveTax(context({ factDate }), [item({ ncm })], resolve);
         // Ou calcula por uma regra nacional do IS, ou recusa dizendo o que falta; nunca "sem regra, sem IS".
         if (outcome.ok) expect(outcome.result.items[0]!.ruleId, `${ncm} em ${factDate}`).toMatch(/^nacional\.is\./u);

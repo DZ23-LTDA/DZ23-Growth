@@ -12,12 +12,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RecoveryCodesList } from "@/components/auth/RecoveryCodesList";
 import { EmailProofNotice } from "@/components/auth/EmailProofNotice";
 import { useAuthStore } from "@/stores/authStore";
 import { ApiError } from "@/lib/http/ApiError";
 import { PasskeyApiClient, type PasskeySummary } from "@/services/auth/passkey-api-client";
 import { deviceWord, suggestPasskeyName } from "@/services/auth/passkey-names";
 import { PASSKEY_UNSUPPORTED, passkeyErrorMessage, passkeySupported, serverCodeOf } from "@/services/auth/passkey-errors";
+import { refreshSecondFactor } from "@/services/auth/second-factor-state";
 
 const LAST_METHOD =
   "Esta é a única forma de entrar na sua conta, por isso ela não foi removida. Adicione outra chave de acesso, ou crie uma senha por Esqueci minha senha na tela de entrada, e tente de novo.";
@@ -26,7 +28,8 @@ function removedMessage(revoked: number | undefined): string {
   return revoked ? `Chave de acesso removida. Outras sessões encerradas: ${revoked}.` : "Chave de acesso removida.";
 }
 
-export function PasskeysSection() {
+/** `onCodesCreated`: a primeira chave trouxe os códigos de recuperação, e quem os mostra precisa se atualizar. */
+export function PasskeysSection({ onCodesCreated }: { onCodesCreated?: () => void } = {}) {
   const companyZone = useCompanyZone();
   const supported = passkeySupported();
   const device = deviceWord();
@@ -37,7 +40,9 @@ export function PasskeysSection() {
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<PasskeySummary | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
   const [proofMissing, setProofMissing] = useState(false);
+  const [canSendEmail, setCanSendEmail] = useState(true);
   const email = useAuthStore((state) => state.user?.email ?? "");
   const addRef = useRef<HTMLButtonElement>(null);
   // O foco volta só depois que os botões deixam de estar desativados.
@@ -53,6 +58,7 @@ export function PasskeysSection() {
         setItems(result.passkeys);
         // Explica o que falta antes de a pessoa tentar; o servidor continua sendo quem recusa.
         setProofMissing(result.emailProven === false);
+        setCanSendEmail(result.canSendEmail !== false);
       })
       .catch(() => { if (active) setLoadFailed(true); });
     return () => { active = false; };
@@ -70,9 +76,14 @@ export function PasskeysSection() {
     setBusy(true);
     focusNext.current = addRef.current;
     try {
-      const created = await PasskeyApiClient.register(name.trim() || ((saved) => suggestPasskeyName(saved, (items ?? []).map((item) => item.name))));
+      const { recoveryCodes, ...created } = await PasskeyApiClient.register(name.trim() || ((saved) => suggestPasskeyName(saved, (items ?? []).map((item) => item.name))));
       setItems((current) => [created, ...(current ?? [])]);
+      void refreshSecondFactor().catch(() => undefined);
       setName("");
+      if (recoveryCodes?.length) {
+        setCodes(recoveryCodes);
+        onCodesCreated?.();
+      }
       toast.success("Chave de acesso criada. Você já pode entrar sem digitar a senha.");
     } catch (error) {
       if (serverCodeOf(error) === "AUTH_EMAIL_PROOF_REQUIRED") setProofMissing(true);
@@ -132,11 +143,12 @@ export function PasskeysSection() {
         <div className="space-y-1.5"><Label htmlFor="access-key-name">Nome da chave de acesso</Label><Input id="access-key-name" value={name} maxLength={80} placeholder="Se ficar em branco, sugerimos um nome" onChange={(event) => setName(event.target.value)} /></div>
         <Button ref={addRef} disabled={busy || !supported || proofMissing} onClick={() => void register()}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Adicionar nova chave de acesso</Button>
       </div>
+      {codes ? <RecoveryCodesList codes={codes} onDone={() => { setCodes(null); setTimeout(() => addRef.current?.focus(), 0); }} /> : null}
       {items?.some((item) => item.deviceType === "multiDevice") ? (
         <p className="text-sm text-muted-foreground">Sincronizada: ela acompanha a sua conta Google, Apple ou o seu gerenciador de senhas.</p>
       ) : null}
       {!supported ? <p className="text-sm text-muted-foreground">{PASSKEY_UNSUPPORTED} Use outro navegador ou aparelho para cadastrar.</p> : null}
-      {proofMissing ? <EmailProofNotice email={email} /> : null}
+      {proofMissing ? <EmailProofNotice email={email} canSend={canSendEmail} /> : null}
       {items?.some((item) => item.suspended) ? (
         <p role="note" className="rounded-md border p-3 text-sm">
           Você redefiniu a senha, e as chaves de acesso ficaram suspensas. Reative só as que você reconhece, usando o próprio aparelho, e remova as outras.

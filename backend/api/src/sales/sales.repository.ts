@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lte, notInArray, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { DEFAULT_COMMISSION_TAX_BASE, DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { DEFAULT_SALES_SETTINGS, SALES_CANCELLED_STATUSES } from '../../../shared/src/sales.js';
 import { versionOf } from '../database/row-version.js';
 import { escapeLikePattern } from '../search/search-text.js';
@@ -19,6 +20,7 @@ import {
   prepareSalesDocument,
   prepareSettings,
   salesSearchTokens,
+  shownPriceTaxMode,
 } from './sales-prepare.js';
 import { assertTransition } from './sales-state.js';
 import { canonicalQuantity } from './sales-totals.js';
@@ -229,7 +231,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
     const current = isUuid(id) ? await this.load(tx, checked, id, true) : null;
     if (!current) throw new SalesError('SALES_DOCUMENT_NOT_FOUND');
     const prepared = mergeSalesPatch(current.doc, patch, current.legacySource);
-    const linesChanged = JSON.stringify(current.doc.items.map(({ id: _id, ...line }) => line)) !== JSON.stringify(prepared.items);
+    const linesChanged = JSON.stringify(current.doc.items.map(({ id: _id, ...line }) => line)) !== JSON.stringify(prepared.items.map(({ id: _id, ...line }) => line));
     const installmentsChanged = JSON.stringify(current.doc.installments) !== JSON.stringify(prepared.installments);
     if (linesChanged) {
       await guard(tx.delete(salesDocumentItems).where(and(byDocument(salesDocumentItems, checked, current.doc.id))));
@@ -287,6 +289,8 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
         defaultInstallments: row.defaultInstallments,
         defaultIntervalDays: row.defaultIntervalDays,
         quoteFooter: row.quoteFooter ?? undefined,
+        priceTaxMode: shownPriceTaxMode(row.priceTaxMode),
+        commissionTaxBase: row.commissionTaxBase === DEFAULT_COMMISSION_TAX_BASE ? undefined : row.commissionTaxBase,
       });
     });
   }
@@ -302,6 +306,8 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
       defaultInstallments: after.defaultInstallments,
       defaultIntervalDays: after.defaultIntervalDays,
       quoteFooter: after.quoteFooter ?? null,
+      priceTaxMode: after.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE,
+      commissionTaxBase: after.commissionTaxBase ?? DEFAULT_COMMISSION_TAX_BASE,
       updatedBy: actor,
     };
     await tx.insert(salesSettings)
@@ -413,6 +419,8 @@ function headerColumns(doc: PreparedSalesDocument) {
     discount: centsToDecimal(doc.totals.discountCents),
     freight: centsToDecimal(doc.totals.freightCents),
     otherCosts: centsToDecimal(doc.totals.otherCostsCents),
+    taxesOnTopCents: doc.totals.taxesOnTopCents ?? 0,
+    priceTaxMode: doc.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE,
     total: centsToDecimal(doc.totals.totalCents),
     notes: doc.notes ?? null,
     internalNotes: doc.internalNotes ?? null,
@@ -429,6 +437,7 @@ function headerColumns(doc: PreparedSalesDocument) {
 
 function itemColumns(scope: SalesScope, documentId: string, item: PreparedSalesItem, index: number, actor: string) {
   return {
+    ...(item.id ? { id: item.id } : {}),
     tenantId: scope.tenantId,
     companyId: scope.companyId,
     documentId,
@@ -453,6 +462,7 @@ function headerFromRow(row: SalesDocumentRow & { version: string }): Omit<SalesD
     discountCents: toCents(row.discount),
     freightCents: toCents(row.freight),
     otherCostsCents: toCents(row.otherCosts),
+    ...(row.taxesOnTopCents !== 0 ? { taxesOnTopCents: row.taxesOnTopCents } : {}),
     totalCents: toCents(row.total),
   };
   return defined<Omit<SalesDocument, 'items' | 'installments'>>({
@@ -487,6 +497,7 @@ function headerFromRow(row: SalesDocumentRow & { version: string }): Omit<SalesD
     contractId: row.contractId,
     ownerId: row.ownerId,
     approvedDiscountBy: row.approvedDiscountBy,
+    priceTaxMode: shownPriceTaxMode(row.priceTaxMode),
     isDemo: row.isDemo,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

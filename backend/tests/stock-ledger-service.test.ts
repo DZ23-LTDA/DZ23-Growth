@@ -278,6 +278,36 @@ describe('estorno e devolução (ADR-0007 §2.5)', () => {
     expect(repository.companyRow(scope, P)).toMatchObject({ qtyMilli: 3_000, valueCents: 1_000 });
   });
 
+  it('PEND-328: a volta de uma devolução cancelada sai pelo valor exato, uma vez só, também com lote vencido e custo médio já outro; depois, a saída pode ser devolvida de novo', async () => {
+    const { repository, post } = setup({ today: '2026-12-13' });
+    repository.seedLot(scope, { id: LOT_X, productId: L, code: 'LX', expiresOn: '2026-12-20' });
+    await post([entry(L, 3_000, 1_000, { lotId: LOT_X })]);
+    const [out] = await post([sale(L, 2_000, { lotId: LOT_X })]);
+    const back = (label: string) => post([{ ...sale(L, 1_000, { lotId: LOT_X }), kind: 'sale_reversal', returnsMovementId: out!.id, effectKey: key(label) }]);
+    const [returned] = await back('volta');
+    await post([entry(L, 3_000, 9_000, { lotId: LOT_X })]);
+    const before = repository.companyRow(scope, L)!;
+    const undo = (extra: Partial<StockMovementRequest> = {}) => service.post([sale(L, 1_000, { lotId: LOT_X, reversesMovementId: returned!.id, effectKey: key('desfeita'), ...extra })]);
+    // O lote venceu entre a volta e o cancelamento: a mercadoria já está com o cliente.
+    const service = { post: (requests: StockMovementRequest[]) => repository.transaction((tx) => new StockLedgerService(repository, { today: () => '2026-12-27' }).post(tx, scope, ACTOR, requests, {})) };
+    for (const wrong of [{ qtyMilli: 500 }, { origin: origin('venda-2') }]) expect((await errorOf(undo(wrong)))?.code).toMatch(/^INVENTORY_/u);
+    const [gone] = await undo();
+    expect(gone).toMatchObject({ kind: 'sale_output', qtyMilli: 1_000, valueCents: returned!.valueCents });
+    expect(repository.companyRow(scope, L)).toMatchObject({ qtyMilli: before.qtyMilli - 1_000, valueCents: before.valueCents - returned!.valueCents });
+    expect(await errorOf(undo())).toMatchObject({ code: 'INVENTORY_MOVEMENT_ALREADY_REVERSED' });
+    await back('volta');
+    await back('volta');
+    expect(await errorOf(back('volta'))).toMatchObject({ code: 'INVENTORY_RETURN_EXCEEDS_ORIGINAL' });
+  });
+
+  it('PEND-328: só a volta de uma devolução se desfaz por saída: compra, saída e estorno de venda cancelada não', async () => {
+    const { post } = setup();
+    const [receipt] = await post([entry(P, 5_000, 5_000)]);
+    const [out] = await post([sale(P, 1_000)]);
+    const [cancelled] = await post([{ ...sale(P, 1_000), kind: 'sale_reversal', reversesMovementId: out!.id, effectKey: key('estorno') }]);
+    for (const movement of [receipt!, out!, cancelled!]) expect(await errorOf(post([sale(P, movement.qtyMilli, { reversesMovementId: movement.id })])), movement.kind).toMatchObject({ code: 'INVENTORY_MOVEMENT_NOT_REVERSIBLE' });
+  });
+
   it('devolver mais que a saída → INVENTORY_RETURN_EXCEEDS_ORIGINAL', async () => {
     const { post } = setup();
     await post([entry(P, 3_000, 1_000)]);

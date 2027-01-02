@@ -14,6 +14,8 @@ import { sql } from 'drizzle-orm';
 import { PostgresEstablishmentRepository } from '../../establishments/establishment.repository.js';
 import { partyAddressFiscalRank } from '../party-address-order.js';
 
+import type { ReachableParty } from '../../parties/party-reach.js';
+import type { PartyRole } from '../../parties/parties.types.js';
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { DceDeclaration, DceDeclarationInput, DceItem } from './dce.types.js';
@@ -24,7 +26,7 @@ export interface DceScope {
 }
 
 /** Pessoa do cadastro, como o DC-e precisa dela. */
-export interface DceStoredParty {
+export interface DceStoredParty extends ReachableParty {
   id: string;
   kind: 'pf' | 'pj' | 'estrangeiro';
   name: string;
@@ -217,11 +219,11 @@ export class PostgresDcePartyReader implements DcePartyReader<DatabaseTransactio
   async find(tx: DatabaseTransaction, scope: DceScope, partyId: string): Promise<DceStoredParty | null> {
     if (typeof partyId !== 'string' || !UUID.test(partyId)) return null;
     const executor = tx as unknown as Executor;
-    const party = (await executor.execute(sql`SELECT id::text AS id, kind, name, document_kind, document_value, taxpayer_indicator, phone, mobile, email
+    const party = (await executor.execute(sql`SELECT id::text AS id, kind, name, document_kind, document_value, taxpayer_indicator, phone, mobile, email, owner_id, roles
       FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid
         AND deleted_at IS NULL AND anonymized_at IS NULL`)).rows[0] as
       { id: string; kind: DceStoredParty['kind']; name: string; document_kind: DceStoredParty['documentKind']; document_value: string | null;
-        taxpayer_indicator: DceStoredParty['taxpayer']; phone: string | null; mobile: string | null; email: string | null } | undefined;
+        taxpayer_indicator: DceStoredParty['taxpayer']; phone: string | null; mobile: string | null; email: string | null; owner_id: string; roles: PartyRole[] } | undefined;
     if (!party) return null;
     const address = (await executor.execute(sql`SELECT street, number, complement, district, city, city_ibge, state, postal_code, country
       FROM public.party_addresses WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND party_id = ${partyId}::uuid AND deleted_at IS NULL
@@ -230,7 +232,7 @@ export class PostgresDcePartyReader implements DcePartyReader<DatabaseTransactio
         state: string | null; postal_code: string | null; country: string } | undefined;
     return {
       id: party.id, kind: party.kind, name: party.name, documentKind: party.document_kind, documentValue: party.document_value,
-      taxpayer: party.taxpayer_indicator, phone: party.phone ?? party.mobile, email: party.email,
+      taxpayer: party.taxpayer_indicator, phone: party.phone ?? party.mobile, email: party.email, ownerId: party.owner_id, roles: party.roles,
       address: address ? {
         street: address.street, number: address.number, complement: address.complement, district: address.district, city: address.city,
         cityIbge: address.city_ibge, state: address.state, postalCode: address.postal_code, country: address.country,

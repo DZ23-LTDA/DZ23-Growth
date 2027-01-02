@@ -19,12 +19,13 @@ const FIELDS: Record<string, Partial<Record<Check, string>>> = {
   'plugins/banking-statements.ts': { digitado: 'amountCents' },
   'plugins/finance-recurrences.ts': { digitado: 'amountCents', cadastro: 'fineBp interestMonthlyBp' },
   'plugins/finance-setup.ts': { cadastro: 'openingBalanceCents defaultFineBp defaultInterestMonthlyBp' },
+  'plugins/fiscal-bell.ts': { resposta: 'totalCents' },
   'plugins/fiscal-dce.ts': { digitado: 'unitValueCents' },
   'plugins/fiscal-documents.ts': { digitado: 'unitPriceCents amountCents' },
   'plugins/fiscal-manifests.ts': { digitado: 'valueCents' },
   'plugins/fiscal-profile.ts': { cadastro: 'ratePpm baseReductionPpm' },
   'plugins/fiscal-received-payables.ts': { conferido: 'amountCents' },
-  'plugins/fiscal-returns.ts': { digitado: 'amountCents' },
+  'plugins/fiscal-returns.ts': { digitado: 'amountCents settledByHandCents' },
   'plugins/fiscal-transport.ts': { digitado: 'valueCents serviceValueCents', conferido: 'receivableCents' },
   'plugins/inventory-production.ts': { digitado: 'extraCostCents' },
   'plugins/inventory-v2.ts': { digitado: 'valueCents' },
@@ -47,8 +48,8 @@ const FIELDS: Record<string, Partial<Record<Check, string>>> = {
   'routes/finance/titles.schemas.ts': { conferido: 'amountCents principalCents fineCents interestCents discountCents', digitado: 'adjustmentCents', cadastro: 'fineBp interestMonthlyBp' },
   'routes/parties/parties.schemas.ts': { cadastro: 'creditLimitCents' },
   'routes/pricing/pricing.schemas.ts': { cadastro: 'priceCents adjustmentBp defaultCommissionBp percentBp maxDiscountBp' },
-  'routes/recurring-contracts/contracts.schemas.ts': { alcada: 'unitPriceCents discountCents', cadastro: 'percentBp' },
-  'routes/sales/sales.schemas.ts': { alcada: 'unitPriceCents discountCents', conferido: 'amountCents', digitado: 'freightCents otherCostsCents' },
+  'routes/recurring-contracts/contracts.schemas.ts': { alcada: 'unitPriceCents discountCents', conferido: 'expectedTotalCents', cadastro: 'percentBp' },
+  'routes/sales/sales.schemas.ts': { alcada: 'unitPriceCents discountCents', conferido: 'amountCents expectedTotalCents', digitado: 'freightCents otherCostsCents' },
 };
 
 const root = join(import.meta.dirname, '../api/src');

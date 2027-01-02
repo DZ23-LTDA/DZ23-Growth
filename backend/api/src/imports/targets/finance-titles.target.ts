@@ -6,7 +6,9 @@ import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { lockTitles } from '../../finance/ledger/lock-titles.js';
 import { RowErrors, maxLength, money, text } from './target.js';
+import { partyReach } from '../../parties/party-reach.js';
 
+import type { ReachableParty } from '../../parties/party-reach.js';
 import type { EffectiveAccess } from '../../../../shared/src/access-control.js';
 import type { FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { FinanceLedgerAuditWriter, FinanceLedgerServiceDeps } from '../../finance/ledger/ledger.service.js';
@@ -483,7 +485,7 @@ export const financeTitlesTarget: ImportTargetDefinition = {
  * Gravador
  * ---------------------------------------------------------------------------------------------- */
 
-export type PartyHit = { id: string; name: string; tradeName: string | null; kind: 'pf' | 'pj' | 'estrangeiro'; documentValue: string | null };
+export type PartyHit = { id: string; name: string; tradeName: string | null; kind: 'pf' | 'pj' | 'estrangeiro'; documentValue: string | null } & Pick<ReachableParty, 'ownerId' | 'roles'>;
 
 /** Pessoas da empresa (F2) pelo documento ou pelo nome/nome fantasia (sem acento e sem caixa). */
 export interface FinanceImportPartyDirectory {
@@ -580,7 +582,8 @@ export function financeTitlesImportWriter<Tx, FTx>(deps: FinanceTitlesImportDeps
           else names.add(plainName(raw));
         }
       }
-      const hits = documents.size + names.size > 0 ? await deps.parties.lookup(scope, { documents: [...documents], names: [...names] }) : [];
+      const found = documents.size + names.size > 0 ? await deps.parties.lookup(scope, { documents: [...documents], names: [...names] }) : [];
+      const hits = request.access ? found.filter(partyReach(request.actorId, request.access, scope)) : found;
       const partiesByDocument = new Map<string, PartyRef>();
       const partiesByName = new Map<string, PartyRef[]>();
       for (const hit of hits) {

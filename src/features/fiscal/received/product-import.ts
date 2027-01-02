@@ -7,6 +7,7 @@
  * inteiros (`unitPriceCents`); o navegador só mostra e devolve o que a pessoa escolheu.
  */
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/http/ApiError";
 
 import { unwrap } from "../api";
 
@@ -68,7 +69,7 @@ export interface ProductImportOutcome {
 
 export async function getProductImportPreview(id: string): Promise<ProductImportPreview> {
   const preview = unwrap<{ preview?: ProductImportPreview }>(await api.get(base(id), { skipGlobalErrorHandler: true })).preview;
-  if (!preview) throw new Error("O servidor não devolveu a prévia dos produtos da nota. Tente de novo.");
+  if (!preview) throw new ApiError({ code: "unknown", message: "O servidor não devolveu a prévia dos produtos da nota. Tente de novo." });
   return { ...preview, items: Array.isArray(preview.items) ? preview.items : [] };
 }
 

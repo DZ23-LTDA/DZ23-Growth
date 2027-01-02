@@ -41,6 +41,7 @@ const REASON_LABELS: Record<string, string> = {
   SECOND_FACTOR_REQUEST_RELEASED: "Pedido de revisão aceito",
   SECOND_FACTOR_REQUEST_REFUSED: "Pedido de revisão recusado",
   SECOND_FACTOR_REQUEST_CANCELLED: "Pedido de revisão cancelado",
+  SECOND_FACTOR_REQUEST_CONTESTED: "Recuperação deixou de concluir sozinha",
   PASSWORD_RETIRED: "Senha retirada",
   PASSKEYS_RETIRED: "Chaves de acesso retiradas",
   SECURITY_UPDATE: "Encerrada por atualização de segurança",

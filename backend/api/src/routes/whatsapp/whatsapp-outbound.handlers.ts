@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createSofiaChannelAdapter } from '../../ai/sofia/channels/sofia-channel.adapters.js';
 import { requireValidLicense } from '../../billing/index.js';
 import { successResponse } from '../../core/responses.js';
+import { requireAssetAccess } from '../../access-control/asset-access.js';
 import { requireAccess } from '../../access-control/require-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { sendWhatsAppTestMessageSchema } from './whatsapp.schemas.js';
@@ -61,6 +62,7 @@ export async function handleSendWhatsAppTestMessage(
   // fica em `settings.edit`; conectar/desconectar a instância exige dono/administrador (papel).
   await requireAccess(request, { resource: 'inbox', action: 'create' });
   const body = sendWhatsAppTestMessageSchema.parse(request.body);
+  if (body.mediaAssetId) await requireAssetAccess(app, request, scope, body.mediaAssetId, 'read');
 
   return successResponse(await sendWhatsAppForScope(app, {
     ...scope,

@@ -17,6 +17,8 @@ export type DatabaseRetryConfig = {
 export type DatabaseTenantScope = {
   tenantId: string;
   companyId: string;
+  /** Quem grava. O banco o confere onde o autor do registro precisa ser quem está na sessão. */
+  actorId?: string;
   businessUnitId?: string;
   businessUnitIds?: string[];
 };
@@ -49,6 +51,7 @@ export const RLS_LOOKUP_KEYS = [
   'dz23.privacy_user_id',
   'dz23.sofia_message_id',
   'dz23.stripe_subscription_id',
+  'dz23.checkout_session_id',
   'dz23.trial_claim_id',
   'dz23.trial_document_hmac',
   'dz23.trial_domain_hmac',
@@ -132,7 +135,8 @@ export class DatabaseService {
         SELECT
           set_config('dz23.tenant_id', ${tenantId}, true),
           set_config('dz23.company_id', ${companyId}, true),
-          set_config('dz23.business_unit_ids', ${businessUnitIds.join(',')}, true)
+          set_config('dz23.business_unit_ids', ${businessUnitIds.join(',')}, true),
+          set_config('dz23.actor_id', ${scope.actorId?.trim() ?? ''}, true)
       `);
       return handler(transaction);
     });

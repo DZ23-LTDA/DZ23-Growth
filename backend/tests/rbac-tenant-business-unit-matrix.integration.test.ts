@@ -161,7 +161,7 @@ describeWithDatabase('minimum RBAC, tenant and Business Unit HTTP matrix', () =>
             url: `/api/${resource}/${ids.forbiddenUnit}?companyId=${scopeA.companyId}`,
             headers,
           });
-          expect(forbiddenUnitRead.statusCode, `${roleCase.membershipRole}/${resource}: ${forbiddenUnitRead.body}`).toBe(403);
+          expect(forbiddenUnitRead.statusCode, `${roleCase.membershipRole}/${resource}: ${forbiddenUnitRead.body}`).toBe(404);
         }
       }
 

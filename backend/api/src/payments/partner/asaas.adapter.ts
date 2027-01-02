@@ -197,6 +197,22 @@ function decimalToCents(value: unknown): number | null {
   }
 }
 
+/**
+ * REQ-F3-020: soma dos estornos concluídos (`refunds[].status = DONE`; `null` sem nenhum valor válido) e se algum ainda espera. Só `DONE` e `CANCELLED`
+ * são finais; qualquer outra situação conta como em processamento. https://docs.asaas.com/docs/estornos (02/01/2027)
+ */
+function refundsOf(refunds: unknown): { total: number | null; pending?: boolean } {
+  if (!Array.isArray(refunds)) return { total: null };
+  return { total: refundedTotal(refunds), pending: refunds.some((item) => !isRecord(item) || (item.status !== 'DONE' && item.status !== 'CANCELLED')) };
+}
+
+function refundedTotal(refunds: unknown[]): number | null {
+  const done = refunds.filter((item) => isRecord(item) && item.status === 'DONE').map((item) => decimalToCents((item as Record<string, unknown>).value));
+  if (done.length === 0 || done.includes(null)) return null;
+  const total = done.reduce<number>((sum, cents) => sum + cents!, 0);
+  return Number.isSafeInteger(total) && total > 0 ? total : null;
+}
+
 /** bp → percentual com até 2 casas (200 bp → 2; 125 bp → 1.25). */
 function bpToPercent(bp: number): number {
   return Number((bp / 100).toFixed(2));
@@ -482,6 +498,11 @@ export class AsaasAdapter implements PartnerPaymentProvider {
         if (paidCents === null || !paidAt) throw invalidWebhook();
         return [{ eventId, type: 'charge.paid', providerChargeId: payment.id, paidCents, paidAt }];
       }
+      if (event === 'PAYMENT_PARTIALLY_REFUNDED') {
+        if (!occurredAt) throw invalidWebhook();
+        const { total, pending } = refundsOf(payment.refunds);
+        return [{ eventId, type: 'charge.refunded', providerChargeId: payment.id, occurredAt, refundedTotalCents: total, ...(pending === undefined ? {} : { refundPending: pending }) }];
+      }
       const type = event === 'PAYMENT_DELETED' ? 'charge.cancelled'
         : event === 'PAYMENT_REFUNDED' ? 'charge.refunded'
           : event === 'PAYMENT_BANK_SLIP_CANCELLED' ? 'charge.expired'
@@ -642,7 +663,9 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     if (payment.deleted === true) return { providerChargeId: payment.id, status: 'cancelada' };
     const status = typeof payment.status === 'string' ? PAYMENT_STATUS[payment.status] : undefined;
     if (!status) throw invalidResponse();
-    const charge: ProviderCharge = { providerChargeId: payment.id, status };
+    const refunds = refundsOf(payment.refunds);
+    const charge: ProviderCharge = { providerChargeId: payment.id, status, ...(refunds.total === null ? {} : { refundedCents: refunds.total }),
+      ...(refunds.pending === undefined ? {} : { refundPending: refunds.pending }) };
     if (status === 'paga') {
       const paidCents = decimalToCents(payment.value);
       if (paidCents === null) throw invalidResponse();

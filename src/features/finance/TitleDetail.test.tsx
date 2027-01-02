@@ -111,11 +111,13 @@ describe("TitleDetail — parcelas, pagamentos e desfazer pagamento (F3-I1)", ()
 
   it("pagamento já desfeito não oferece desfazer de novo", async () => {
     const base = paidDetail();
-    server.detail = { ...base, settlements: [...base.settlements, { ...base.settlements[0]!, id: "88888888-0000-4000-8000-000000000001", kind: "estorno", reversalOf: BAIXA_1, reason: "erro" }] };
+    server.detail = { ...base, settlements: [...base.settlements, { ...base.settlements[0]!, id: "88888888-0000-4000-8000-000000000001", kind: "estorno", paidOn: "2027-01-10", reversalOf: BAIXA_1, reason: "erro" }] };
     renderDetail();
     await screen.findByRole("heading", { name: "Pagamentos" });
     expect(screen.queryByRole("button", { name: "Desfazer pagamento" })).toBeNull();
     expect(screen.getByText("Desfeito")).toBeInTheDocument();
+    expect(screen.getByText(/Pagamento desfeito: 10\/01\/2027/u)).toBeInTheDocument();
+    expect(screen.getByText("Desfaz o pagamento de 10/12/2026.")).toBeInTheDocument();
   });
 
   it("erro do servidor ao desfazer aparece no diálogo", async () => {

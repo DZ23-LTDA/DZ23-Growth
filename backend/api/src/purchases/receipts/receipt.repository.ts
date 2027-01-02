@@ -7,11 +7,12 @@ import { databaseErrorCode } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
 import { PurchaseReceiptError } from './receipt.errors.js';
 
+import type { AcquisitionCreditPolicy } from '../../../../shared/src/acquisition-credits.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { DbRow } from '../purchase-db.js';
 import type { PurchaseScope } from '../purchases.types.js';
 import type {
-  Divergence, DivergenceKind, PurchaseReceiptSource, PurchaseReceiptStatus, ReceiptHeaderCosts, ReceiptLine, ReceiptLineReform, ReceiptListQuery, ReceiptRecord,
+  Divergence, DivergenceKind, PurchaseReceiptSource, PurchaseReceiptStatus, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInvoiceTax, ReceiptLineReform, ReceiptListQuery, ReceiptRecord,
 } from './receipt.types.js';
 
 /**
@@ -55,6 +56,8 @@ export interface ReceiptRepository<Tx> {
 /** Regras de lote do catálogo (preparo da conferência; o razão confere de novo no `post`). */
 export interface ReceiptCatalogReader<Tx> {
   lotRules(tx: Tx, scope: PurchaseScope, productIds: readonly string[]): Promise<Map<string, { tracksLots: boolean; tracksExpiry: boolean }>>;
+  /** O NCM do cadastro de cada produto; `null` ou ausente = sem NCM. */
+  ncms(tx: Tx, scope: PurchaseScope, productIds: readonly string[]): Promise<Map<string, string | null>>;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -96,6 +99,16 @@ function lineOf(row: DbRow): ReceiptLine {
     // F5-C3: nItem da NF-e (recebimento de origem xml); null na linha conferida à mão.
     xmlItemNumber: row.xml_item_number === null || row.xml_item_number === undefined ? null : Number(row.xml_item_number),
     ...(row.reform_treatment === null || row.reform_treatment === undefined ? {} : { reform: reformOf(row) }),
+    ...(row.invoice_issued_on === null || row.invoice_issued_on === undefined ? {} : { invoiceTax: invoiceTaxOf(row) }),
+  };
+}
+
+/** O imposto da nota de papel na linha do recebimento feito à mão. */
+function invoiceTaxOf(row: DbRow): ReceiptLineInvoiceTax {
+  return {
+    issuedOn: String(row.invoice_issued_on), supplierRegime: String(row.invoice_supplier_regime) as ReceiptLineInvoiceTax['supplierRegime'], icmsCents: centsOf(row.invoice_icms_cents),
+    pisCofinsTaxed: row.invoice_pis_cofins_taxed === true, ownUse: row.invoice_own_use === true,
+    credits: { icmsCents: centsOf(row.credit_icms_cents), pisCents: centsOf(row.credit_pis_cents), cofinsCents: centsOf(row.credit_cofins_cents) },
   };
 }
 
@@ -210,11 +223,13 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
       await tx.execute(sql`
         INSERT INTO public.purchase_receipt_lines (id, tenant_id, company_id, receipt_id, line_no, order_line_id, product_id, qty, purchase_unit, conversion_factor,
           stock_qty, unit_price_cents, discount_cents, ipi_cents, icms_st_cents, product_cents, cost_cents, lot_code, lot_expires_on, lot_manufactured_on, xml_item_number,
-          created_by, updated_by)
+          invoice_issued_on, invoice_supplier_regime, invoice_icms_cents, invoice_pis_cofins_taxed, invoice_own_use, credit_icms_cents, credit_pis_cents, credit_cofins_cents, created_by, updated_by)
         VALUES (${line.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${record.id}::uuid, ${line.lineNo}, ${line.orderLineId}::uuid, ${line.productId}::uuid,
           ${qtyText(line.qtyMilli)}::numeric, ${line.purchaseUnit}, ${factor4Text(line.conversionFactor4)}::numeric, ${qtyText(line.stockQtyMilli)}::numeric,
           ${line.unitPriceCents}, ${line.discountCents}, ${line.ipiCents}, ${line.icmsStCents}, ${line.productCents}, ${line.costCents}, ${line.lot?.code ?? null},
           ${line.lot?.expiresOn ?? null}::date, ${line.lot?.manufacturedOn ?? null}::date, ${line.xmlItemNumber ?? null}::integer,
+          ${line.invoiceTax?.issuedOn ?? null}::date, ${line.invoiceTax?.supplierRegime ?? null}, ${line.invoiceTax?.icmsCents ?? null}::bigint, ${line.invoiceTax?.pisCofinsTaxed ?? null}::boolean,
+          ${line.invoiceTax?.ownUse ?? null}::boolean, ${line.invoiceTax?.credits.icmsCents ?? null}::bigint, ${line.invoiceTax?.credits.pisCents ?? null}::bigint, ${line.invoiceTax?.credits.cofinsCents ?? null}::bigint,
           ${record.updatedBy ?? record.createdBy}, ${record.updatedBy ?? record.createdBy})`);
       // FIX-CUSTO-2027: os impostos por fora da linha (só na nota de 2027 em diante), à parte e só inserção.
       if (line.reform) await this.insertReform(tx, scope, record.id, line.id, line.reform, record.updatedBy ?? record.createdBy);
@@ -331,6 +346,8 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
              l.icms_st_cents::text AS icms_st_cents, l.product_cents::text AS product_cents, l.cost_cents::text AS cost_cents, l.lot_code,
              l.lot_expires_on::text AS lot_expires_on, l.lot_manufactured_on::text AS lot_manufactured_on, l.stock_movement_id::text AS stock_movement_id,
              l.lot_id::text AS lot_id, l.xml_item_number,
+             l.invoice_issued_on::text AS invoice_issued_on, l.invoice_supplier_regime, l.invoice_icms_cents::text AS invoice_icms_cents, l.invoice_pis_cofins_taxed, l.invoice_own_use,
+             l.credit_icms_cents::text AS credit_icms_cents, l.credit_pis_cents::text AS credit_pis_cents, l.credit_cofins_cents::text AS credit_cofins_cents,
              t.issued_on::text AS reform_issued_on, t.treatment AS reform_treatment, t.cbs_cents::text AS cbs_cents, t.ibs_cents::text AS ibs_cents,
              t.mono_cbs_cents::text AS mono_cbs_cents, t.mono_ibs_cents::text AS mono_ibs_cents, t.selective_cents::text AS selective_cents,
              t.added_to_cost_cents::text AS added_to_cost_cents, t.cbs_credit_cents::text AS cbs_credit_cents, t.ibs_credit_cents::text AS ibs_credit_cents,
@@ -366,6 +383,30 @@ export class PostgresReceiptCatalogReader implements ReceiptCatalogReader<Databa
     for (const row of rows) map.set(String(row.id), { tracksLots: row.tracks_lots === true, tracksExpiry: row.tracks_expiry === true });
     return map;
   }
+
+  async ncms(tx: DatabaseTransaction, scope: PurchaseScope, productIds: readonly string[]): Promise<Map<string, string | null>> {
+    if (productIds.length === 0) return new Map();
+    const rows = await queryRows(tx, sql`
+      SELECT c.id::text AS id, c.ncm FROM public.catalog_items AS c
+       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id::text = ANY(${textArray(productIds)})
+       ORDER BY c.id`);
+    return new Map(rows.map((row) => [String(row.id), textOrNull(row.ncm)]));
+  }
+}
+
+/** O regime de cada estabelecimento ativo no dia da nota (perfil fiscal em vigor); estabelecimento sem perfil conta como sem regime. */
+export async function readAcquisitionPolicies(tx: DatabaseTransaction, scope: PurchaseScope, onDate: string): Promise<AcquisitionCreditPolicy[]> {
+  const rows = await queryRows(tx, sql`
+    SELECT profile.regime, profile.pis_cofins_regime, profile.ibs_cbs_regime
+      FROM public.company_establishments AS e
+      LEFT JOIN LATERAL (
+        SELECT version.regime, version.pis_cofins_regime, version.ibs_cbs_regime FROM public.fiscal_profile_versions AS version
+         WHERE version.tenant_id = e.tenant_id AND version.company_id = e.company_id AND version.establishment_id = e.id AND version.superseded_at IS NULL
+           AND version.valid_from <= ${onDate}::date AND (version.valid_to IS NULL OR version.valid_to > ${onDate}::date)
+         ORDER BY version.valid_from DESC, version.id DESC LIMIT 1) AS profile ON true
+     WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.active
+     ORDER BY e.id`);
+  return rows.map((row) => ({ regime: textOrNull(row.regime), pisCofinsRegime: textOrNull(row.pis_cofins_regime), ibsCbsRegime: textOrNull(row.ibs_cbs_regime) }));
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -531,6 +572,17 @@ export class InMemoryReceiptCatalogReader implements ReceiptCatalogReader<unknow
   setLotRules(scope: PurchaseScope, productId: string, rule: { tracksLots: boolean; tracksExpiry: boolean }): this {
     this.rules.set(`${scopeKey(scope)}\u0000${productId}`, { ...rule });
     return this;
+  }
+
+  private readonly ncmByProduct = new Map<string, string>();
+
+  setNcm(scope: PurchaseScope, productId: string, ncm: string): this {
+    this.ncmByProduct.set(`${scopeKey(scope)}\u0000${productId}`, ncm);
+    return this;
+  }
+
+  async ncms(_tx: unknown, scope: PurchaseScope, productIds: readonly string[]): Promise<Map<string, string | null>> {
+    return new Map(productIds.map((id) => [id, this.ncmByProduct.get(`${scopeKey(scope)}\u0000${id}`) ?? null]));
   }
 
   async lotRules(_tx: unknown, scope: PurchaseScope, productIds: readonly string[]): Promise<Map<string, { tracksLots: boolean; tracksExpiry: boolean }>> {

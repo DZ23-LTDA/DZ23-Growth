@@ -105,6 +105,8 @@ export interface CreateTitleInput {
 }
 
 type WriteOptions = { auto: boolean; ruleId: string | null; confidence: number };
+const LINE_TREATED_NOTE = 'A linha do extrato já foi tratada na conciliação.';
+const LINE_UNDONE_NOTE = 'A conciliação da linha do extrato foi desfeita.';
 const MANUAL: WriteOptions = { auto: false, ruleId: null, confidence: 100 };
 
 const ID_INFO = { reconciliation: 'dz23:fin-reconciliation:v1', pair: 'dz23:fin-reconciliation-pair:v1', rule: 'dz23:fin-reconciliation-rule:v1' } as const;
@@ -300,6 +302,12 @@ export class ReconciliationService<Tx = unknown> {
           }
         }
         for (const row of active) await this.deps.store.setTransactionStatus(inner, scope, row.bankTransactionId, 'pendente', actor.actorId);
+        // R27 DIN-1: a linha de mês fechado que tinha pendência volta para a lista de conferência; com o mês reaberto, é uma linha comum.
+        const closed = await this.deps.ledgerRepository.closedThrough(inner, scope);
+        for (const line of lines) {
+          if (closed === null || line.postedOn > closed || !active.some((row) => row.bankTransactionId === line.id)) continue;
+          await this.deps.ledger.reopenStatementLine(inner, ledgerActor, scope, line.id, LINE_UNDONE_NOTE);
+        }
         // F3-AE: desfazer é um evento novo ligado à conciliação confirmada (nunca a edita). Conciliação de
         // antes da 001770 ganha o evento confirmado que faltou (autor 'migration') antes do desfazer.
         for (const row of active) {
@@ -376,6 +384,13 @@ export class ReconciliationService<Tx = unknown> {
     if (candidates.settlements.length > 0) return false;
     const direction = directionOfAmount(line.amountCents);
     const amount = Math.abs(line.amountCents);
+    // R27 DIN-1: linha de mês fechado não é lançada sozinha: vira pendência de quem criou a regra e continua no extrato para conferir.
+    const closed = await this.deps.ledgerRepository.closedThrough(tx, scope);
+    if (closed !== null && line.postedOn <= closed) {
+      await this.deps.ledgerRepository.insertLateFact(tx, scope, { source: 'conciliacao', subjectKind: 'linha_extrato', subjectId: line.id, documentId: null, factDate: line.postedOn,
+        postedOn: null, direction, amountCents: amount, ownerId: rule.createdBy, createdBy: actor.actorId });
+      return false;
+    }
     const exact = candidates.installments.filter((row) => row.direction === direction && row.openCents === amount);
     const options: WriteOptions = { auto: true, ruleId: rule.id, confidence: 95 };
     const key = `auto:${line.id}:${await this.deps.store.countReconciliations(tx, scope, line.id)}`;
@@ -708,7 +723,8 @@ export class ReconciliationService<Tx = unknown> {
   }
 
   private ledgerActor(actor: ReconciliationActor): FinanceActor {
-    return { actorId: actor.actorId, access: actor.access, via: 'conciliacao' };
+    // R27 DIN-1: o dinheiro já passou no banco. Linha de mês fechado confirmada por pessoa entra no dia aberto, com pendência.
+    return { actorId: actor.actorId, access: actor.access, via: 'conciliacao', lateFacts: 'data_aberta' };
   }
 
   private write(tx: Tx, actor: ReconciliationActor, scope: FinanceScope, plan: WritePlan): Promise<ReconciliationView> {
@@ -727,6 +743,10 @@ export class ReconciliationService<Tx = unknown> {
         await this.deps.store.insertReconciliation(inner, scope, plan.row, plan.items);
         await this.deps.store.setTransactionStatus(inner, scope, plan.line.id, plan.status, actor.actorId);
         await plan.after?.();
+        // R27 DIN-1: a linha foi tratada; se o lançamento caiu em mês fechado, a pendência que fica é a dele.
+        for (const treated of [plan.line, ...(plan.counterpart ? [plan.counterpart] : [])]) {
+          await this.deps.ledger.resolvePending(inner, this.ledgerActor(actor), scope, { subjectKind: 'linha_extrato', subjectId: treated.id }, LINE_TREATED_NOTE);
+        }
         await this.audit(inner, actor, scope, { action: plan.action, resource: 'fin_reconciliations', recordId: plan.row.id, summary: plan.summary.slice(0, 500),
           after: { kind: plan.row.kind, auto: plan.row.auto, ruleId: plan.row.ruleId, bankTransactionId: plan.line.id, bankAccountId: plan.line.bankAccountId,
             postedOn: plan.line.postedOn, amountCents: plan.line.amountCents, items: plan.items, note: plan.row.note, ...(plan.auditAfter ?? {}) } });

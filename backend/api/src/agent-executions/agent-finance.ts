@@ -5,7 +5,9 @@ import { AuditWriteError } from '../audit-trail/audit-writer.js';
 import { FinanceLedgerService, PostgresFinancePartyReader, postgresFinanceLedgerDeps } from '../finance/ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../finance/setup/setup.repository.js';
 import { AgentExecutionError } from './agent-execution.errors.js';
+import { partyReach } from '../parties/party-reach.js';
 
+import type { ReachableParty } from '../parties/party-reach.js';
 import type { FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -73,7 +75,7 @@ export function ledgerAgentReceivables<Tx>(deps: LedgerAgentReceivablesDeps<Tx>)
       assertMayCreateReceivable(context);
       return deps.transaction(scope, async (tx) => {
         const party = await deps.parties.find(tx, scope, input.customerId);
-        if (!party) throw new AgentExecutionError('AGENT_TOOL_CUSTOMER_NOT_FOUND', 'O cliente não foi encontrado nesta empresa.', 404);
+        if (!party || !agentReachesParty(context, party)) throw new AgentExecutionError('AGENT_TOOL_CUSTOMER_NOT_FOUND', 'O cliente não foi encontrado nesta empresa.', 404);
         const categoryId = await receivableCategory(deps, tx, scope);
         const actor: FinanceActor = { actorId: context.agentId, access: 'system', via: 'agente' };
         const view = await deps.ledger(context).createDocument(tx, actor, scope, {
@@ -107,6 +109,11 @@ function assertMayCreateReceivable(context: AgentToolContext): void {
   };
   const decision = decideAccess(context.actorId, context.access, target);
   if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+}
+
+/** O cliente que a ferramenta cita, pelo perfil de quem executa; sem perfil, nenhum. */
+export function agentReachesParty(context: AgentToolContext, party: ReachableParty): boolean {
+  return context.access !== undefined && partyReach(context.actorId, context.access, context)(party);
 }
 
 async function receivableCategory<Tx>(deps: LedgerAgentReceivablesDeps<Tx>, tx: Tx, scope: FinanceScope): Promise<string> {

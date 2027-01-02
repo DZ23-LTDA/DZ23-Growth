@@ -13,3 +13,11 @@ export function dhEmiFor(instant: Date, timeZone: string): string {
   const abs = Math.abs(offset);
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 }
+
+/** O instante no mesmo deslocamento de um `dhEmi` já gravado. */
+export function dhEmiAtSameOffset(dhEmi: string, instant: Date): string {
+  const offset = /([+-])(\d{2}):(\d{2})$/u.exec(dhEmi);
+  if (!offset) throw new TypeError('FISCAL_DH_EMI_INVALID');
+  const minutes = (Number(offset[2]) * 60 + Number(offset[3])) * (offset[1] === '-' ? -1 : 1);
+  return `${new Date(instant.getTime() + minutes * 60_000).toISOString().slice(0, 19)}${offset[0]}`;
+}

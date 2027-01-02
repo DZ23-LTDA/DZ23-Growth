@@ -5,12 +5,17 @@
  * vendas confirmadas sem nota (F4-PEND-SRV: total e as primeiras, como o servidor conta).
  * O navegador não conta dia, não soma nem decide prazo: só escreve o que veio. Cada aviso tem id estável e aparece UMA vez.
  */
-import { FISCAL_PATH, SALES_PATH, fiscalReceivedPath, fiscalSetupLink } from "./paths";
+import { FISCAL_BUYERS_PATH, FISCAL_PATH, FISCAL_YEAR_END_PATH, SALES_PATH, fiscalDocumentPath, fiscalReceivedPath, fiscalSetupLink } from "./paths";
 import { dateBr } from "./format";
 
-import type { FiscalCertificateStatus, FiscalEnvironment } from "./api";
+import { buyersTexts } from "./buyers/texts";
+import { yearEndTexts } from "./year-end/texts";
 
-export type FiscalAlertKind = "certificado" | "rejeitadas" | "manifestar" | "emissao-automatica" | "venda-sem-nota";
+import type { FiscalCertificateStatus, FiscalEnvironment } from "./api";
+import type { BuyersToIdentify } from "./buyers/api";
+import type { YearEndPending } from "./year-end/api";
+
+export type FiscalAlertKind = "certificado" | "rejeitadas" | "manifestar" | "emissao-automatica" | "venda-sem-nota" | "venda-antes-da-virada" | "tipo-de-comprador" | "valor-da-autoridade";
 
 /**
  * Quantas pendências da emissão automática o sino pede de uma vez (o máximo da rota), para saber o estabelecimento delas. FIX-O9
@@ -53,6 +58,12 @@ export interface FiscalAlertInput {
   autoIssuePending?: { establishmentId: string | null; count: number } | null;
   /** Vendas confirmadas sem nota viva (`count` = todas; `items` = as primeiras, a mais recente antes). `null` = sem acesso ou sem resposta. */
   salesWithoutDocument?: { count: number; items: ReadonlyArray<{ number: string; partyName: string | null; issueDate: string }> } | null;
+  /** R27-AVISO: vendas de antes da virada ainda sem nota; só vira aviso quando o servidor manda (`notify`). */
+  yearEnd?: YearEndPending | null;
+  /** R27: clientes com CNPJ e algo em aberto que falta identificar; só vira aviso quando o servidor manda (`notify`). */
+  buyers?: BuyersToIdentify | null;
+  /** F4-102: notas com valor da autoridade diferente do DZ23, sem conferência (`count` = todas; `items` = a mais recente). */
+  authorityDivergences?: { count: number; items: ReadonlyArray<{ documentId: string; number: string | null; environment: FiscalEnvironment }> } | null;
 }
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
@@ -131,7 +142,17 @@ export function buildFiscalAlerts(input: FiscalAlertInput): FiscalAlert[] {
       actionLabel: "Ver as pendências",
     });
   }
-  const sales = input.salesWithoutDocument;
+  const yearEnd = input.yearEnd?.notify ? input.yearEnd : null;
+  if (yearEnd) {
+    const text = yearEndTexts(yearEnd);
+    alerts.push({ id: "vendas-antes-da-virada", kind: "venda-antes-da-virada", title: text.title, detail: `${text.value} ${text.action}`, to: FISCAL_YEAR_END_PATH, actionLabel: "Ver as vendas sem nota" });
+  }
+  if (input.buyers?.notify) {
+    const text = buyersTexts(input.buyers);
+    alerts.push({ id: "clientes-sem-tipo-de-comprador", kind: "tipo-de-comprador", title: text.title, detail: text.detail, to: FISCAL_BUYERS_PATH, actionLabel: "Ver os clientes" });
+  }
+  // Antes da virada o aviso das vendas de antes dela já conta as mesmas vendas: um assunto, um aviso.
+  const sales = yearEnd?.phase === "antes_da_virada" ? null : input.salesWithoutDocument;
   if (sales && sales.count > 0) {
     const latest = sales.items[0];
     const lead = sales.count === 1 ? "Emita a nota ou confira por que ela não saiu." : "Emita as notas ou confira por que elas não saíram.";
@@ -143,6 +164,19 @@ export function buildFiscalAlerts(input: FiscalAlertInput): FiscalAlert[] {
       detail: latest ? `${lead} A mais recente: venda ${latest.number}${who}, de ${dateBr(latest.issueDate)}.` : lead,
       to: SALES_PATH,
       actionLabel: "Ver as vendas",
+    });
+  }
+  const values = input.authorityDivergences;
+  const note = values?.items[0];
+  if (values && values.count > 0 && note) {
+    const seal = note.environment === "producao" ? "" : ` ${ENVIRONMENT_SEAL[note.environment]}`;
+    alerts.push({
+      id: "valor-da-autoridade",
+      kind: "valor-da-autoridade",
+      title: `${values.count} ${plural(values.count, "nota com valor diferente", "notas com valor diferente")} na prefeitura`,
+      detail: `O imposto apurado não é o que o DZ23 calculou. Veja os dois valores e confira.${note.number ? ` A mais recente: nota ${note.number}.` : ""}${seal}`,
+      to: fiscalDocumentPath(note.documentId),
+      actionLabel: "Ver a nota",
     });
   }
   return alerts;

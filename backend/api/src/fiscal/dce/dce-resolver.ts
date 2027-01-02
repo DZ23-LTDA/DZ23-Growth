@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
 import { DceError } from './dce.types.js';
 
+import type { PartyReach } from '../../parties/party-reach.js';
 import type { DceBackend, DceScope, DceStoredEstablishment, DceStoredParty } from './dce-data.js';
 import type { DceAddress, DceDeclarationInput, DceIssue, DcePerson, DceResolved } from './dce.types.js';
 
@@ -53,13 +54,13 @@ async function issuerOf<Tx>(readers: Readers<Tx>, tx: Tx, scope: DceScope, estab
 }
 
 /** Lê o cadastro e monta a declaração resolvida. 404 (`DCE_*_NOT_FOUND`) ou 422 se a pessoa não serve para a DC-e. */
-export async function resolveDce<Tx>(readers: Readers<Tx>, tx: Tx, scope: DceScope, declaration: DceDeclarationInput & { id: string }): Promise<DceResolved> {
+export async function resolveDce<Tx>(readers: Readers<Tx>, tx: Tx, scope: DceScope, declaration: DceDeclarationInput & { id: string }, reaches?: PartyReach): Promise<DceResolved> {
   const establishment = await readers.establishments.find(tx, scope, declaration.establishmentId);
   if (!establishment) throw new DceError('DCE_ESTABLISHMENT_NOT_FOUND');
   const issuer = await issuerOf(readers, tx, scope, establishment, declaration.factDate);
 
   const recipientStored = await readers.parties.find(tx, scope, declaration.recipientPartyId);
-  if (!recipientStored) throw new DceError('DCE_PARTY_NOT_FOUND', undefined, { role: 'recipient' });
+  if (!recipientStored || reaches?.(recipientStored) === false) throw new DceError('DCE_PARTY_NOT_FOUND', undefined, { role: 'recipient' });
   const recipient = personOf(recipientStored, 'recipient');
 
   let sender: DcePerson;
@@ -83,7 +84,7 @@ export async function resolveDce<Tx>(readers: Readers<Tx>, tx: Tx, scope: DceSco
     };
   } else if (declaration.senderPartyId !== null) {
     const senderStored = await readers.parties.find(tx, scope, declaration.senderPartyId);
-    if (!senderStored) throw new DceError('DCE_PARTY_NOT_FOUND', undefined, { role: 'sender' });
+    if (!senderStored || reaches?.(senderStored) === false) throw new DceError('DCE_PARTY_NOT_FOUND', undefined, { role: 'sender' });
     sender = personOf(senderStored, 'sender');
   } else {
     const issue: DceIssue = {

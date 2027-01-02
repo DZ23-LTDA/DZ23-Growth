@@ -61,6 +61,29 @@ export const ACCESS_ACTIONS = ["view", "create", "edit", "delete", "approve"] as
 export type AccessResource = (typeof ACCESS_RESOURCES)[number];
 export type AccessAction = (typeof ACCESS_ACTIONS)[number];
 
+/**
+ * Áreas da empresa inteira: o que se guarda nelas não é de uma pessoa (conta bancária, extrato, conciliação, lote, DDA, estoque,
+ * configurações, usuários, auditoria, notas recebidas). "Só os seus" não tem o que separar ali, então a marca não vale: o servidor
+ * não a aceita ao salvar o perfil e, num perfil que já a tinha, a área fica fechada até o administrador escolher (`decideAccess`).
+ */
+export const COMPANY_WIDE_RESOURCES = [
+  "inventory",
+  "bank_accounts",
+  "settings",
+  "users",
+  "audit",
+  "reconciliation",
+  "payment_batches",
+  "finance_setup",
+  "fiscal_setup",
+  "fiscal_received",
+] as const satisfies readonly AccessResource[];
+
+/** A área aceita "só os seus"? */
+export function supportsOwnOnly(resource: AccessResource): boolean {
+  return !(COMPANY_WIDE_RESOURCES as readonly AccessResource[]).includes(resource);
+}
+
 /** Ações que um perfil tem num recurso; `ownOnly` limita aos registros do próprio usuário. */
 export interface AccessGrant {
   resource: AccessResource;
@@ -79,6 +102,8 @@ export interface EffectiveAccess {
   profileId: string;
   profileName: string;
   isOwner: boolean;
+  /** Perfil pronto "Contador", sem mudança. Ausente = não é. */
+  isAccountant?: true;
   grants: AccessGrant[];
   scopes: AccessScopes;
 }

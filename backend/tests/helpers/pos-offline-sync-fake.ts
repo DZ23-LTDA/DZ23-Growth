@@ -9,6 +9,7 @@ import type {
   OfflineSaleRow,
   OfflineSyncBackend,
   OfflineSyncRepository,
+  OfflineSyncServiceOptions,
   OfflineUnusualReason,
   PosDeviceRow,
 } from '../../api/src/pos/offline-sync/index.js';
@@ -23,7 +24,7 @@ export const OPENED_AT = '2026-12-14T11:00:00.000Z';
 export const NOW = '2026-12-14T13:00:00.000Z';
 
 export function fakeOfflineSync(options: {
-  enabled?: boolean; stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; closedAt?: string | null; maxDiscountBp?: number;
+  enabled?: boolean; stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; closedAt?: string | null; maxDiscountBp?: number; buyerRefusal?: NonNullable<OfflineSyncServiceOptions['buyerRefusal']>;
 } = {}) {
   const saleOptions: { stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; maxDiscountBp?: number } = {
     ...(options.maxDiscountBp === undefined ? {} : { maxDiscountBp: options.maxDiscountBp }),
@@ -165,7 +166,7 @@ export function fakeOfflineSync(options: {
     auditTransaction: () => undefined,
   };
   const audits: string[] = [];
-  const service = new OfflineSyncService(backend, { now: () => new Date(NOW) });
+  const service = new OfflineSyncService(backend, { now: () => new Date(NOW), ...(options.buyerRefusal ? { buyerRefusal: options.buyerRefusal } : {}) });
   const ctx = (extra: Partial<SaleV2ActorContext> = {}): SaleV2ActorContext => ({
     scope: { tenantId: 'tenant_1', companyId: 'company-1', businessUnitIds: [] }, actorId: 'caixa-1', ownerOnly: false, foreignShift: 'not_found',
     audit: async (event) => { audits.push(event.action); }, ...extra,

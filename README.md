@@ -78,6 +78,17 @@ aplicativo web (tipos, lint, build, bundle, testes e cobertura), jornadas Playwr
 build, testes, segredos, exemplos de ambiente e migrações), integração com PostgreSQL, primeiro uso de ponta a ponta
 (cadastro e login de verdade), smoke público, CodeQL, SBOM e varredura da imagem de contêiner.
 
+## Versões fixadas em `overrides`
+
+O `package.json` não aceita comentário, então o motivo fica aqui. Todas são ferramentas de montagem e teste.
+
+| Override (raiz) | Por quê | Quando tirar |
+|---|---|---|
+| `workbox-build` → `glob` 15.0.14 | O Workbox 7.4.1 (o mais novo) pede o `glob` 11, que o `npm audit` aponta | Quando o `workbox-build` pedir `glob` 15.0.14 ou mais |
+| `source-map-js` 1.2.2 | Fixado no endurecimento das dependências de produção | Quando a versão que o npm escolher sozinho passar no `npm audit` |
+
+Ao tirar um, ajuste `src/app/build-toolchain-security-contract.test.ts`, rode `npm install` e confira o `npm audit`.
+
 ## Publicação
 
 O aplicativo vai em uma imagem Docker (`Dockerfile`, Nginx com `nginx.conf`; o painel administrativo usa

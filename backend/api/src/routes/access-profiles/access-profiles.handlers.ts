@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-import { requireAccess } from '../../access-control/require-access.js';
-import { ACCESS_ACTIONS, ACCESS_RESOURCES } from '../../access-control/access.types.js';
+import { accessResourceLabel, requireAccess } from '../../access-control/require-access.js';
+import { ACCESS_ACTIONS, ACCESS_RESOURCES, supportsOwnOnly } from '../../access-control/access.types.js';
 import { presetKeyForMembershipRole, TENANT_ROLE_PRESETS } from '../../access-control/presets.js';
 import { successResponse } from '../../core/responses.js';
 
@@ -82,6 +82,17 @@ function normalizeInput(body: z.infer<typeof profileBodySchema>): AccessProfileI
       costCenterIds: body.scopes.costCenterIds === 'all' ? 'all' : [...new Set(body.scopes.costCenterIds)],
     },
   };
+}
+
+/** "Só os próprios" não existe nas áreas da empresa inteira: nada ali é de uma pessoa. Recusa com os nomes das áreas. */
+function assertOwnOnlySupported(input: Pick<AccessProfileInput, 'grants'>): void {
+  const refused = input.grants.filter((grant) => grant.ownOnly && !supportsOwnOnly(grant.resource)).map((grant) => accessResourceLabel(grant.resource));
+  if (refused.length === 0) return;
+  throw new AccessProfileRouteError(
+    'ACCESS_OWN_ONLY_UNSUPPORTED',
+    `"Só os próprios registros" não vale para ${refused.join(', ')}: são áreas da empresa inteira. Escolha liberar a área toda ou tirar o acesso.`,
+    400,
+  );
 }
 
 async function authorize(request: FastifyRequest) {
@@ -175,6 +186,7 @@ export async function handleListAccessProfiles(request: FastifyRequest, dependen
 export async function handleCreateAccessProfile(request: FastifyRequest, reply: FastifyReply, dependencies: AccessProfileRouteDependencies) {
   const { access, scope } = await authorize(request);
   const input = normalizeInput(profileBodySchema.parse(request.body));
+  assertOwnOnlySupported(input);
   if (profileExceedsOwnAccess(access, input)) throw grantExceedsOwn();
   await assertScopeIdsOfCompany(dependencies, scope, input);
   const created = await dependencies.store.createProfile(scope, input, (profile, transaction) => auditInTransaction(request, dependencies.audit, {
@@ -191,6 +203,7 @@ export async function handleUpdateAccessProfile(request: FastifyRequest, depende
   const before = await dependencies.store.getProfile(scope, id);
   if (!before) throw profileNotFound();
   if (before.isSystem) throw systemImmutable();
+  assertOwnOnlySupported(input);
   if (profileExceedsOwnAccess(access, input)) throw grantExceedsOwn();
   await assertScopeIdsOfCompany(dependencies, scope, input);
   const holders = async (store: AccessProfileStore) => profileHolders(await store.listMembers(scope), id);
@@ -230,14 +243,16 @@ export async function handleDeleteAccessProfile(request: FastifyRequest, depende
   return successResponse({ deleted: true as const, id }, request.id);
 }
 
-/** Dono efetivo, na mesma ordem do AccessService (papel do inquilino, perfil gravado, papel da empresa). */
+/** Perfil pronto efetivo, na mesma ordem do AccessService (papel do inquilino, perfil gravado, papel da empresa); perfil próprio = null. */
+function memberPresetKey(member: CompanyMemberAccess): string | null {
+  if (member.activeTenantRole && Object.hasOwn(TENANT_ROLE_PRESETS, member.activeTenantRole)) return TENANT_ROLE_PRESETS[member.activeTenantRole]!;
+  if (member.accessProfileId) return member.accessProfilePresetKey;
+  return presetKeyForMembershipRole(null, member.companyRole);
+}
+
+/** Dono efetivo: só com vínculo ativo. */
 export function memberIsOwner(member: CompanyMemberAccess): boolean {
-  if (member.status !== 'active') return false;
-  if (member.activeTenantRole && Object.hasOwn(TENANT_ROLE_PRESETS, member.activeTenantRole)) {
-    return TENANT_ROLE_PRESETS[member.activeTenantRole] === 'dono';
-  }
-  if (member.accessProfileId) return member.accessProfilePresetKey === 'dono';
-  return presetKeyForMembershipRole(null, member.companyRole) === 'dono';
+  return member.status === 'active' && memberPresetKey(member) === 'dono';
 }
 
 /** Quem recebe as permissões deste perfil: vínculo ativo que não é mandado pelo papel no grupo de empresas. */
@@ -278,6 +293,8 @@ export async function handleAssignMemberProfile(request: FastifyRequest, depende
   const profile = await dependencies.store.getProfile(scope, profileId);
   if (!profile) throw profileNotFound();
   const grantsOwner = profile.isSystem && profile.presetKey === 'dono';
+  // PEND-331: o Contador registra a decisão fiscal da empresa; quem dá e quem tira o perfil é o dono.
+  const grantsAccountant = profile.isSystem && profile.presetKey === 'contador';
   // F1-FIX4 item 2: dar a outro um perfil (pronto ou próprio) maior que o próprio acesso também é
   // escalada (dois gestores combinados se promoveriam). Só o dono atribui além do que tem. O perfil
   // "Dono" segue a regra própria abaixo (ACCESS_OWNER_REQUIRED).
@@ -302,6 +319,9 @@ export async function handleAssignMemberProfile(request: FastifyRequest, depende
     const targetIsOwner = memberIsOwner(target);
     if ((grantsOwner || targetIsOwner) && !access.isOwner) {
       throw new AccessProfileRouteError('ACCESS_OWNER_REQUIRED', 'Só um dono pode dar o perfil Dono ou mudar o perfil de outro dono.', 403);
+    }
+    if ((grantsAccountant || memberPresetKey(target) === 'contador') && !access.isOwner) {
+      throw new AccessProfileRouteError('ACCESS_ACCOUNTANT_OWNER_REQUIRED', 'Só um dono pode dar ou tirar o perfil Contador.', 403);
     }
     if (targetIsOwner && !grantsOwner && !members.some((member) => member.userId !== userId && memberIsOwner(member))) {
       throw new AccessProfileRouteError('LAST_OWNER', 'A empresa precisa de pelo menos um dono. Dê o perfil Dono a outra pessoa antes.', 409);

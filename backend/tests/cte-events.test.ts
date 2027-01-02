@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { FocusProviderAdapter } from '../api/src/fiscal/providers/focus/focus-provider.adapter.js';
 import { cancelDeliveryProof, deliveryProofData, registerDeliveryProof } from '../api/src/fiscal/transport/index.js';
 import { EST_A, NFE_1, cargaInput, osInput, type Tree } from './helpers/transport-fixtures.js';
 import { startTransportSimulator, transportHarness } from './helpers/transport-issuance.js';
@@ -14,6 +15,10 @@ import type { DeliveryProofInput, TransportServiceInput } from '../api/src/fisca
  * F4-M1 (REQ-F4-110): comprovante de entrega do CT-e (110180) e o seu cancelamento (110181) pela porta do provedor
  * (`registerEvent`), contra o simulador 4680 do `open_notas_br`. Fontes: MOC CT-e 4.00 Visão Geral (tabela de eventos,
  * itens 6.8 e 6.9) e `evCECTe_v4.00.xsd`/`evCancCECTe_v4.00.xsd`. Dados SINTETICOS.
+ *
+ * R27-B0: o `open_notas_br` calcula o hash a partir da imagem do comprovante e o DZ23 só guarda o hash, então o evento 110180 não sai por
+ * ele (recusa clara, provada aqui). As regras do serviço (reserva, repetição, fuso) continuam provadas com um emissor em memória que oferece
+ * o evento, como a Focus. O cancelamento do comprovante (110181) sai pelo `open_notas_br`: `open-notas-contrato-publico.test.ts`.
  */
 let simulator: OpenNotasSimulator;
 beforeAll(async () => { simulator = await startTransportSimulator(); });
@@ -28,8 +33,27 @@ const proof = (overrides: Partial<DeliveryProofInput> = {}): DeliveryProofInput 
   deliveryHash: hash, deliveryHashAt: '2026-12-11T10:31:00-03:00', deliveredKeys: [NFE_1], ...overrides,
 });
 
-async function authorized(input: TransportServiceInput, type: FiscalDocumentType) {
-  const harness = transportHarness(simulator);
+/** Emissor em memória que oferece o comprovante de entrega; guarda os pedidos. */
+const enviados: Array<{ tipo: string; dados: Record<string, unknown> }> = [];
+const comComprovante = {
+  capabilities: () => {
+    const base = new FocusProviderAdapter().capabilities();
+    const cte = base.byModel.cte!;
+    return { ...base, byModel: { ...base.byModel, cte: { ...cte, events: [...new Set([...cte.events, 'comprovante_entrega' as const, 'cancelamento_comprovante_entrega' as const])] } } };
+  },
+  registerEvent: async (_context: unknown, request: { kind: string; data: Record<string, unknown> }) => {
+    enviados.push({ tipo: request.kind, dados: request.data });
+    return { status: 'registrado' as const, protocol: `9${String(enviados.length).padStart(14, '0')}`, sequence: 1, registeredAt: '2026-12-11T10:32:00-03:00', raw: {} };
+  },
+};
+
+async function authorized(input: TransportServiceInput, type: FiscalDocumentType, emissor: 'com_comprovante' | 'open_notas_br' = 'com_comprovante') {
+  const original = transportHarness(simulator);
+  const real = original.providers;
+  const providers: typeof real = emissor === 'open_notas_br' ? real : {
+    ...real, async forDocument(scope, doc) { const resolved = await real.forDocument(scope, doc); return { ...resolved, client: comComprovante as unknown as typeof resolved.client }; },
+  };
+  const harness = { ...original, providers };
   const { service } = await harness.services.create(harness.transportCtx, { ...input, idempotencyKey: key('prestacao') });
   const { document } = await harness.issuance.issue(harness.fiscalCtx(), {
     origin: { kind: 'prestacao_transporte', id: service.id }, type, establishmentId: EST_A, previewHash: 'ab'.repeat(32), idempotencyKey: key('nota'),
@@ -39,6 +63,14 @@ async function authorized(input: TransportServiceInput, type: FiscalDocumentType
 }
 
 describe('F4-M1: comprovante de entrega do CT-e', () => {
+  it('R27-B0: pelo open_notas_br o comprovante de entrega é recusado com o motivo e nada é enviado', async () => {
+    const { harness, document, deps } = await authorized(cargaInput(), 'cte', 'open_notas_br');
+    expect(document.status).toBe('autorizada');
+    const before = simulator.requests.length;
+    await expect(registerDeliveryProof(deps, harness.fiscalCtx(), document.id, proof())).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', message: expect.stringContaining('Nada foi enviado') });
+    expect(simulator.requests.length).toBe(before);
+  });
+
   it('comprovante de entrega só em CT-e autorizado; repetido com a mesma chave devolve o mesmo', async () => {
     const { harness, document, deps } = await authorized(cargaInput(), 'cte');
     expect(document.status).toBe('autorizada');
@@ -48,17 +80,17 @@ describe('F4-M1: comprovante de entrega do CT-e', () => {
     expect(first.outcome.status).toBe('registrado');
     expect(first.outcome.protocol).toMatch(/^\d{15}$/u);
     expect(first.event.kind).toBe('comprovante_entrega');
-    const posts = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).length;
+    const posts = enviados.length;
     const again = await registerDeliveryProof(deps, harness.fiscalCtx(), document.id, input);
     expect(again.replayed).toBe(true);
     expect(again.event.id).toBe(first.event.id);
     expect(again.outcome.protocol).toBe(first.outcome.protocol);
-    expect(simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).length).toBe(posts);
+    expect(enviados.length).toBe(posts);
     // Mesma chave com outro corpo: conflito; o evento enviado tem o tipo do MOC (110180) e os dados do leiaute.
     const conflict = await registerDeliveryProof(deps, harness.fiscalCtx(), document.id, { ...input, receiverName: 'Outro SINTETICO' })
       .then(() => null, (error: { code?: string }) => error);
     expect(conflict?.code).toBe('FISCAL_IDEMPOTENCY_CONFLICT');
-    const sent = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).at(-1)!.body as Tree;
+    const sent = enviados.at(-1) as unknown as Tree;
     expect(sent.tipo).toBe('comprovante_entrega');
     expect(sent.dados).toMatchObject({ dhEntrega: '2026-12-11T10:30:00-03:00', nDoc: '12345678909', hashEntrega: hash, infEntrega: [{ chNFe: NFE_1 }] });
     expect(harness.audits.map((event) => event.action)).toContain('fiscal.cte.delivery_proof');
@@ -105,7 +137,7 @@ describe('F4-M1: comprovante de entrega do CT-e', () => {
   });
 
   it('CT-e OS não tem comprovante de entrega; nota de outra empresa não existe', async () => {
-    const { harness, document, deps } = await authorized(osInput(), 'cteos');
+    const { harness, document, deps } = await authorized(osInput({ osService: 'transporte_valores' }), 'cteos');
     expect(document.status).toBe('autorizada');
     const refused = await registerDeliveryProof(deps, harness.fiscalCtx(), document.id, proof()).then(() => null, (error: { code?: string; statusCode?: number }) => error);
     expect(refused?.code).toBe('FISCAL_DELIVERY_PROOF_NOT_ALLOWED');
@@ -139,12 +171,12 @@ describe('F4-M1: comprovante de entrega do CT-e', () => {
     const result = await registerDeliveryProof(zoned, harness.fiscalCtx(), document.id, proof({ deliveredAt: '2026-12-11T10:30', deliveryHashAt: '2026-12-11T10:31:15' }));
     expect(result.outcome.status).toBe('registrado');
     expect(asked).toEqual([EST_A]);
-    const sent = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).at(-1)!.body as Tree;
+    const sent = enviados.at(-1) as unknown as Tree;
     expect(sent.dados).toMatchObject({ dhEntrega: '2026-12-11T10:30:00-04:00', dhHashEntrega: '2026-12-11T10:31:15-04:00' });
     // Com fuso informado, nada muda (compatível com quem já manda o deslocamento).
     const kept = await registerDeliveryProof(zoned, harness.fiscalCtx(), document.id, proof());
     expect(kept.outcome.status).toBe('registrado');
-    const last = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).at(-1)!.body as Tree;
+    const last = enviados.at(-1) as unknown as Tree;
     expect(last.dados).toMatchObject({ dhEntrega: '2026-12-11T10:30:00-03:00' });
   });
 });

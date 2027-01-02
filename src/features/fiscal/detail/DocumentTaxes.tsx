@@ -96,7 +96,7 @@ export function DocumentTaxes({ documentId }: { documentId: string }) {
   return (
     <section aria-labelledby="impostos-da-nota" className="space-y-3">
       <h2 id="impostos-da-nota" className="text-lg font-semibold">Impostos da nota</h2>
-      <p className="text-sm text-muted-foreground">Como o DZ23 calculou na emissão (snapshot guardado), com a fonte de cada alíquota.</p>
+      <p className="text-sm text-muted-foreground">Como o DZ23 calculou na emissão, com a fonte de cada alíquota. Este registro não muda depois.</p>
       {body()}
     </section>
   );

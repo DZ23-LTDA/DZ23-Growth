@@ -28,6 +28,7 @@ export function accountChangesFor(app: FastifyInstance): AccountChangeService {
       reset: (userId) => totpServiceFor(app).reset(userId),
       cancelPendingLogins: (userId) => totpServiceFor(app).cancelPendingLogins(userId),
     },
+    secondFactorEnforced: () => app.secondFactorPolicy.enforced(),
     secondFactorRequests: new InMemorySecondFactorRequestRepository(),
   });
   services.set(app, created);

@@ -67,7 +67,7 @@ export function fakeSaleV2Backend(options: {
     repository: {
       catalog: async (_tx, _scope, ids) => { log.push('catalog'); return new Map(ids.map((id) => [id.toLowerCase(), catalog.get(id.toLowerCase())!]).filter(([, row]) => row !== undefined) as Array<[string, SaleV2CatalogProduct]>); },
       kitComponents: async () => new Map([[KIT, [{ productId: PARTE, factor4: 20_000 }, { productId: PARTE_ZERO, factor4: 1 }]]]),
-      partyExists: async (_tx, _scope, id) => { log.push('partyExists'); return id.toLowerCase() === CLIENTE; },
+      findParty: async (_tx, _scope, id) => { log.push('findParty'); return id.toLowerCase() === CLIENTE ? { id: CLIENTE } : null; },
       maxDiscountBp: async () => options.maxDiscountBp ?? 10_000,
       terminal: async (_tx, _scope, id) => (id === terminalId ? { id: terminalId, businessUnitId: null, defaultLocationId: locationId, active: true } : null),
       shift: async (_tx, _scope, id, lock) => {

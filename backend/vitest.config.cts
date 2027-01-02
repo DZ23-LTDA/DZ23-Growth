@@ -20,6 +20,7 @@ const GLOBAL_FISCAL_REFERENCE_SUITES = [
   'tests/f4-cenq.integration.test.ts',
   'tests/f4-exterior.integration.test.ts',
   'tests/f4-subtipos-de-ramo.integration.test.ts',
+  'tests/fiscal-pagamento-integrado.integration.test.ts',
   // Exporta e refaz o registro de apagamentos, que é um só para o banco inteiro (dz23_private.privacy_erasures).
   'tests/seg13-apagamentos-reaplicados.integration.test.ts',
   // Refazem uma cópia restaurada: todas as sessões, chaves e links do banco caem, e às vezes todas as senhas.
