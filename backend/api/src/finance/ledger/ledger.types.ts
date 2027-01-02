@@ -345,6 +345,10 @@ export interface TitleFilter {
   /** `AAAA-MM` da data de competência do documento. */
   competence?: string;
   partyId?: string;
+  /** Qualquer uma destas pessoas (lista vazia = nenhuma). */
+  partyIds?: readonly string[];
+  /** Valor em aberto igual a um destes (centavos). */
+  openCents?: readonly number[];
   categoryId?: string;
   costCenterId?: string;
   /** Conta esperada da parcela ou conta de alguma baixa dela. */
@@ -444,6 +448,7 @@ export type FinanceLedgerErrorCode =
   | 'FINANCE_DOCUMENT_STATUS_INVALID'
   | 'FINANCE_LEDGER_KEY_IMMUTABLE'
   | 'FINANCE_BEFORE_OPENING'
+  | 'FINANCE_PERIOD_CLOSED'
   | 'FINANCE_APPEND_ONLY'
   | 'FINANCE_ENTRY_ALREADY_REVERSED'
   | 'FINANCE_ENTRY_REVERSAL_MISMATCH'
@@ -474,6 +479,7 @@ export const FINANCE_LEDGER_ERRORS: Record<FinanceLedgerErrorCode, { status: num
   FINANCE_DOCUMENT_STATUS_INVALID: { status: 409, message: 'Título cancelado ou renegociado não volta a ficar ativo nem muda de situação.' },
   FINANCE_LEDGER_KEY_IMMUTABLE: { status: 409, message: 'Valor, parcelas, direção, origem e dados de criação de um título não mudam. Cancele e lance de novo.' },
   FINANCE_BEFORE_OPENING: { status: 422, message: 'A data é anterior à abertura da conta. Use uma data a partir da abertura ou ajuste a abertura da conta.' },
+  FINANCE_PERIOD_CLOSED: { status: 409, message: 'Esta data está num mês fechado do financeiro. Use uma data depois do fechamento ou reabra o mês em Configurações do financeiro.' },
   FINANCE_APPEND_ONLY: { status: 409, message: 'Baixas, lançamentos do razão e transferências não são alterados nem apagados. Faça um estorno.' },
   FINANCE_ENTRY_ALREADY_REVERSED: { status: 409, message: 'Este lançamento já foi estornado.' },
   FINANCE_ENTRY_REVERSAL_MISMATCH: { status: 422, message: 'O estorno precisa ter a mesma base, conta, categoria e centro, com o valor de sinal trocado.' },
@@ -503,6 +509,33 @@ export class FinanceLedgerError extends Error {
     this.name = 'FinanceLedgerError';
     this.statusCode = FINANCE_LEDGER_ERRORS[code].status;
   }
+}
+
+/** R27 DIN-1: a mesma recusa do banco, com o dia do fechamento. */
+export function periodClosedError(closedThrough: string): FinanceLedgerError {
+  return new FinanceLedgerError('FINANCE_PERIOD_CLOSED',
+    `O financeiro está fechado até ${closedThrough.split('-').reverse().join('/')}. Use uma data depois desse dia ou reabra o mês em Configurações do financeiro.`);
+}
+
+/** R27 DIN-1: fato com data em mês fechado (`fin_late_facts`), com o valor e o responsável por conferir. `postedOn` nulo = ainda não lançado. */
+export const LATE_FACT_SUBJECTS = ['titulo', 'baixa', 'transferencia', 'linha_extrato'] as const;
+export type LateFactSubject = (typeof LATE_FACT_SUBJECTS)[number];
+/**
+ * `fato_atrasado`: data em mês fechado. Da nota de devolução cancelada: `credito_usado` (o crédito do cliente já foi pago ou usado) e
+ * `estorno_pendente` (a parcela mudou depois e o valor não pôde ser desfeito sozinho).
+ */
+export const LATE_FACT_KINDS = ['fato_atrasado', 'credito_usado', 'estorno_pendente'] as const;
+export type LateFactKind = (typeof LATE_FACT_KINDS)[number];
+export type LateFactRef = { kind?: LateFactKind; subjectKind: LateFactSubject; subjectId: string };
+export type StoredLateFact = { factDate: string; postedOn: string | null; amountCents: number; status: 'aberta' | 'resolvida' };
+export type NewLateFact = {
+  /** Padrão: `fato_atrasado`. */
+  kind?: LateFactKind; source: string; subjectKind: LateFactSubject; subjectId: string; documentId: string | null; factDate: string; postedOn: string | null;
+  direction: FinanceDirection | null; amountCents: number; ownerId: string; createdBy: string;
+};
+/** Pendência sempre tem valor a conferir: zero, negativo ou fração é erro de quem chamou (o banco também recusa). */
+export function assertLateFactAmount(fact: NewLateFact): void {
+  if (!Number.isSafeInteger(fact.amountCents) || fact.amountCents < 1) throw new FinanceLedgerError('FINANCE_LEDGER_INVALID', 'A pendência precisa de um valor maior que zero, em centavos.');
 }
 
 // ---- Conferências puras (memória e Postgres usam as mesmas) ---------------------------------------
@@ -789,6 +822,8 @@ export function normalizeTitleFilter(filter: TitleFilter): { page: number; pageS
     [filter.bankAccountId, 'Conta'], [filter.documentId, 'Título']] as const) {
     if (value !== undefined) uuid(value, label);
   }
+  for (const value of filter.partyIds ?? []) uuid(value, 'Pessoa');
+  if (filter.openCents?.some((value) => !Number.isSafeInteger(value))) throw invalid('Valor em aberto: em centavos inteiros.');
   if (filter.origin !== undefined) oneOf(filter.origin, FINANCE_ORIGINS, 'Origem');
   if (filter.q !== undefined && (typeof filter.q !== 'string' || filter.q.length > 200)) throw invalid('Busca: até 200 caracteres.');
   if (filter.today !== undefined) date(filter.today, 'Hoje');

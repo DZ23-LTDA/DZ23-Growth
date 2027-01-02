@@ -1,4 +1,6 @@
-import { mapInBatches, openCentsOf } from './sales-report.service.js';
+import { agreedCentsOf } from '../../../shared/src/price-installments.js';
+import { statusForSales } from '../sales/sales.ports.js';
+import { openCentsOf } from './sales-report.service.js';
 
 import type { PartyCreditStatus } from '../parties/index.js';
 import type { ReceivablesPort } from '../sales/sales.ports.js';
@@ -25,6 +27,7 @@ export interface PartySalesSummary {
   salesCount: number | null;
   /** AAAA-MM-DD da venda confirmada mais recente. */
   lastSaleAt: string | null;
+  /** Σ do preço combinado, sem o imposto somado por fora (o em aberto é o que o cliente deve, com ele). */
   totalSoldCents: number | null;
   openReceivablesCents: number | null;
   overdueReceivablesCents: number | null;
@@ -54,7 +57,6 @@ export interface PartySummaryReaders {
 }
 
 const PAGE_SIZE = 200;
-const READS_IN_PARALLEL = 8;
 const OPEN_QUOTE_STATUSES = ['rascunho', 'enviado', 'aprovado'] as const;
 
 export class PartySummaryService {
@@ -87,7 +89,7 @@ export class PartySummaryService {
       const ownerIds = viewer.sales.mode === 'own' ? [viewer.sales.ownerId] : undefined;
       const sales = ownerIds ? await this.confirmedSales(scope, party.id, ownerIds) : await allSales();
       result.salesCount = sales.length;
-      result.totalSoldCents = sales.reduce((total, sale) => total + sale.totals.totalCents, 0);
+      result.totalSoldCents = sales.reduce((total, sale) => total + agreedCentsOf(sale.totals), 0);
       result.lastSaleAt = sales.reduce<string | null>((latest, sale) => (latest === null || sale.issueDate > latest ? sale.issueDate : latest), null);
       const quotes = await this.readers.sales.list(scope, {
         kind: 'orcamento', status: OPEN_QUOTE_STATUSES, partyId: party.id, ...(ownerIds ? { ownerIds } : {}), pageSize: 1,
@@ -108,7 +110,7 @@ export class PartySummaryService {
         result.overdueReceivablesCents = totals.overdueCents;
       } else {
         result.openReceivablesCents = await receivables.openAmountForParty(scope, party.id);
-        const statuses = await mapInBatches(await allSales(), READS_IN_PARALLEL, (sale) => receivables.statusForSale(scope, sale.id));
+        const statuses = [...(await statusForSales(receivables, scope, (await allSales()).map((sale) => sale.id))).values()];
         // FIX-O18C (T-O17-05): vencido é o status que o razão informa; não se compara a data da parcela com o "hoje" de Brasília aqui.
         // Porta sem `receivableTotalsForParty` (só fakes de teste): aproxima pelo aberto das parcelas vencidas das vendas. Em produção
         // o "Vencido" soma as contas a receber vencidas de QUALQUER origem, do razão (decisão R-O20-02), pelo ramo de cima.

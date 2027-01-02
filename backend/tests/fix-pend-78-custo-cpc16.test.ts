@@ -25,8 +25,12 @@ import type { XmlItem } from '../api/src/purchases/xml-entry/index.js';
  *   |---------------------------|------------------------|-----------------------|----------|
  *   | Simples                   | 100000+750+5000=105750 | 33333+250+1500=35083  | 140833   |
  *   | Presumido (−ICMS)         | 105750−18000=87750     | 35083−4000=31083      | 118833   |
- *   | Real não cumulativo       | 105750−27250=78500     | 35083−7083=28000      | 106500   |
+ *   | Real não cumulativo       | 105750−25654=80096     | 35083−6736=28347      | 108443   |
  *   | Real cumulativo (−ICMS)   | 87750                  | 31083                 | 118833   |
+ *
+ * No Real não cumulativo o PIS e a COFINS não são os da nota: 1,65 % e 7,6 % sobre a aquisição sem o ICMS destacado, sem IPI e sem ICMS-ST.
+ *   item 1: 100000 + 750 − 18000 = 82750 → 1365 + 6289; com o ICMS, 25654
+ *   item 2:  33333 + 250 − 4000 = 29583 →  488 + 2248; com o ICMS, 6736
  */
 const CREDIT_KEY = '35261212345678000195550010000078001000078001';
 
@@ -98,10 +102,10 @@ describe('FIX-PEND-78: regras de crédito por regime (CPC 16)', () => {
   });
 
   it('crédito do item = só o que o regime abate (soma exata)', () => {
-    const taxes = { icmsCents: 18_000, pisCents: 1_650, cofinsCents: 7_600 };
+    const taxes = { icmsCents: 18_000, pisCst: '01', cofinsCst: '01', acquisitionCents: 100_000 };
     expect(recoverableCredits(acquisitionCreditRules(SIMPLES), taxes)).toEqual({ icmsCents: 0, pisCents: 0, cofinsCents: 0, totalCents: 0 });
     expect(recoverableCredits(acquisitionCreditRules(PRESUMIDO), taxes)).toEqual({ icmsCents: 18_000, pisCents: 0, cofinsCents: 0, totalCents: 18_000 });
-    expect(recoverableCredits(acquisitionCreditRules(REAL), taxes)).toEqual({ icmsCents: 18_000, pisCents: 1_650, cofinsCents: 7_600, totalCents: 27_250 });
+    expect(recoverableCredits(acquisitionCreditRules(REAL), taxes)).toEqual({ icmsCents: 18_000, pisCents: 1_353, cofinsCents: 6_232, totalCents: 25_585 });
     expect(recoverableCredits(acquisitionCreditRules(REAL), {})).toEqual({ icmsCents: 0, pisCents: 0, cofinsCents: 0, totalCents: 0 });
   });
 });
@@ -150,9 +154,9 @@ describe('FIX-PEND-78: allocatePurchaseCosts com crédito recuperável', () => {
 describe('FIX-PEND-78: leitura dos tributos do item da NF-e', () => {
   it('vICMS próprio (nunca vICMSST), vPIS e vCOFINS dos grupos PIS/COFINS (PIS-ST fora)', () => {
     const parsed = parsedCreditNote();
-    expect(parsed.items.map((item) => [item.itemNumber, item.icmsCents, item.pisCents, item.cofinsCents, item.ipiCents, item.icmsStCents])).toEqual([
-      [1, 18_000, 1_650, 7_600, 5_000, 0],
-      [2, 4_000, 550, 2_533, 0, 1_500],
+    expect(parsed.items.map((item) => [item.itemNumber, item.icmsCents, item.pisCst, item.pisCents, item.cofinsCst, item.cofinsCents, item.ipiCents, item.icmsStCents])).toEqual([
+      [1, 18_000, '01', 1_650, '01', 7_600, 5_000, 0],
+      [2, 4_000, '01', 550, '01', 2_533, 0, 1_500],
     ]);
   });
 
@@ -197,11 +201,11 @@ describe('FIX-PEND-78: custo de aquisição por item do XML nos três regimes (v
   });
 
   it('Lucro Real não cumulativo: abate ICMS, PIS e COFINS (IPI 5000 e ST 1500 continuam no custo)', () => {
-    expect(costsFor(REAL)).toEqual([[1, 78_500], [2, 28_000]]);
-    const { items } = parsedCreditNote();
-    expect([...xmlItemCredits(items, acquisitionCreditRules(REAL)).values()]).toEqual([
-      { icmsCents: 18_000, pisCents: 1_650, cofinsCents: 7_600, totalCents: 27_250 },
-      { icmsCents: 4_000, pisCents: 550, cofinsCents: 2_533, totalCents: 7_083 },
+    expect(costsFor(REAL)).toEqual([[1, 80_096], [2, 28_347]]);
+    const { items, header } = parsedCreditNote();
+    expect([...xmlItemCredits(items, acquisitionCreditRules(REAL), header).values()]).toEqual([
+      { icmsCents: 18_000, pisCents: 1_365, cofinsCents: 6_289, totalCents: 25_654 },
+      { icmsCents: 4_000, pisCents: 488, cofinsCents: 2_248, totalCents: 6_736 },
     ]);
   });
 
@@ -251,13 +255,13 @@ describe('FIX-PEND-78: entrada por XML (serviço em memória) com o regime do es
     expect(audit?.after).toMatchObject({ acquisitionCredit: { regime: 'lucro_presumido', reason: 'presumido_abate_icms', recoverableCreditCents: 22_000 } });
   });
 
-  it('Lucro Real: abate ICMS, PIS e COFINS (Σ custos 106500 = vNF 140833 − créditos 34333)', async () => {
+  it('Lucro Real: abate ICMS, PIS e COFINS (Σ custos 108443 = vNF 140833 − créditos 32390)', async () => {
     const { f, preview, result } = await enter(REAL);
-    expect(preview.lines.map((line) => [line.xmlItem, line.costCents, line.recoverableCredits?.totalCents])).toEqual([[1, 78_500, 27_250], [2, 28_000, 7_083]]);
-    expect(preview.totals).toEqual({ goodsCents: 133_333, totalCostCents: 106_500, recoverableCreditCents: 34_333 });
-    expect(result.receipt.totalCostCents).toBe(106_500);
-    expect(f.ledgerRepository.companyRow(PURCHASE_SCOPE, P.productA)).toMatchObject({ valueCents: 78_500 });
-    expect(f.ledgerRepository.companyRow(PURCHASE_SCOPE, P.productB)).toMatchObject({ valueCents: 28_000 });
+    expect(preview.lines.map((line) => [line.xmlItem, line.costCents, line.recoverableCredits?.totalCents])).toEqual([[1, 80_096, 25_654], [2, 28_347, 6_736]]);
+    expect(preview.totals).toEqual({ goodsCents: 133_333, totalCostCents: 108_443, recoverableCreditCents: 32_390 });
+    expect(result.receipt.totalCostCents).toBe(108_443);
+    expect(f.ledgerRepository.companyRow(PURCHASE_SCOPE, P.productA)).toMatchObject({ valueCents: 80_096 });
+    expect(f.ledgerRepository.companyRow(PURCHASE_SCOPE, P.productB)).toMatchObject({ valueCents: 28_347 });
   });
 
   it('sem perfil fiscal na data: nada abatido e a prévia diz como resolver', async () => {

@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountChangesFor, Argon2PasswordVerifier, breachedPasswordCheckerFor, InMemoryCredentialRepository } from '../api/src/auth/index.js';
 import { warnUntilReleased } from '../api/src/privacy/retention/recovery-state.js';
 import { AccountChangeService } from '../api/src/auth/account-changes/account-change.service.js';
+import { InMemorySecondFactorRequestRepository } from '../api/src/auth/second-factor-requests/second-factor-request.repository.js';
 import { base32Decode, hotp, totpServiceFor } from '../api/src/auth/totp/index.js';
 import { secondFactorResolveSchema } from '../api/src/plugins/second-factor-request.schemas.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
 import type * as AuthModule from '../api/src/auth/index.js';
+import type { SecondFactorRequestResolution } from '../api/src/auth/second-factor-requests/second-factor-request.repository.js';
 
 /*
  * Segundo fator, recuperação de senha, chaves de API e convites: o que continua, o que cai e quem decide.
@@ -340,6 +342,26 @@ describe('quem não reconhece o segundo fator', () => {
     }
     expect(await askWith(context, await passwordProof(context))).toBe(429);
     expect(await askWith(context, await googleProof(context))).toBe(200);
+  });
+
+  it('depois de "não é a pessoa da conta", pedido novo só anda com decisão, até a prova do segundo fator ou a liberação', async () => {
+    const requests = new InMemorySecondFactorRequestRepository();
+    const ask = async () => { await requests.open({ userId: 'u1', origin: 'password_reset', wait: true }); return requests.waitingUntil('u1'); };
+    const decide = async (resolution: SecondFactorRequestResolution) => {
+      const [open] = await requests.listOpen('master', { limit: 1, offset: 0 });
+      expect(await requests.close({ id: open!.id, platformActorId: 'master', ...resolution })).toBe(true);
+    };
+    const refuse = () => decide({ decision: 'refuse', reason: 'Falei com a pessoa', refusal: 'not_recognized' });
+    expect(await ask()).toBeDefined();
+    await refuse();
+    expect(await ask()).toBeUndefined();
+    expect(await ask()).toBeUndefined();
+    await requests.trust('u1');
+    expect(await ask()).toBeDefined();
+    await refuse();
+    expect(await ask()).toBeUndefined();
+    await decide({ decision: 'release', reason: 'Falei com a pessoa', identityCheck: 'video_call' });
+    expect(await ask()).toBeDefined();
   });
 
   it('o contrato já recusa liberar sem a conferência e misturar as duas decisões', async () => {

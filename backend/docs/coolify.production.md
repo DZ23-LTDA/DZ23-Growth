@@ -8,7 +8,7 @@ It is documentation only and must not contain secret values.
 - Build pack: Dockerfile
 - Dockerfile: `Dockerfile`
 - Build command: managed by Dockerfile, runs `npm ci` and `npm run build`
-- Start command: `node dist/api/src/main.js`
+- Start command: leave it empty. The image `CMD` runs the migrations, the billing plans and the tax rules before the API; a command here skips them.
 - Working directory: `/app`
 - Runtime image: `node:22-alpine`
 - Runtime user: `node`
@@ -43,6 +43,9 @@ curl -fsS https://api.dz23.com.br/api/ready
 ## Volumes
 
 The API container is stateless. Do not mount application volumes for runtime state.
+
+One exception, read-only and never written by the application: the private folder with the tax authority replies that open production
+invoicing (`FISCAL_RETORNOS_HOMOLOGACAO_DIR`). Follow `docs/operacao/roteiro-producao-fiscal.md`.
 
 Stateful data belongs to managed services:
 
@@ -98,6 +101,8 @@ Configure values in Coolify only:
 - `INTERNAL_SERVICE_NAME`
 - `INTERNAL_SERVICE_ALLOWED_NAMES`
 - `INTERNAL_ROUTES_ENABLED=false`
+- `FISCAL_RETORNOS_HOMOLOGACAO_DIR`: pasta privada com os retornos da homologação, montada só para leitura na API, no `worker:fiscal` e no
+  `worker:contratos`. Vazia, a emissão em produção fica fechada e o log diz o que falta.
 
 `BUILD_SHA` must be configured as a runtime variable with Coolify's predefined
 `SOURCE_COMMIT` value. Do not mark it as literal, and do not keep manual labels
@@ -117,10 +122,18 @@ environment variable.
 ## Rollback
 
 1. Stop traffic or pause deployment if health/readiness fails.
-2. Roll back to the previous Coolify deployment/image.
+2. Read the two limits below. If none applies, roll back to the previous Coolify deployment/image.
 3. Keep existing env values unless the root cause is confirmed to be an env issue.
 4. Do not delete volumes.
-5. Do not run new migrations during rollback.
+5. Do not run new migrations during rollback, and do not fill in the start command to skip them.
 6. Validate `GET /api/health`.
 7. Validate `GET /api/ready`.
 8. Validate platform owner login if auth was affected.
+
+Limits:
+
+- Before 2027-03-01, never go back to a version older than the one that charges CBS and IBS from that date. The price
+  the customer pays would change. Fix forward; if the owner orders the rollback, follow
+  `docs/operacao/roteiro-regras-fiscais.md`, section "Volta (programa anterior)", step by step.
+- An image does not start against a database that has migrations it does not know (`MIGRATION_LEDGER_ORPHANS` in the log).
+  Nothing is written, and the running version stays up. Bring back the newer image; the same runbook explains the way back.

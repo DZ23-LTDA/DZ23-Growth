@@ -166,6 +166,18 @@ describe('F3-C4: painel lê o razão', () => {
     expect(summary.datasets).toContainEqual({ resource: 'finance', status: 'unavailable', recordCount: 0, reasonCode: 'DASHBOARD_DATASET_UNAVAILABLE' });
   });
 
+  it('estorno, em abril, da baixa de março: abril perde o dinheiro e conta 0 recebimentos (nunca menos de zero); março não muda', async () => {
+    let now = CASH_FLOW_NOW;
+    const { harness, ledger } = harnessAt(() => now);
+    const fx = await j2Scenario(harness);
+    now = new Date('2027-04-05T15:00:00Z');
+    await harness.run(fx.scope, (tx) => harness.service.reverseSettlement(tx, apiActor, fx.scope, { settlementId: fx.settlementId, reason: 'Pix devolvido', idempotencyKey: `estorno-${randomUUID()}` }));
+    const reader = new LedgerDashboardSettled(ledger);
+    const all = { costCenterIds: 'all' as const, bankAccountIds: 'all' as const };
+    expect(await reader.settledByDay(undefined, fx.scope, 'receber', all, { from: '2027-03-01', to: '2027-03-31' })).toEqual([{ day: '2027-03-12', cents: 40_827, settlements: 1 }]);
+    expect(await reader.settledByDay(undefined, fx.scope, 'receber', all, { from: '2027-04-01', to: '2027-04-30' })).toEqual([{ day: '2027-04-05', cents: -40_827, settlements: 0 }]);
+  });
+
   it('o leitor genérico do realizado lê só o razão (direção, dia e baixas não estornadas)', async () => {
     const { harness, ledger } = harnessAt(() => CASH_FLOW_NOW);
     const fx = await j2Scenario(harness);

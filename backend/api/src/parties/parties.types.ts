@@ -9,6 +9,7 @@
  */
 
 import type { ForeignTaxIdAbsenceReason } from '../../../shared/src/pais-bacen.js';
+import type { BuyerType } from '../../../shared/src/public-buyer.js';
 
 export const PARTY_KINDS = ['pf', 'pj', 'estrangeiro'] as const;
 export type PartyKind = (typeof PARTY_KINDS)[number];
@@ -70,6 +71,8 @@ export interface Party {
   foreignTaxId?: string;
   /** F4 (ONB-T16): motivo de não ter o NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência. */
   foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
+  /** R27: órgão público (de qual ente) ou particular; ausente = ninguém respondeu. Só pessoa jurídica. */
+  buyerType?: BuyerType;
   taxpayerIndicator: TaxpayerIndicator;
   email?: string;
   phone?: string;
@@ -113,6 +116,7 @@ export interface PartyInput {
   municipalRegistration?: string;
   foreignTaxId?: string;
   foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
+  buyerType?: BuyerType;
   taxpayerIndicator?: TaxpayerIndicator;
   email?: string;
   phone?: string;
@@ -143,7 +147,7 @@ export interface PartyInput {
  */
 type Clearable<T> = { [K in keyof T]?: T[K] | null };
 export type PartyPatch = Clearable<Pick<PartyInput,
-  | 'tradeName' | 'document' | 'stateRegistration' | 'stateRegistrationUf' | 'municipalRegistration' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason'
+  | 'tradeName' | 'document' | 'stateRegistration' | 'stateRegistrationUf' | 'municipalRegistration' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason' | 'buyerType'
   | 'email' | 'phone' | 'mobile' | 'birthDate' | 'notes' | 'creditLimitCents' | 'defaultPriceListId'
   | 'defaultSalespersonId' | 'paymentTermsDays'>>
   & Partial<Pick<PartyInput, 'kind' | 'roles' | 'name' | 'taxpayerIndicator' | 'tags' | 'addresses' | 'contacts' | 'creditStatus' | 'active' | 'ownerId'>>;
@@ -183,6 +187,8 @@ export const PARTY_PAGE_SIZE_MAX = 100;
 export interface PartiesRepository<Tx> {
   list(scope: PartyScope, query: PartyListQuery): Promise<PartyListResult>;
   get(scope: PartyScope, id: string): Promise<Party | null>;
+  /** O nome de cada pessoa pedida que existe, numa leitura só (rótulos de listas e relatórios). */
+  namesOf(scope: PartyScope, ids: readonly string[]): Promise<Map<string, string>>;
   findByDocument(scope: PartyScope, document: PartyDocument): Promise<Party | null>;
   create(tx: Tx, scope: PartyScope, input: PartyInput, actorId: string): Promise<Party>;
   update(tx: Tx, scope: PartyScope, id: string, patch: PartyPatch, actorId: string): Promise<{ before: Party; after: Party }>;

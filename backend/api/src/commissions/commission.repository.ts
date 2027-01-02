@@ -2,10 +2,14 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { DEFAULT_COMMISSION_TAX_BASE } from '../../../shared/src/price-tax.js';
+import { PostgresPriceCompositionRepository } from '../fiscal/price-composition/composition.repository.js';
 import { DrizzlePricingRepository, centsToDecimal } from '../pricing/index.js';
 import { postgresLedgerCommissionPayables } from './ledger-commission-payables.adapter.js';
 import { CommissionError } from './commission.types.js';
+import { readPosMirrorMarker } from './pos-commission.bridge.js';
 
+import type { SalesDocument } from '../../../shared/src/sales.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { CommissionRule, Salesperson } from '../pricing/index.js';
 import type { CommissionPayablesPort } from './commission-payables.port.js';
@@ -16,6 +20,7 @@ import type {
   CommissionPayout,
   CommissionPayoutLine,
   CommissionPayoutStatus,
+  CommissionSaleTaxes,
   CommissionScope,
 } from './commission.types.js';
 
@@ -69,6 +74,8 @@ export interface CommissionDirectory<Tx = DatabaseTransaction> {
   salespeople(scope: CommissionScope): Promise<Salesperson[]>;
   rules(scope: CommissionScope, tx?: Tx): Promise<CommissionRule[]>;
   categoriesOf(scope: CommissionScope, itemIds: readonly string[], tx?: Tx): Promise<Map<string, string>>;
+  /** R27 (D3): a escolha da empresa e a separação gravada da venda. `null`: vale o preço combinado e nada mais é lido. */
+  saleTaxesOf(scope: CommissionScope, sale: Pick<SalesDocument, 'id' | 'origin' | 'internalNotes'>, tx: Tx): Promise<CommissionSaleTaxes | null>;
 }
 
 /** Unidade de trabalho: o mesmo contrato para o Postgres e para a memória. */
@@ -110,7 +117,7 @@ export function drizzleCommissionStore(database: DatabaseService): CommissionSto
 const ENTRY_COLUMNS = sql.raw(`id::text AS id, sale_id::text AS sale_id, sale_number, sale_issue_date::text AS sale_issue_date,
   sale_item_id::text AS sale_item_id, item_id::text AS item_id, salesperson_id::text AS salesperson_id, rule_id::text AS rule_id,
   kind, base_mode, base::text AS base, percent_bp, amount::text AS amount, paid::text AS paid, status, owner_id,
-  reversed_entry_id::text AS reversed_entry_id, created_at, updated_at`);
+  reversed_entry_id::text AS reversed_entry_id, tax_base, created_at, updated_at`);
 
 const PAYOUT_COLUMNS = sql.raw(`p.id::text AS id, p.salesperson_id::text AS salesperson_id, p.period_from::text AS period_from,
   p.period_to::text AS period_to, p.due_date::text AS due_date, p.total::text AS total, p.payable_record_id::text AS payable_record_id,
@@ -128,12 +135,13 @@ export class DrizzleCommissionRepository implements CommissionRepository<Databas
       await tx.execute(sql`
         INSERT INTO public.commission_entries (
           tenant_id, company_id, sale_id, sale_number, sale_issue_date, sale_item_id, item_id, salesperson_id, rule_id,
-          kind, base_mode, base, percent_bp, amount, paid, status, owner_id, reversed_entry_id, created_by, updated_by
+          kind, base_mode, base, percent_bp, amount, paid, status, owner_id, reversed_entry_id, tax_base, created_by, updated_by
         ) VALUES (
           ${scope.tenantId}, ${scope.companyId}, ${draft.saleId}::uuid, ${draft.saleNumber}, ${draft.saleIssueDate}::date,
           ${draft.saleItemId}::uuid, ${draft.itemId}::uuid, ${draft.salespersonId}::uuid, ${draft.ruleId}::uuid,
           ${draft.kind}, ${draft.baseMode}, ${centsToDecimal(draft.baseCents)}::numeric, ${draft.percentBp},
-          ${centsToDecimal(draft.amountCents)}::numeric, 0, 'prevista', ${draft.ownerId}, ${draft.reversedEntryId}::uuid, ${actorId}, ${actorId}
+          ${centsToDecimal(draft.amountCents)}::numeric, 0, 'prevista', ${draft.ownerId}, ${draft.reversedEntryId}::uuid,
+          ${draft.taxBase ?? DEFAULT_COMMISSION_TAX_BASE}, ${actorId}, ${actorId}
         )
         ON CONFLICT ON CONSTRAINT commission_entries_sale_item_kind_key DO NOTHING
       `);
@@ -275,6 +283,7 @@ export class DrizzleCommissionRepository implements CommissionRepository<Databas
 /** Vendedores e regras pelo repositório da C1; categoria do item direto do catálogo (B2). */
 export class DrizzleCommissionDirectory implements CommissionDirectory<DatabaseTransaction> {
   private readonly pricing: DrizzlePricingRepository;
+  private readonly compositions = new PostgresPriceCompositionRepository();
 
   constructor(private readonly database: DatabaseService) {
     this.pricing = new DrizzlePricingRepository(database);
@@ -290,6 +299,17 @@ export class DrizzleCommissionDirectory implements CommissionDirectory<DatabaseT
 
   rules(scope: CommissionScope, tx?: DatabaseTransaction): Promise<CommissionRule[]> {
     return this.pricing.listCommissionRules(scope, {}, tx);
+  }
+
+  async saleTaxesOf(scope: CommissionScope, sale: Pick<SalesDocument, 'id' | 'origin' | 'internalNotes'>, tx: DatabaseTransaction): Promise<CommissionSaleTaxes | null> {
+    const settings = await tx.execute(sql`SELECT commission_tax_base FROM public.sales_settings WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`);
+    if (settings.rows[0]?.commission_tax_base !== 'sem_cbs_ibs') return null;
+    // A conta da venda do caixa é guardada pela venda do caixa; a das outras, pelo documento.
+    const posSaleId = sale.origin === 'pdv' ? readPosMirrorMarker(sale.internalNotes) : null;
+    const split = posSaleId
+      ? await this.compositions.find(tx, scope, { kind: 'pdv', id: posSaleId })
+      : await this.compositions.findForSale(tx, scope, sale.id);
+    return { base: 'sem_cbs_ibs', split };
   }
 
   async categoriesOf(scope: CommissionScope, itemIds: readonly string[], tx?: DatabaseTransaction): Promise<Map<string, string>> {
@@ -343,6 +363,7 @@ function entryFromRow(row: Row): CommissionEntry {
     status: text(row.status) as CommissionEntry['status'],
     ownerId: text(row.owner_id),
     reversedEntryId: row.reversed_entry_id === null || row.reversed_entry_id === undefined ? null : text(row.reversed_entry_id),
+    ...(row.tax_base === 'sem_cbs_ibs' ? { taxBase: row.tax_base } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };

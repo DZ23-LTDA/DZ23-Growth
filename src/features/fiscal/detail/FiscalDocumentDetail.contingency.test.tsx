@@ -137,7 +137,7 @@ describe("FiscalDocumentDetail — contingência indisponível com o motivo (REQ
     });
     const notice = await situation();
     await within(notice).findByText(/Contingência indisponível/u);
-    expect(notice).toHaveTextContent("o emissor open_notas_br não oferece emissão em contingência para NF-e");
+    expect(notice).toHaveTextContent("o emissor de notas não oferece emissão em contingência para NF-e");
     expect(notice).toHaveTextContent(/espera ela voltar/u);
     expect(button(/reenviar/u)).toBeNull();
     await expectNoAxeViolations(container);

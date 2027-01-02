@@ -19,7 +19,7 @@ import { accessTestMemberData, accessTestToken } from './helpers/access-members.
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
-import { FakeFiscalProvider, SINTETICO_EST, calculations, fakeComposer, fakeOrigins, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, SINTETICO_EST, calculations, fakeComposer, fakeOrigins, fakeResolver, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 
 import type { BillingPlan, BillingPlanCode } from '../api/src/billing/index.js';
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
@@ -276,7 +276,7 @@ function fiscalSetup() {
   const provider = new FakeFiscalProvider();
   const composer = fakeComposer();
   const service = new FiscalIssuanceService({
-    backend, origins: fakeOrigins(), composer, calculations: calculations(), providers: fakeResolver(provider), clock: { now: () => new Date() },
+    backend, origins: fakeOrigins(), composer, calculations: calculations(), providers: fakeResolver(provider), clock: emissionClock,
     quota: {
       assertAvailable: (scope) => limits.assertMonthlyAvailable({ ...scope, key: 'fiscalDocumentsPerMonth' }),
       consume: (scope) => limits.consume({ ...scope, key: 'fiscalDocumentsPerMonth' }).then(() => undefined),
@@ -432,7 +432,7 @@ describe('402 por rota (item 5)', () => {
     const composer = fakeComposer();
     const context = await buildTestApp({}, {
       billing, moduleAccess: access, ...accessTestMemberData(),
-      fiscalDocuments: { backend: inMemoryFiscalIssuanceBackend(), composer, calculations: calculations(), providers: fakeResolver(new FakeFiscalProvider()), clock: { now: () => new Date() } },
+      fiscalDocuments: { backend: inMemoryFiscalIssuanceBackend(), composer, calculations: calculations(), providers: fakeResolver(new FakeFiscalProvider()), clock: emissionClock },
     } as Parameters<typeof buildTestApp>[1]);
     try {
       return await context.app.inject({

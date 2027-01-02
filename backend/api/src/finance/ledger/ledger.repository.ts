@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
+import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 
@@ -15,6 +16,7 @@ import {
   finTransfers,
 } from './ledger.schema.js';
 import {
+  assertLateFactAmount,
   FINANCE_LEDGER_ERRORS,
   FinanceLedgerError,
   competenceRange,
@@ -39,7 +41,6 @@ import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinAttachmentDbRow, FinDocumentDbRow, FinInstallmentDbRow, FinLedgerEntryDbRow, FinSettlementDbRow, FinTransferDbRow } from './ledger.schema.js';
 import type {
-  AllocationRow,
   AttachmentRow,
   DocumentAggregate,
   DocumentPatch,
@@ -50,11 +51,14 @@ import type {
   IdempotencyKind,
   InstallmentPatch,
   InstallmentRow,
+  LateFactRef,
   LedgerEntryRow,
   NewAllocation,
   NewAttachment,
   NewDocument,
   NewInstallment,
+  NewLateFact,
+  StoredLateFact,
   NewLedgerEntry,
   NewRenegotiation,
   NewRenegotiationItem,
@@ -103,6 +107,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   deleteAttachment(tx: Tx, scope: FinanceScope, id: string): Promise<boolean>;
   /** Documento com rateio, parcelas, baixas e anexos; `null` se não for desta empresa. */
   findDocument(tx: Tx, scope: FinanceScope, id: string): Promise<DocumentAggregate | null>;
+  /** Os mesmos dados de `findDocument` para vários títulos, com o mesmo número de consultas que um só. Chave: id em minúsculas. */
+  findDocuments(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, DocumentAggregate>>;
   findSettlement(tx: Tx, scope: FinanceScope, id: string): Promise<SettlementRow | null>;
   /**
    * F3-FIX16 (M2): a baixa está ligada a uma conciliação ATIVA (linha do extrato conciliada, sem desfazer)? Opcional:
@@ -117,13 +123,31 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   /** F3-FIX2: renegociação desta empresa com as parcelas originais (replay da chave); `null` se não for dela. */
   findRenegotiation(tx: Tx, scope: FinanceScope, id: string): Promise<RenegotiationRow | null>;
   findByIdempotencyKey(tx: Tx, scope: FinanceScope, kind: IdempotencyKind, key: string): Promise<string | null>;
+  /** Chave de envio → id do título, para várias chaves de uma vez (só as que existem nesta empresa). */
+  findDocumentsByIdempotencyKey(tx: Tx, scope: FinanceScope, keys: readonly string[]): Promise<Map<string, string>>;
   listTitles(tx: Tx, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList>;
   listEntries(tx: Tx, scope: FinanceScope, filter: EntryFilter): Promise<LedgerEntryRow[]>;
   /** F3-FIX11: transferências originais (mais nova primeiro), com o estorno; as duas pontas no escopo de contas. */
   listTransfers(tx: Tx, scope: FinanceScope, filter: TransferListFilter): Promise<{ items: TransferListRow[]; total: number }>;
   updateInstallment(tx: Tx, scope: FinanceScope, id: string, patch: InstallmentPatch): Promise<void>;
   updateDocument(tx: Tx, scope: FinanceScope, id: string, patch: DocumentPatch): Promise<void>;
+  /**
+   * R27 DIN-1: até que dia o financeiro está fechado (`null` = nada). Quem lê para gravar segura o fechamento até o fim da transação.
+   */
+  closedThrough(tx: Tx, scope: FinanceScope): Promise<string | null>;
+  /** R27 DIN-1: pendência do fato de mês fechado; a repetição do mesmo fato não cria outra. */
+  insertLateFact(tx: Tx, scope: FinanceScope, fact: NewLateFact): Promise<void>;
+  findLateFact(tx: Tx, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null>;
+  /** `false` se não há pendência aberta deste fato. */
+  resolveLateFact(tx: Tx, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean>;
+  /** A pendência da linha do extrato volta para a lista. `false` se a linha não tem pendência resolvida. */
+  reopenStatementLine(tx: Tx, scope: FinanceScope, lineId: string): Promise<boolean>;
 }
+
+/** Uma pendência por fato e tipo. */
+export const lateFactId = (scope: FinanceScope, fact: LateFactRef) =>
+  deterministicUuid('dz23:fin-late-fact:v1', [scope.tenantId, scope.companyId, fact.subjectKind, fact.subjectId.toLowerCase(),
+    ...(fact.kind === undefined || fact.kind === 'fato_atrasado' ? [] : [fact.kind])]);
 
 // ---- Recusa do banco → erro do domínio ------------------------------------------------------------
 
@@ -161,6 +185,10 @@ export function translateFinanceLedgerError(error: unknown): unknown {
   // F3-FIX16: a trava do pagamento agendado diz o número do lote no DETAIL (texto do próprio banco, em pt-BR).
   if (hinted === 'INSTALLMENT_IN_SCHEDULED_PAYMENT' && typeof failure.detail === 'string' && /^Esta parcela está [^\n]{10,200}$/u.test(failure.detail)) {
     return new FinanceLedgerError('INSTALLMENT_IN_SCHEDULED_PAYMENT', failure.detail);
+  }
+  // R27 DIN-1: a trava do mês diz no DETAIL até que dia está fechado (texto do próprio banco).
+  if (hinted === 'FINANCE_PERIOD_CLOSED' && typeof failure.detail === 'string' && /^O financeiro está fechado até [^\n]{10,200}$/u.test(failure.detail)) {
+    return new FinanceLedgerError('FINANCE_PERIOD_CLOSED', failure.detail);
   }
   if (hinted && hinted in FINANCE_LEDGER_ERRORS) return new FinanceLedgerError(hinted as FinanceLedgerErrorCode);
   if (failure.code === '23505') return new FinanceLedgerError(UNIQUE_ERRORS[failure.constraint ?? ''] ?? 'FINANCE_DUPLICATE_SOURCE');
@@ -339,32 +367,43 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
   }
 
   async findDocument(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<DocumentAggregate | null> {
-    if (!isLedgerUuid(id)) return null;
-    const [document] = await tx.select().from(finDocuments).where(and(
-      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), eq(finDocuments.id, id),
-    )).limit(1);
-    if (!document) return null;
+    return (await this.findDocuments(tx, scope, [id])).get(lower(String(id))) ?? null;
+  }
+
+  async findDocuments(tx: DatabaseTransaction, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, DocumentAggregate>> {
+    const found = new Map<string, DocumentAggregate>();
+    const wanted = [...new Set(ids.filter(isLedgerUuid).map(lower))];
+    if (wanted.length === 0) return found;
+    const documents = await tx.select().from(finDocuments).where(and(
+      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.id, wanted),
+    ));
+    if (documents.length === 0) return found;
+    const known = documents.map((document) => document.id);
     const allocations = await tx.select().from(finAllocations).where(and(
-      eq(finAllocations.tenantId, scope.tenantId), eq(finAllocations.companyId, scope.companyId), eq(finAllocations.documentId, id),
+      eq(finAllocations.tenantId, scope.tenantId), eq(finAllocations.companyId, scope.companyId), inArray(finAllocations.documentId, known),
     )).orderBy(asc(finAllocations.line));
     const installments = await tx.select().from(finInstallments).where(and(
-      eq(finInstallments.tenantId, scope.tenantId), eq(finInstallments.companyId, scope.companyId), eq(finInstallments.documentId, id),
+      eq(finInstallments.tenantId, scope.tenantId), eq(finInstallments.companyId, scope.companyId), inArray(finInstallments.documentId, known),
     )).orderBy(asc(finInstallments.number));
     const settlements = installments.length === 0 ? [] : await tx.select().from(finSettlements).where(and(
       eq(finSettlements.tenantId, scope.tenantId), eq(finSettlements.companyId, scope.companyId),
       inArray(finSettlements.installmentId, installments.map((installment) => installment.id)),
     )).orderBy(asc(finSettlements.createdAt), asc(finSettlements.id));
     const attachments = await tx.select().from(finDocumentAttachments).where(and(
-      eq(finDocumentAttachments.tenantId, scope.tenantId), eq(finDocumentAttachments.companyId, scope.companyId), eq(finDocumentAttachments.documentId, id),
+      eq(finDocumentAttachments.tenantId, scope.tenantId), eq(finDocumentAttachments.companyId, scope.companyId), inArray(finDocumentAttachments.documentId, known),
     )).orderBy(asc(finDocumentAttachments.createdAt), asc(finDocumentAttachments.id));
-    return {
-      document: toDocument(document),
-      allocations: allocations.map((row): AllocationRow => ({ documentId: row.documentId, line: row.line, categoryId: row.categoryId,
-        costCenterId: row.costCenterId, amountCents: row.amountCents })),
-      installments: installments.map(toInstallment),
-      settlements: settlements.map(toSettlement),
-      attachments: attachments.map(toAttachment),
-    };
+    const documentOf = new Map<string, string>();
+    for (const document of documents) found.set(document.id, { document: toDocument(document), allocations: [], installments: [], settlements: [], attachments: [] });
+    for (const row of allocations) {
+      found.get(row.documentId)!.allocations.push({ documentId: row.documentId, line: row.line, categoryId: row.categoryId, costCenterId: row.costCenterId, amountCents: row.amountCents });
+    }
+    for (const row of installments) {
+      documentOf.set(row.id, row.documentId);
+      found.get(row.documentId)!.installments.push(toInstallment(row));
+    }
+    for (const row of settlements) found.get(documentOf.get(row.installmentId)!)!.settlements.push(toSettlement(row));
+    for (const row of attachments) found.get(row.documentId)!.attachments.push(toAttachment(row));
+    return found;
   }
 
   async findSettlement(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<SettlementRow | null> {
@@ -474,6 +513,14 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), eq(table.idempotencyKey, key),
     )).limit(1);
     return row?.id ?? null;
+  }
+
+  async findDocumentsByIdempotencyKey(tx: DatabaseTransaction, scope: FinanceScope, keys: readonly string[]): Promise<Map<string, string>> {
+    if (keys.length === 0) return new Map();
+    const rows = await tx.select({ id: finDocuments.id, key: finDocuments.idempotencyKey }).from(finDocuments).where(and(
+      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.idempotencyKey, [...new Set(keys)]),
+    ));
+    return new Map(rows.flatMap((row) => (row.key === null ? [] : [[row.key, row.id] as const])));
   }
 
   async listTitles(tx: DatabaseTransaction, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList> {
@@ -618,7 +665,44 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       }
     });
   }
+
+  async closedThrough(tx: DatabaseTransaction, scope: FinanceScope): Promise<string | null> {
+    const result = await tx.execute(sql`SELECT dz23_private.fin_period_closed_through(${scope.tenantId}, ${scope.companyId})::text AS day`);
+    return (result.rows[0] as { day: string | null } | undefined)?.day ?? null;
+  }
+
+  async insertLateFact(tx: DatabaseTransaction, scope: FinanceScope, fact: NewLateFact): Promise<void> {
+    assertLateFactAmount(fact);
+    await guarded(() => tx.execute(sql`INSERT INTO public.fin_late_facts
+        (id, tenant_id, company_id, kind, source, subject_kind, subject_id, document_id, fact_date, posted_on, direction, amount_cents, owner_id, created_by)
+      VALUES (${lateFactId(scope, fact)}::uuid, ${scope.tenantId}, ${scope.companyId}, ${fact.kind ?? 'fato_atrasado'}, ${fact.source}, ${fact.subjectKind}, ${fact.subjectId}::uuid,
+        ${fact.documentId}::uuid, ${fact.factDate}::date, ${fact.postedOn}::date, ${fact.direction}, ${fact.amountCents}, ${fact.ownerId}, ${fact.createdBy})
+      ON CONFLICT ON CONSTRAINT fin_late_facts_subject_key DO NOTHING`));
+  }
+
+  async findLateFact(tx: DatabaseTransaction, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null> {
+    const result = await tx.execute(sql`SELECT f.fact_date::text AS fact_date, f.posted_on::text AS posted_on, f.amount_cents::text AS amount_cents, f.status
+      FROM public.fin_late_facts AS f WHERE ${lateFactMatch(scope, ref)}`);
+    const row = result.rows[0] as { fact_date: string; posted_on: string | null; amount_cents: string; status: StoredLateFact['status'] } | undefined;
+    return row ? { factDate: row.fact_date, postedOn: row.posted_on, amountCents: Number(row.amount_cents), status: row.status } : null;
+  }
+
+  async resolveLateFact(tx: DatabaseTransaction, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean> {
+    const result = await guarded(() => tx.execute(sql`UPDATE public.fin_late_facts AS f SET status = 'resolvida', resolved_by = ${input.resolvedBy},
+        resolved_at = pg_catalog.now(), resolution_note = ${input.note}
+      WHERE ${lateFactMatch(scope, ref)} AND f.status = 'aberta' RETURNING f.id`));
+    return result.rows.length === 1;
+  }
+
+  async reopenStatementLine(tx: DatabaseTransaction, scope: FinanceScope, lineId: string): Promise<boolean> {
+    const result = await guarded(() => tx.execute(sql`UPDATE public.fin_late_facts AS f SET status = 'aberta', resolved_by = NULL, resolved_at = NULL, resolution_note = NULL
+      WHERE ${lateFactMatch(scope, { subjectKind: 'linha_extrato', subjectId: lineId })} AND f.status = 'resolvida' RETURNING f.id`));
+    return result.rows.length === 1;
+  }
 }
+
+const lateFactMatch = (scope: FinanceScope, ref: LateFactRef): SQL => sql`f.tenant_id = ${scope.tenantId} AND f.company_id = ${scope.companyId}
+  AND f.kind = ${ref.kind ?? 'fato_atrasado'} AND f.subject_kind = ${ref.subjectKind} AND f.subject_id = ${ref.subjectId}::uuid`;
 
 function titleConditions(scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility, cutoff: string): SQL {
   const conditions: SQL[] = [sql`i.tenant_id = ${scope.tenantId}`, sql`i.company_id = ${scope.companyId}`];
@@ -634,6 +718,10 @@ function titleConditions(scope: FinanceScope, filter: TitleFilter, visibility: T
     conditions.push(sql`d.competence_date BETWEEN ${range.from}::date AND ${range.to}::date`);
   }
   if (filter.partyId) conditions.push(sql`d.party_id = ${filter.partyId}::uuid`);
+  if (filter.partyIds) conditions.push(sql`d.party_id = ANY (pg_catalog.string_to_array(${filter.partyIds.join(',')}, ',')::uuid[])`);
+  if (filter.openCents) {
+    conditions.push(sql`i.status IN ('aberta', 'parcial') AND i.amount_cents - i.paid_cents = ANY (pg_catalog.string_to_array(${filter.openCents.join(',')}, ',')::bigint[])`);
+  }
   if (filter.categoryId) conditions.push(allocationExists(sql`a.category_id`, filter.categoryId));
   if (filter.costCenterId) conditions.push(allocationExists(sql`a.cost_center_id`, filter.costCenterId));
   if (filter.bankAccountId) {

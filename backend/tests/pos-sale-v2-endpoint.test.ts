@@ -78,6 +78,8 @@ async function appWith(options: { syncFails?: boolean; ownerUnits?: string[] } =
   });
   const { app } = context;
   vi.spyOn(app.access, 'forRequest').mockImplementation(async (request) => accessOf(request.actor!.id as Person));
+  // A cliente SINTETICA é pessoa comum: de 2027 em diante a venda pergunta se quem compra é órgão público, e a pergunta padrão lê o Postgres.
+  vi.spyOn(app.posSales, 'buyerRefusal').mockResolvedValue(null);
   const transactions = vi.spyOn(fake.backend, 'transaction');
   return { app, fake, transactions, events, syncs };
 }

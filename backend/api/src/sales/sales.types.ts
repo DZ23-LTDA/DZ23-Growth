@@ -9,13 +9,14 @@ import type {
   SalesOrigin,
   SalesSettings,
 } from '../../../shared/src/sales.js';
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type { DatabaseTransaction } from '../database/index.js';
 
 export type SalesScope = { tenantId: string; companyId: string };
 export type Change<T> = { before: T; after: T };
 
-/** Linha informada por quem grava: o repositório calcula total da linha e rateio. */
-export type SalesDraftItem = SalesItemInput & { description: string; costCents?: number };
+/** Linha informada por quem grava: o repositório calcula total da linha e rateio. `id`: R27, a linha da composição do preço é a da venda. */
+export type SalesDraftItem = SalesItemInput & { id?: string; description: string; costCents?: number };
 
 /**
  * Documento a gravar. O número vem de quem chama (C4: `DocumentSequenceService.next` na mesma
@@ -40,6 +41,9 @@ export interface SalesDocumentDraft {
   discount?: SalesDiscount;
   freightCents?: number;
   otherCostsCents?: number;
+  /** R27: total menos o combinado, vindo da conta do preço (`sale-price.port.ts`). Nunca aceito de fora. */
+  taxesOnTopCents?: number;
+  priceTaxMode?: PriceTaxMode;
   installments?: SalesInstallment[];
   notes?: string;
   internalNotes?: string;
@@ -67,7 +71,7 @@ type Nullable<T> = { [K in keyof T]?: T[K] | null };
  * deixa (venda confirmada: `notes`, `internalNotes`, `salespersonId`).
  */
 export type SalesDocumentPatch =
-  Partial<Pick<SalesDocumentDraft, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'installments' | 'ownerId'>>
+  Partial<Pick<SalesDocumentDraft, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'taxesOnTopCents' | 'installments' | 'ownerId'>>
   & Nullable<Pick<SalesDocumentDraft, 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId'
     | 'costCenterId' | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature' | 'fiscalOperationRuleId'
     | 'opportunityId' | 'contractId' | 'approvedDiscountBy'>>;
@@ -106,6 +110,8 @@ export type SalesSettingsPatch = Partial<Omit<SalesSettings, 'quoteFooter'>> & {
 export interface SalesRepository<Tx = DatabaseTransaction> {
   create(tx: Tx, scope: SalesScope, draft: SalesDocumentDraft, actorId: string): Promise<SalesDocument>;
   get(scope: SalesScope, id: string, tx?: Tx): Promise<SalesDocument | null>;
+  /** Os documentos pedidos que existem, pelo id, com o número de consultas de um só (listas que mostram itens). */
+  getMany(scope: SalesScope, ids: readonly string[], tx?: Tx): Promise<Map<string, SalesDocument>>;
   /** Lê travando a linha (`FOR UPDATE`) até o fim da transação: conversão e mudança de estado. */
   lock(tx: Tx, scope: SalesScope, id: string): Promise<SalesDocument | null>;
   /** Documento ativo (não cancelado) gerado a partir de `sourceDocumentId` com o tipo informado. */

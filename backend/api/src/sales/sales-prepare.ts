@@ -1,3 +1,4 @@
+import { DEFAULT_COMMISSION_TAX_BASE, DEFAULT_PRICE_TAX_MODE, isCommissionTaxBase, isPriceTaxMode } from '../../../shared/src/price-tax.js';
 import {
   PAYMENT_METHODS,
   SALES_DOCUMENT_KINDS,
@@ -11,6 +12,7 @@ import { SalesError } from './sales.errors.js';
 import { assertEditable } from './sales-state.js';
 import { assertInstallments, assertIsoDate, canonicalQuantity, computeTotals } from './sales-totals.js';
 
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type {
   SalesDiscount,
   SalesDocument,
@@ -23,7 +25,7 @@ import type { SalesDocumentDraft, SalesDocumentPatch, SalesDocumentSummary, Sale
  * F2-C2: conferência e cálculo de um documento antes de gravar, iguais no Postgres e na memória.
  * Totais, rateio e parcelas saem daqui (nunca do cliente da API).
  */
-export type PreparedSalesItem = Omit<SalesDocumentItem, 'id'>;
+export type PreparedSalesItem = Omit<SalesDocumentItem, 'id'> & { id?: string };
 export type PreparedSalesDocument = Omit<SalesDocument, 'id' | 'items' | 'createdAt' | 'updatedAt'> & {
   id?: string;
   items: PreparedSalesItem[];
@@ -56,12 +58,15 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
 
   if (!Array.isArray(draft.items)) throw new SalesError('SALES_ITEMS_REQUIRED');
   for (const item of draft.items) {
-    if (!item || typeof item !== 'object' || !isUuid(item.itemId) || !optionalUuid(item.variantId)) throw invalid();
+    if (!item || typeof item !== 'object' || !isUuid(item.itemId) || !optionalUuid(item.variantId) || !optionalUuid(item.id)) throw invalid();
     if (typeof item.description !== 'string' || item.description.trim().length === 0 || item.description.length > SALES_LIMITS.maxDescriptionLength) throw invalid();
     if (item.costCents !== undefined && (!Number.isSafeInteger(item.costCents) || item.costCents < 0)) throw new SalesError('SALES_AMOUNT_INVALID');
   }
   const discount = normalizeDiscount(draft.discount);
-  const computed = computeTotals({ items: draft.items, discount, freightCents: draft.freightCents ?? 0, otherCostsCents: draft.otherCostsCents ?? 0 });
+  if (draft.priceTaxMode !== undefined && !isPriceTaxMode(draft.priceTaxMode)) throw invalid();
+  const computed = computeTotals({
+    items: draft.items, discount, freightCents: draft.freightCents ?? 0, otherCostsCents: draft.otherCostsCents ?? 0, taxesOnTopCents: draft.taxesOnTopCents ?? 0,
+  });
   const installments = (draft.installments ?? []).map((installment) => ({ ...installment }));
   for (const installment of installments) {
     if (!installment || typeof installment !== 'object' || !methods.has(installment.method)) throw new SalesError('SALES_INSTALLMENTS_INVALID');
@@ -78,6 +83,7 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
   if ((origin === 'ordem_servico') !== (draft.serviceOrderId !== undefined) || (draft.serviceOrderId !== undefined && kind !== 'venda')) throw invalid();
 
   const items: PreparedSalesItem[] = draft.items.map((item, index) => defined<PreparedSalesItem>({
+    id: item.id?.toLowerCase(),
     itemId: item.itemId.toLowerCase(),
     variantId: item.variantId?.toLowerCase(),
     description: item.description.trim(),
@@ -123,6 +129,7 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
     contractId: draft.contractId?.toLowerCase(),
     ownerId: requiredReference(draft.ownerId),
     approvedDiscountBy: reference(draft.approvedDiscountBy),
+    priceTaxMode: shownPriceTaxMode(draft.priceTaxMode),
     isDemo: draft.isDemo ?? false,
     legacySource: legacy(draft.legacySource),
   });
@@ -151,6 +158,8 @@ export function draftFromDocument(doc: SalesDocument, legacySource?: string): Sa
     discount: { ...doc.discount },
     freightCents: doc.freightCents,
     otherCostsCents: doc.otherCostsCents,
+    taxesOnTopCents: doc.totals.taxesOnTopCents,
+    priceTaxMode: doc.priceTaxMode,
     installments: doc.installments.map((installment) => ({ ...installment })),
     notes: doc.notes,
     internalNotes: doc.internalNotes,
@@ -170,7 +179,7 @@ export function draftFromDocument(doc: SalesDocument, legacySource?: string): Sa
 }
 
 const PATCHABLE = new Set<string>([
-  'partyId', 'issueDate', 'items', 'freightCents', 'otherCostsCents', 'installments', 'ownerId', 'salespersonId', 'priceListId',
+  'partyId', 'issueDate', 'items', 'freightCents', 'otherCostsCents', 'taxesOnTopCents', 'installments', 'ownerId', 'salespersonId', 'priceListId',
   'validUntil', 'deliveryDate', 'financeCategoryId', 'costCenterId', 'bankAccountId', 'discount', 'notes', 'internalNotes',
   'fiscalNotes', 'fiscalOperationNature', 'fiscalOperationRuleId', 'opportunityId', 'contractId', 'approvedDiscountBy',
 ]);
@@ -228,7 +237,22 @@ export function prepareSettings(current: SalesSettings, patch: SalesSettingsPatc
     if (patch.quoteFooter.trim().length === 0) delete next.quoteFooter;
     else next.quoteFooter = patch.quoteFooter;
   }
+  if (patch.priceTaxMode !== undefined) {
+    if (!isPriceTaxMode(patch.priceTaxMode)) throw new SalesError('SALES_SETTINGS_INVALID');
+    if (patch.priceTaxMode === DEFAULT_PRICE_TAX_MODE) delete next.priceTaxMode;
+    else next.priceTaxMode = patch.priceTaxMode;
+  }
+  if (patch.commissionTaxBase !== undefined) {
+    if (!isCommissionTaxBase(patch.commissionTaxBase)) throw new SalesError('SALES_SETTINGS_INVALID');
+    if (patch.commissionTaxBase === DEFAULT_COMMISSION_TAX_BASE) delete next.commissionTaxBase;
+    else next.commissionTaxBase = patch.commissionTaxBase;
+  }
   return next;
+}
+
+/** R27: o padrão não aparece (documento e resposta iguais aos de antes); só o preço sem imposto é dito. */
+export function shownPriceTaxMode(mode: PriceTaxMode | undefined): PriceTaxMode | undefined {
+  return mode === DEFAULT_PRICE_TAX_MODE ? undefined : mode;
 }
 
 /** Tira as chaves `undefined`: campo opcional ausente nunca vira `undefined` explícito. */

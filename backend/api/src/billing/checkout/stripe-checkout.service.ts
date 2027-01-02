@@ -6,7 +6,7 @@ import type {
   PublicCheckoutSessionInput,
   PublicCheckoutSessionResult,
 } from '../billing.types.js';
-import type { BillingRepository } from '../repositories/index.js';
+import type { BillingEventRecord, BillingRepository } from '../repositories/index.js';
 import type { BillingCheckoutGateway, CheckoutSessionState } from '../billing.gateway.js';
 import type { PlanChangeService } from '../subscriptions/plan-change.service.js';
 import type { TrialStart } from '../trial-claims/trial-claim.service.js';
@@ -18,6 +18,8 @@ export interface PublicCheckoutSteps {
   trial?: TrialStart;
 }
 
+type PreviousCheckout = { checkoutSessionId: string | undefined; createdAt: string | undefined };
+
 export class StripeCheckoutService {
   constructor(
     private readonly repository: BillingRepository,
@@ -27,28 +29,45 @@ export class StripeCheckoutService {
 
   /**
    * Contratação. Quem já tem assinatura viva troca de plano nela (plan-change.service.ts): outro checkout seria outra cobrança. Pelo mesmo motivo
-   * só um checkout por empresa pode ser pago: um pedido por vez, e o anterior é encerrado antes de abrir outro.
+   * só um checkout por empresa pode ser pago: um pedido por vez, e o anterior é encerrado antes de abrir outro. A trava põe os pedidos em fila;
+   * quem garante é a gravação da sessão vigente (`makeCurrent`), que recusa quem perdeu a trava no meio.
    */
   async createCheckoutSession(input: CheckoutSessionInput): Promise<CheckoutSessionResult> {
     const plan = await this.requirePlan(input.planCode, input.interval);
     const scope = { tenantId: input.tenantId, companyId: input.companyId };
     return this.repository.withUsageLock({ ...scope, lockKey: 'billing-checkout' }, async () => {
       await this.planChanges?.assertCanSubscribe(scope, input.interval);
-      const previousAt = await this.closePreviousCheckout(scope);
-      return this.openCheckout(input, plan.code, previousAt);
+      const previous = await this.closePreviousCheckout(scope);
+      // A anterior pode ter sido paga, e o aviso dela concluído, entre a primeira conferência e o encerramento.
+      await this.planChanges?.assertCanSubscribe(scope, input.interval);
+      return this.openCheckout(input, plan.code, previous);
     });
   }
 
-  /** Devolve quando a sessão anterior foi gravada: a nova precisa ficar depois dela, para ser a encontrada na próxima vez. */
-  private async closePreviousCheckout(scope: { tenantId: string; companyId: string }): Promise<string | undefined> {
+  /** Devolve a sessão anterior, já encerrada: a nova só vale se ela ainda for a vigente, e fica gravada depois dela. */
+  private async closePreviousCheckout(scope: { tenantId: string; companyId: string }): Promise<PreviousCheckout> {
     const latest = await this.repository.getLatestCheckoutEvent(scope.tenantId, scope.companyId);
-    const checkoutSessionId = latest?.metadata.checkoutSessionId;
-    const paid = typeof checkoutSessionId === 'string' ? await this.endCheckout(checkoutSessionId) : undefined;
+    const id = latest?.metadata.checkoutSessionId;
+    const checkoutSessionId = typeof id === 'string' ? id : undefined;
+    const paid = checkoutSessionId ? await this.endCheckout(checkoutSessionId) : undefined;
     // Paga e ainda cobrando, mas desconhecida aqui: o acesso não saiu. Outro checkout cobraria de novo.
     if (paid && !await this.repository.getSubscriptionByStripeId(paid)) {
       throw alreadyPaid('Você já pagou esta contratação e o acesso ainda não foi liberado. Use Conferir pagamento; se não resolver, fale com o suporte. Nada foi cobrado de novo.');
     }
-    return latest?.createdAt;
+    return { checkoutSessionId, createdAt: latest?.createdAt };
+  }
+
+  /**
+   * A sessão nova só vira a vigente se a anterior, já encerrada, ainda for a gravada. Outro pedido gravou a dele antes, ou o banco não confirmou:
+   * esta é encerrada na Stripe antes de responder, e o endereço dela não sai daqui. Se nem encerrar der certo, o pagamento de uma sessão que não
+   * é a vigente é desfeito quando o aviso chegar (stripe-webhook.service.ts).
+   */
+  private async makeCurrent(checkoutSessionId: string, event: BillingEventRecord, previous: string | undefined): Promise<void> {
+    const end = () => this.gateway.expireCheckoutSession?.(checkoutSessionId).catch(() => undefined);
+    const current = await this.repository.recordCurrentCheckout(event, previous).catch(async (error: unknown) => { await end(); throw error; });
+    if (current) return;
+    await end();
+    throw new BillingCheckoutError('BILLING_CHECKOUT_REPLACED', 'Outro pedido desta contratação foi aberto ao mesmo tempo. Nada foi cobrado. Continue na outra janela ou tente de novo aqui.', 409);
   }
 
   /** Encerra a sessão ainda aberta. Se já foi paga, devolve a assinatura que ela deixou cobrando. */
@@ -70,9 +89,9 @@ export class StripeCheckoutService {
     return subscriptionLeftBy(session);
   }
 
-  private async openCheckout(input: CheckoutSessionInput, planCode: BillingPlanCode, previousAt?: string): Promise<CheckoutSessionResult> {
+  private async openCheckout(input: CheckoutSessionInput, planCode: BillingPlanCode, previous: PreviousCheckout): Promise<CheckoutSessionResult> {
     const result = await opened(this.gateway.createCheckoutSession(input));
-    await this.repository.recordBillingEvent({
+    await this.makeCurrent(result.checkoutSessionId, {
       id: crypto.randomUUID(),
       tenantId: input.tenantId,
       companyId: input.companyId,
@@ -86,8 +105,8 @@ export class StripeCheckoutService {
         ...(result.providerCorrelationId ? { providerCorrelationId: result.providerCorrelationId } : {}),
         checkoutType: 'authenticated',
       },
-      createdAt: after(previousAt),
-    });
+      createdAt: after(previous.createdAt),
+    }, previous.checkoutSessionId);
     return result;
   }
 
@@ -106,7 +125,7 @@ export class StripeCheckoutService {
       for (const previous of new Set([...(latest ? [latest.checkoutSessionId] : []), ...(await trial?.heldCheckouts() ?? [])])) {
         if (await this.endCheckout(previous)) throw alreadyPaid(PUBLIC_ALREADY_PAID);
       }
-      const open = () => this.openPublicCheckout(input, plan.code, latest?.createdAt);
+      const open = () => this.openPublicCheckout(input, plan.code, latest);
       return trial ? this.openTrialCheckout(trial, open) : open();
     });
   }
@@ -126,9 +145,9 @@ export class StripeCheckoutService {
     }
   }
 
-  private async openPublicCheckout(input: PublicCheckoutSessionInput, planCode: BillingPlanCode, previousAt?: string): Promise<PublicCheckoutSessionResult> {
+  private async openPublicCheckout(input: PublicCheckoutSessionInput, planCode: BillingPlanCode, previous?: PreviousCheckout): Promise<PublicCheckoutSessionResult> {
     const result = await opened(this.gateway.createPublicCheckoutSession(input));
-    await this.repository.recordBillingEvent({
+    await this.makeCurrent(result.checkoutSessionId, {
       id: crypto.randomUUID(),
       tenantId: 'public_checkout',
       eventType: 'public_checkout_session_created',
@@ -152,8 +171,8 @@ export class StripeCheckoutService {
         ...(input.consentReceivedAt ? { consentReceivedAt: input.consentReceivedAt } : {}),
         ...(input.phone ? { phone: input.phone } : {}),
       },
-      createdAt: after(previousAt),
-    });
+      createdAt: after(previous?.createdAt),
+    }, previous?.checkoutSessionId);
     return result;
   }
 

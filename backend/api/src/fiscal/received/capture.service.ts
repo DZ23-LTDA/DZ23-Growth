@@ -20,7 +20,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { issuedMonthOfAccessKey, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { issuedMonthOfAccessKey } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf } from '../../../../shared/src/business-date.js';
 import { buildContentDisposition } from '../../storage/index.js';
 import { conclusiveDueDate } from './manifestation-rules.js';
@@ -55,6 +55,7 @@ import type {
   ReceivedSupplierTotalsQuery,
   ResolvedReceivedSource,
 } from './received.types.js';
+import { reformCharges } from '../tax-rules/index.js';
 
 /** FIX-DS-B (B-07): recuo do primeiro erro da fonte; dobra a cada erro seguido até `RECEIVED_MIN_INTERVAL_MS`. */
 export const RECEIVED_ERROR_BACKOFF_MS = 5 * 60_000;
@@ -65,14 +66,14 @@ export interface FiscalReceivedLogger {
 }
 
 /** O pedaço do arquivo fiscal (G1) que a captura usa. */
-export interface ReceivedArchiveWriter<Tx = unknown> {
-  store(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
+export interface ReceivedArchiveWriter {
+  storeNow(ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
 }
 
 export interface FiscalReceivedServiceDeps<Tx = unknown> {
   backend: FiscalReceivedBackend<Tx>;
   source: ReceivedSource;
-  archive: ReceivedArchiveWriter<Tx>;
+  archive: ReceivedArchiveWriter;
   clock: { now(): Date };
   /** F4-F2: armazenamento (S3/MinIO) para o link curto do XML guardado. Sem ele, o download responde 503. */
   storage?: Pick<FiscalArchiveStorage, 'createSignedDownloadUrl'>;
@@ -160,6 +161,9 @@ export class FiscalReceivedService<Tx = unknown> {
     const pending = await this.deps.backend.transaction(scope, (tx) => this.repository.pendingXml(tx, scope, establishment.id, RECEIVED_XML_RETRY_LIMIT));
     await this.downloadXmls(ctx, resolved, pending, report);
 
+    // JUNCAO-R27-W1: o emissor só busca na SEFAZ quando alguém pede; sem isto a lista fica vazia para sempre.
+    const sync = await resolved.client.synchronize?.(resolved.context) ?? { nextAllowedAt: null, failures: [] };
+
     const maxPages = Math.max(1, Math.min(options.maxPages ?? RECEIVED_MAX_PAGES_PER_RUN, RECEIVED_MAX_PAGES_PER_RUN));
     let reachedEnd = false;
     for (let page = 0; page < maxPages; page += 1) {
@@ -206,9 +210,9 @@ export class FiscalReceivedService<Tx = unknown> {
         // Só DEPOIS de gravar a página: o cursor avança (no fim da fila fica no último ponto conhecido).
         const next: ReceivedCursor = {
           ...fresh,
-          cursor: result.nextCursor ?? fresh.cursor,
+          cursor: result.nextCursor ?? result.resumeCursor ?? fresh.cursor,
           lastCheckedAt: at,
-          nextAllowedAt: lastPage ? new Date(Date.parse(at) + RECEIVED_MIN_INTERVAL_MS).toISOString() : at,
+          nextAllowedAt: lastPage ? new Date(Math.max(Date.parse(at) + RECEIVED_MIN_INTERVAL_MS, sync.nextAllowedAt ? Date.parse(sync.nextAllowedAt) : 0)).toISOString() : at,
           complete: lastPage && result.complete,
           gapCount: result.gaps,
           lastErrorCode: null,
@@ -239,6 +243,11 @@ export class FiscalReceivedService<Tx = unknown> {
       }
     }
     if (!reachedEnd) report.complete = false;
+    // O que o emissor já tinha foi gravado acima; a busca que falhou aparece como erro e volta com o recuo, nunca como "nada novo".
+    if (sync.failures.length > 0) {
+      await this.recordError(scope, establishment.id, resolved.providerId, sync.failures[0]!.code);
+      throw new FiscalReceivedError('FISCAL_RECEIVED_SOURCE_UNAVAILABLE', { providerCode: sync.failures[0]!.code, models: sync.failures.map((item) => item.model) });
+    }
 
     if (report.ignoredWithoutRecipient > 0) {
       this.deps.logger?.warn?.({ event: 'fiscal.received.without_recipient', establishmentId: establishment.id, count: report.ignoredWithoutRecipient },
@@ -387,8 +396,8 @@ export class FiscalReceivedService<Tx = unknown> {
       await this.repository.recordAmountDue(tx, scope, row.id, due);
       return due.source === 'vnf' ? row.totalCents : due.cents;
     }
-    if (issuedOn === null || !usesReformCost(issuedOn)) return row.totalCents;
-    this.deps.logger?.error({ event: 'fiscal.received.amount_due_unread', receivedId: row.id }, 'valor devido da nota de 2027 em diante não lido do XML; a conta a pagar espera a conferência');
+    if (issuedOn === null || !reformCharges(issuedOn)) return row.totalCents;
+    this.deps.logger?.error({ event: 'fiscal.received.amount_due_unread', receivedId: row.id }, 'valor devido da nota com CBS e IBS cobrados não lido do XML; a conta a pagar espera a conferência');
     return null;
   }
 
@@ -398,13 +407,14 @@ export class FiscalReceivedService<Tx = unknown> {
     for (const row of rows) {
       try {
         const body = await resolved.client.downloadReceivedXml(resolved.context, { accessKey: row.accessKey });
+        const archiveCtx: FiscalArchiveContext = {
+          ...scope, actorId: ctx.actorId, actorKind: ctx.actorKind, ownOnly: false,
+          ...(ctx.requestId ? { requestId: ctx.requestId } : {}),
+          audit: (event, auditTx) => ctx.audit({ ...event, resource: 'fiscal_received' }, auditTx),
+        };
+        // O arquivo primeiro: se o resto não gravar, a nota continua sem XML baixado, e a próxima rodada acha o mesmo arquivo guardado.
+        await this.deps.archive.storeNow(archiveCtx, { receivedId: row.id, kind: 'xml_recebido', body, source: resolved.providerId });
         await this.deps.backend.transaction(scope, async (tx) => {
-          const archiveCtx: FiscalArchiveContext = {
-            ...scope, actorId: ctx.actorId, actorKind: ctx.actorKind, ownOnly: false,
-            ...(ctx.requestId ? { requestId: ctx.requestId } : {}),
-            audit: (event, auditTx) => ctx.audit({ ...event, resource: 'fiscal_received' }, auditTx),
-          };
-          await this.deps.archive.store(tx, archiveCtx, { receivedId: row.id, kind: 'xml_recebido', body, source: resolved.providerId });
           await this.repository.markXmlDownloaded(tx, scope, row.id, this.now().toISOString());
           // F4-SRV-TELAS (F): IBS/CBS destacados, lidos UMA vez do XML guardado (leiaute IBSCBSTot da NF-e).
           if (row.model === 'nfe') await this.repository.recordReformTaxes(tx, scope, row.id, readReceivedReformTaxes(body), this.now().toISOString());

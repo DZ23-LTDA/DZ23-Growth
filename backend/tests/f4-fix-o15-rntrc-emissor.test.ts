@@ -138,6 +138,12 @@ describe('FIX-O15: o portão do CT-e e do MDF-e usa o que o emissor declarou, nu
     expect(emitter.openNotasRntrcConfigured).not.toHaveBeenCalled();
   });
 
+  it('JUNCAO-R27-W1: o emissor de verdade nunca declara cofre; com o RNTRC no cadastro o CT-e sai, mesmo com o emissor sem responder à pergunta', async () => {
+    const taxes = syntheticTransportTax();
+    const registered = input(await originWith({ rntrcConfigured: false, rntrcRegistered: true }), { openNotasRntrcConfigured: false });
+    expect(await codeOf(createCteDocumentComposer({ taxes, emitter: open(false) }).compose(undefined, registered))).toBe('ok');
+  });
+
   it('pela Focus (R-F4-26) nada muda: o cofre do open_notas_br não é perguntado nem conta', async () => {
     const focus = { providerFor: vi.fn(async () => 'focus_nfe' as const), openNotasRntrcConfigured: vi.fn(async () => true) };
     const taxes = syntheticTransportTax();
@@ -148,13 +154,13 @@ describe('FIX-O15: o portão do CT-e e do MDF-e usa o que o emissor declarou, nu
     expect(focus.openNotasRntrcConfigured).not.toHaveBeenCalled();
   });
 
-  it('a mensagem diz ao usuário o que fazer (cofre do emissor; ou o cadastro, se a nota sai pela Focus)', async () => {
+  it('a mensagem diz ao usuário o que fazer (JUNCAO-R27-W1: cadastrar o RNTRC, que vai no pedido; antes mandava pedir ao suporte do emissor)', async () => {
     const error = await createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: open(false) }).compose(undefined, input(await originWith({ rntrcConfigured: false })))
       .then(() => null, (failure: { message: string; statusCode?: number }) => failure);
     expect(error?.statusCode).toBe(409);
-    expect(error?.message).toMatch(/^O RNTRC do transportador ainda não foi configurado no emissor para este estabelecimento\./u);
-    expect(error?.message).toContain('cofre do emissor fiscal');
-    expect(error?.message).toContain('Focus NFe');
+    expect(error?.message).toMatch(/^O RNTRC do transportador ainda não foi cadastrado para este estabelecimento\./u);
+    expect(error?.message).toContain('Configurações fiscais > Transportador (RNTRC)');
+    expect(error?.message).toContain('vai no pedido ao emissor');
     expect(error?.message).toContain('Nada foi enviado');
   });
 

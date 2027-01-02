@@ -36,6 +36,8 @@ export interface UtilityPreviewItem {
 /** A prévia como o servidor devolve: o que a tela mostra; o insumo inteiro e o snapshot ficam no servidor. */
 export interface UtilityPreview {
   previewHash: string;
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
   model: UtilityModel;
   origin: { kind: string; id: string };
   factDate: string;

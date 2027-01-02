@@ -11,6 +11,7 @@ import { parseMoneyCents, parseQuantity } from "@/features/sales/sales-form.sche
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 
+import { normalizeFiscalCode } from "../../../../backend/shared/src/fiscal-codes";
 import { dayForSave } from "../day";
 import { fiscalErrorInfo } from "../api";
 import { FiscalEnvironmentSeal } from "../FiscalStatusBadge";
@@ -106,11 +107,11 @@ function buildInput(values: FormValues, ids: { establishmentId: string; ruleId: 
   const product = values.kind === "produto";
   const ncm = emptyToNull(values.ncm);
   const nbs = emptyToNull(values.nbs);
-  const lc116 = emptyToNull(values.lc116);
+  const lc116 = normalizeFiscalCode("lc116", values.lc116);
   const cclasstrib = emptyToNull(values.cclasstrib);
   if (product && ncm !== null && !/^\d{8}$/u.test(ncm)) errors.ncm = "Use os 8 dígitos do NCM.";
   if (!product && nbs !== null && !/^\d{9}$/u.test(nbs)) errors.nbs = "Use os 9 dígitos do NBS.";
-  if (!product && lc116 !== null && !/^\d{4}$/u.test(lc116)) errors.lc116 = "Use os 4 dígitos do item da LC 116.";
+  if (!product && values.lc116.trim() !== "" && lc116 === null) errors.lc116 = "Use o item da lista de serviços no formato 01.07.";
   if (cclasstrib !== null && !/^\d{6}$/u.test(cclasstrib)) errors.cclasstrib = "Use os 6 dígitos do cClassTrib.";
   const quantity = parseQuantity(values.quantity);
   if (quantity === null) errors.quantity = "Informe a quantidade (maior que zero, até 4 casas).";
@@ -422,8 +423,8 @@ function SimulatorBody() {
               <FieldBox label="NBS" error={errors.nbs} hint="9 dígitos.">
                 {(aria) => <Input inputMode="numeric" value={values.nbs} maxLength={9} onChange={(event) => patch({ nbs: event.target.value })} {...aria} />}
               </FieldBox>
-              <FieldBox label="Item da LC 116" error={errors.lc116} hint="4 dígitos, como 1701.">
-                {(aria) => <Input inputMode="numeric" value={values.lc116} maxLength={4} onChange={(event) => patch({ lc116: event.target.value })} {...aria} />}
+              <FieldBox label="Item da LC 116" error={errors.lc116} hint="Como no cadastro do serviço: 01.07.">
+                {(aria) => <Input inputMode="decimal" value={values.lc116} maxLength={5} onChange={(event) => patch({ lc116: event.target.value })} {...aria} />}
               </FieldBox>
             </>
           )}

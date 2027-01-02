@@ -5,9 +5,11 @@
  * Fluxo de `issue` (Plano D4):
  *   Preparo (FIX-O17, M-1: fora da transação da emissão; cada passo pega a conexão dele e a devolve): chave de
  *      idempotência (mesma chave + mesmo pedido = a mesma nota, sem gastar cota; outro pedido = 409) → lê a origem no
- *      servidor → "só os seus" → nota viva da origem? 409 com o id → compõe (perfil, regras, cálculo e corpo do provedor:
+ *      servidor → "só os seus" → nota viva da origem? 409 com o id → trava da Reforma pelas datas do FATO e da EMISSÃO (R27-A1 e R-27-25: 409
+ *      FISCAL_RELEASE_BLOCKED, `release-gates/`) → compõe (perfil, regras, cálculo e corpo do provedor:
  *      C3/C4) → confere o `previewHash` (senão 409 FISCAL_PREVIEW_STALE) → escolhe o provedor (D5, com a guarda do
- *      certificado) → confere e gasta a cota.
+ *      certificado) → trava com a combinação inteira → confere e gasta a cota. Vale para a emissão nova, a nova tentativa e o
+ *      reenvio com a mesma referência (com o dia de emissão escrito na nota); a repetição da chave, a reconsulta e os eventos de nota já enviada não passam por ela.
  *   T1 (transação da empresa, só com a conexão dela): confere de novo a chave, a origem (igual à do preparo, senão 409
  *      FISCAL_PREVIEW_STALE), "só os seus", a nota viva e a última tentativa → grava o snapshot do cálculo (C1) → reserva a
  *      nota `enviando` com referência determinística por tentativa → trilha `fiscal.issue.reserve`. Falhou ou outro pedido
@@ -44,14 +46,21 @@ import {
   isNfseNacionalKeyShape,
 } from '../../../../shared/src/fiscal-document-models.js';
 import { cancellationProofFromOutcome } from '../events/cancellation-proof.js';
-import { contingencyTransitionEvent, keepsProviderRequest, sameReferenceResendMessage, sameReferenceResendReason } from '../events/contingency.js';
+import { contingencyTransitionEvent, issueDayInBody, keepsProviderRequest, resendBody, sameReferenceResendMessage, sameReferenceResendReason } from '../events/contingency.js';
+import { collectedTaxesOf } from '../price-composition/composition-input.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
+import { assertReleased, gateConditionsOf, gateTaxpayerOfCalculation, productionReleaseGates, screenRelease } from '../release-gates/index.js';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
+import { PublicBuyerError, buyerRefusalFor, issueBuyers, readIssueBuyer } from './issue-buyer.js';
+import { issueDayMatters, issueDayOf, issueTimeZones } from './issue-day.js';
+import { isLateReceipt, lateReceiptGuide, refusedInContingency } from './late-receipt.js';
 import { manualFiscalOriginReader } from './manual-origin.js';
+import { assertSaleNotMarked, saleMarks } from './sale-mark.js';
+import { AUTHORITY_DIVERGENCE_CODE, authorityDivergenceMessage, compareAuthorityValues } from './authority-values.js';
 import {
   ORIGIN_ID_PATTERN,
   PREVIEW_HASH_PATTERN,
@@ -77,7 +86,9 @@ import {
 import { hiddenRecord } from '../../access-control/record-access.js';
 
 import type { PartyReach } from '../../parties/party-reach.js';
-import type { FiscalDocumentRepository, FiscalIssuanceBackend } from './fiscal-document.repository.js';
+import type { FiscalDocumentRepository, FiscalIssuanceBackend, FiscalOriginKey } from './fiscal-document.repository.js';
+import type { TaxCalculationSnapshotInput } from '../tax-engine/calculation.repository.js';
+import type { AuthorityDivergenceRecord } from './authority-values.js';
 import type {
   CanonicalFiscalStatus,
   FiscalActorContext,
@@ -96,6 +107,7 @@ import type {
   FiscalDocumentRow,
   FiscalDocumentType,
   FiscalDocumentV2,
+  FiscalLateReceipt,
   FiscalIssueQuotaPort,
   FiscalOriginReader,
   FiscalOriginSnapshot,
@@ -105,7 +117,11 @@ import type {
   ResolvedFiscalProvider,
 } from './fiscal-document.types.js';
 import type { CancellationEventProof } from '../events/cancellation-proof.js';
+import type { GateAnswer, ReleaseGates } from '../release-gates/index.js';
 import type { ProviderRequestVault } from './provider-request-vault.js';
+import type { IssueBuyerReader } from './issue-buyer.js';
+import type { IssueTimeZoneReader } from './issue-day.js';
+import type { SaleMarkReader } from './sale-mark.js';
 import type { FiscalOriginRef, ManualFiscalDraft } from './manual-origin.js';
 import type { ProviderEventOutcome, ProviderOutcome } from '../providers/index.js';
 import type { FiscalAccountingPort } from '../../accounting-events/fiscal-accounting.recorder.js';
@@ -141,6 +157,14 @@ export interface FiscalIssuanceServiceDeps<Tx = unknown> {
   requestVault?: ProviderRequestVault;
   /** F4-H3: AccountingEvent da nota autorizada (devolução inclusive) e cancelada, na MESMA transação da transição. */
   accounting?: FiscalAccountingPort;
+  /** R27-A1: SÓ para teste (arquivo em memória). A produção nunca informa: vale o arquivo versionado (o vigia `r27-trava-emissao` confere). */
+  releaseGates?: ReleaseGates;
+  /** R-27-25: fuso do estabelecimento para o dia da emissão. Padrão: Postgres → a coluna do estabelecimento; em memória → o fuso padrão. */
+  timeZones?: IssueTimeZoneReader<Tx>;
+  /** R27: quem compra (órgão público ou não). Padrão: Postgres → o cadastro; em memória → ninguém. */
+  buyers?: IssueBuyerReader<Tx>;
+  /** PEND-226: a marcação de venda sem nota pelo DZ23. Padrão: Postgres → a tabela; em memória → nenhuma. */
+  saleMarks?: SaleMarkReader<Tx>;
 }
 
 export interface FiscalIssueInput {
@@ -187,6 +211,8 @@ type PreparedIssue = {
   quotaOptions: QuotaOptions;
   origin: FiscalOriginSnapshot; latest: FiscalDocumentRow | null; knownAt: Date; composition: FiscalDocumentComposition;
   resend: ResendPlan | null; route: ResolvedFiscalProvider | null;
+  /** R27-A1: a passagem da trava; sem ela não há preparo, e sem preparo nada é reservado nem enviado. */
+  release: Extract<GateAnswer, { open: true }>;
 };
 export type FiscalRecheckReport = { processed: number; failed: number; alerted: number };
 export type FiscalSystemAudit = (scope: FiscalScope, event: FiscalAuditEventInput, tx: unknown) => Promise<void>;
@@ -348,13 +374,27 @@ export function toFiscalDocumentView(row: FiscalDocumentRow): FiscalDocumentV2 {
   };
 }
 
+/** O que a pessoa precisa saber da nota aceita, para a linha do tempo: `avisos_dz23` do adaptador (campo e motivo) e `avisos` do emissor (mensagem). */
+function noticesMessage(raw: Record<string, unknown> | null | undefined): string | null {
+  const listOf = (notices: unknown) => (Array.isArray(notices) ? notices : []).map(record).filter((item): item is Record<string, unknown> => item !== null && item !== undefined);
+  const ours = listOf(raw?.avisos_dz23).map((item) => `${String(item.campo)}: ${String(item.motivo)}`);
+  const theirs = [...new Set(listOf(raw?.avisos).map((item) => item.mensagem).filter((text): text is string => typeof text === 'string' && text.trim() !== ''))];
+  const parts = [
+    ...(ours.length > 0 ? [`A nota saiu sem dado que o emissor não recebe — ${ours.join('; ')}.`] : []),
+    ...(theirs.length > 0 ? [`Aviso do emissor fiscal — ${theirs.join('; ')}.`] : []),
+  ];
+  return parts.length > 0 ? parts.join(' ').slice(0, MAX_MESSAGE) : null;
+}
+
 export class FiscalIssuanceService<Tx = unknown> {
   private readonly repository: FiscalDocumentRepository<Tx>;
   private readonly origins: FiscalOriginReader;
+  private readonly releaseGates: ReleaseGates;
 
   constructor(private readonly deps: FiscalIssuanceServiceDeps<Tx>) {
     this.repository = deps.backend.repository;
     this.origins = deps.origins ?? manualFiscalOriginReader();
+    this.releaseGates = deps.releaseGates ?? productionReleaseGates;
   }
 
   private now(): Date {
@@ -564,8 +604,9 @@ export class FiscalIssuanceService<Tx = unknown> {
    * pelas conexões deles. Antes, tudo isso rodava com a transação da emissão aberta: duas emissões ao mesmo tempo num pool
    * pequeno (o do worker tem 2) seguravam uma conexão cada e esperavam a segunda até o tempo esgotar.
    *
-   * As recusas saem na ordem: leitura da origem, dono, nota viva, tentativa substituída, capacidades do emissor (FIX-O21: antes vinham
-   * primeiro), cálculo, prévia velha, emissor/certificado, cota; a guarda do certificado continua falha fechada (lança aqui, nada é reservado nem gasto). A transação da emissão
+   * As recusas saem na ordem: leitura da origem, dono, nota viva, venda marcada sem nota, tentativa substituída, trava da Reforma quando nada no arquivo abriria
+   * o modelo (R27-A1), capacidades do emissor (FIX-O21: antes vinham primeiro), cálculo, prévia velha, trava pelo contribuinte,
+   * emissor/certificado, trava completa, cota; a guarda do certificado continua falha fechada (lança aqui, nada é reservado nem gasto). A transação da emissão
    * confere de novo o que é do banco — chave, origem, dono, nota viva e última tentativa — e só grava se nada mudou.
    */
   private async prepareIssue(ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan): Promise<PreparedIssue> {
@@ -574,8 +615,24 @@ export class FiscalIssuanceService<Tx = unknown> {
       const { purpose, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
       const sealed = latest && this.deps.requestVault && this.resendCandidate(latest, plan.previewHash) !== null
         ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
-      return { origin, purpose, latest, sealed };
+      const timeZone = issueDayMatters(this.releaseGates.startsOn, this.now())
+        ? await (this.deps.timeZones ?? issueTimeZones).of(tx, scope, plan.establishmentId) : undefined;
+      const buyer = await readIssueBuyer(this.deps.buyers ?? issueBuyers, this.releaseGates.startsOn, tx, scope, origin, plan.type);
+      return { origin, purpose, latest, sealed, timeZone, buyer };
     });
+    const firstBody = read.latest ? this.openBody(ctx, read.latest, read.sealed) : null;
+    /** O reenvio da mesma nota guarda o dia da primeira transmissão, que está escrito nela; a nota nova sai hoje. */
+    const resentDay = issueDayInBody(firstBody);
+    const asked = { origin: read.origin, timeZone: read.timeZone, automatic: ctx.actorKind === 'sistema' };
+    // R27-A1: antes de qualquer pergunta ao emissor e do cálculo (a pessoa lê o motivo da trava, não a lista de regras que faltam).
+    const firstDay = resentDay ?? issueDayOf(this.now(), read.timeZone);
+    screenRelease(this.releaseGates, { ...asked, issuedOn: firstDay, model: plan.type, purpose: read.purpose });
+    // O que só abre na homologação também é recusado aqui; sem emissor, quem recusa é a escolha dele, mais abaixo.
+    if (firstDay >= this.releaseGates.startsOn || read.origin.factDate >= this.releaseGates.startsOn) {
+      const environment = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: null })
+        .then((found) => found.environment, (error: unknown) => { if (isProviderError(error)) return undefined; throw error; });
+      if (environment) screenRelease(this.releaseGates, { ...asked, issuedOn: firstDay, model: plan.type, purpose: read.purpose, environment });
+    }
     // FIX-O15 (item 5): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido FORA de transação. FIX-O21 (V3): depois
     // da leitura da origem e do "só os seus" — quem não é o dono recebe a recusa sem nenhuma chamada ao emissor.
     const preflight: FiscalComposePreflight | undefined = this.deps.composer.preflight
@@ -587,16 +644,31 @@ export class FiscalIssuanceService<Tx = unknown> {
       ...(preflight ? { preflight } : {}),
     });
     if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
+    const taxpayer = gateTaxpayerOfCalculation(composition.calculation.input);
+    // R-27-25: daqui em diante vale `knownAt`, a hora que vai na nota (o ano pode ter virado durante as perguntas ao emissor).
+    const today = issueDayOf(knownAt, read.timeZone);
+    const issuedOn = resentDay ?? today;
+    screenRelease(this.releaseGates, { ...asked, issuedOn, model: plan.type, purpose: read.purpose, taxpayer });
+    const publicBuyer = buyerRefusalFor(read.buyer, taxpayer);
+    if (publicBuyer) throw new PublicBuyerError(publicBuyer);
+    /** Decisão final, com o emissor que vai receber a nota. O modo de preço é o da composição gravada; sem ela, `null`. */
+    const releaseFor = (provider: ResolvedFiscalProvider, day: string) => assertReleased(this.releaseGates, {
+      ...asked, issuedOn: day, model: plan.type, purpose: read.purpose, taxpayer, priceMode: composition.priceMode ?? null, provider: provider.providerId,
+      environment: provider.environment, conditions: gateConditionsOf(read.origin, composition.calculation.result, this.releaseGates.startsOn),
+    });
     // Devolução e nova tentativa do MESMO documento concluem o que já existe: não dependem de assinatura em dia. Nota nova depende.
     const quotaOptions: QuotaOptions = read.purpose === 'devolucao' || await this.repeatsDocument(scope, plan.retryOf, read.origin, composition)
       ? CONCLUDES_EXISTING : [];
     const base = { origin: read.origin, latest: read.latest, knownAt, composition, quotaOptions };
     // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
-    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash, quotaOptions) : null;
-    if (resend) return { ...base, resend, route: null };
+    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, firstBody, plan.previewHash, quotaOptions) : null;
+    if (resend) return { ...base, resend, route: null, release: releaseFor(resend.resolved, issuedOn) };
+    // Não é reenvio (outra conexão do emissor): a nota nova sai com a data de hoje, e a trava responde por ela antes de perguntar ao emissor.
+    if (issuedOn !== today) screenRelease(this.releaseGates, { ...asked, issuedOn: today, model: plan.type, purpose: read.purpose, taxpayer });
     const route = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
+    const release = releaseFor(route, today);
     await this.deps.quota?.assertAvailable(scope, ...quotaOptions);
-    return { ...base, resend: null, route };
+    return { ...base, resend: null, route, release };
   }
 
   /**
@@ -609,7 +681,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     return previous ? isDeepStrictEqual(commercialItems(previous.result), commercialItems(composition.calculation.result)) : false;
   }
 
-  /** "Só os seus", nota viva da origem e tentativa substituída — no preparo e de novo na transação da emissão. */
+  /** "Só os seus", nota viva da origem, venda marcada sem nota e tentativa substituída — no preparo e de novo na transação da emissão. */
   private async checkOrigin(tx: Tx, ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan, origin: FiscalOriginSnapshot) {
     if (ctx.ownOnly && origin.ownerUserId !== ctx.actorId) {
       throw hiddenRecord(new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND'), { code: 'ACCESS_OWN_ONLY', resource: 'fiscal', action: 'create' });
@@ -618,6 +690,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     const key = { originKind: origin.kind, originId: origin.id, type: plan.type, purpose };
     const live = await this.repository.findLiveByOrigin(tx, scope, key);
     if (live) throw new FiscalIssuanceError('FISCAL_DOCUMENT_ALREADY_ISSUED', undefined, { documentId: live.id });
+    await assertSaleNotMarked(this.deps.saleMarks ?? saleMarks, tx, scope, origin, ctx);
     const latest = await this.repository.findLatestAttempt(tx, scope, key);
     if (plan.retryOf && latest && latest.id !== plan.retryOf.id) {
       throw new FiscalIssuanceError('FISCAL_RETRY_SUPERSEDED', undefined, { documentId: latest.id });
@@ -636,19 +709,31 @@ export class FiscalIssuanceService<Tx = unknown> {
     return canTransition(latest.status, 'enviando', 'reenvio_mesma_referencia') ? reason : null;
   }
 
+  private openBody(scope: FiscalScope, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null): Readonly<Record<string, unknown>> | null {
+    return sealed && this.deps.requestVault ? this.deps.requestVault.open(scope, latest.id, sealed) : null;
+  }
+
+  /** Para a prévia: o dia de emissão da nota que esta confirmação reenviaria com a mesma referência; `null` = a nota sairia hoje. */
+  async resentIssueDay(scope: FiscalScope, key: FiscalOriginKey, previewHash: string): Promise<string | null> {
+    const found = await this.deps.backend.transaction(scope, async (tx) => {
+      const latest = await this.repository.findLatestAttempt(tx, scope, key);
+      if (!latest || this.resendCandidate(latest, previewHash) === null) return null;
+      return { latest, sealed: await this.repository.findProviderRequest(tx, scope, latest.id) };
+    });
+    return found ? issueDayInBody(this.openBody(scope, found.latest, found.sealed)) : null;
+  }
+
   /** FIX-O17 (M-1): o emissor que emitiu a nota e a cota, conferidos no preparo (fora da transação). */
   private async planSameReferenceResend(
-    ctx: FiscalActorContext, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null, previewHash: string, quotaOptions: QuotaOptions,
+    ctx: FiscalActorContext, latest: FiscalDocumentRow, document: Readonly<Record<string, unknown>> | null, previewHash: string, quotaOptions: QuotaOptions,
   ): Promise<ResendPlan | null> {
     const reason = this.resendCandidate(latest, previewHash);
-    if (reason === null) return null;
-    const document = sealed && this.deps.requestVault ? this.deps.requestVault.open(ctx, latest.id, sealed) : null;
-    if (!document) return null;
+    if (reason === null || !document) return null;
     const resolved = await this.deps.providers.forDocument(ctx, latest);
     const connectionRef = resolved.context.credential.connectionRef ?? null;
     if (latest.providerConnectionRef == null || connectionRef !== latest.providerConnectionRef) return null;
     await this.deps.quota?.assertAvailable(ctx, ...quotaOptions);
-    return { reason, resolved, document };
+    return { reason, resolved, document: resendBody(latest.type, document, this.now(), this.releaseGates.startsOn) };
   }
 
   /** Na transação da emissão: a nota volta a `enviando` (a versão tem de ser a do preparo) e o reenvio entra na linha do tempo. */
@@ -736,7 +821,9 @@ export class FiscalIssuanceService<Tx = unknown> {
     try {
       return { outcome: await resolved.client.issue(resolved.context, request), notReached: false };
     } catch (error) {
-      return providerFailure(error);
+      const failure = providerFailure(error);
+      // O emissor já tem esta referência com outro conteúdo: um envio anterior dela chegou. Nunca é "não saiu": a consulta decide.
+      return (error as { providerCode?: unknown } | null)?.providerCode === 'IDEMPOTENCIA_CONFLITO' ? { ...failure, notReached: false } : failure;
     }
   }
 
@@ -813,6 +900,8 @@ export class FiscalIssuanceService<Tx = unknown> {
       result = 'falha';
     }
 
+    // R27-B0: dado do DZ23 sem campo no emissor nunca some calado: vai na linha do tempo da nota.
+    if (kind === 'emissao' && message === null && sent.outcome) message = noticesMessage(record(sent.outcome.raw));
     const checked = kind === 'consulta';
     const schedule = scheduleFor(row, status, at, checked);
     const alerted = schedule.alertAt !== null && row.recheck.alertAt === null;
@@ -879,16 +968,57 @@ export class FiscalIssuanceService<Tx = unknown> {
     }
     // F4-E4: devolução que ACABA de ser autorizada (nunca a volta de cancelamento_pendente) avisa a F3 na mesma transação.
     if (updated.status === 'autorizada' && !AUTHORIZED_FAMILY.includes(row.status) && updated.purpose === 'devolucao') {
-      await this.deps.returnEffects?.onReturnAuthorized(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, toFiscalDocumentView(updated));
+      const calculation = this.deps.returnEffects ? await this.deps.calculations.get?.(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, updated.calculationId) : null;
+      await this.deps.returnEffects?.onReturnAuthorized(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, toFiscalDocumentView(updated), calculation ? collectedTaxesOf(calculation.result.items) : undefined);
     }
     // F4-H3: o fato fiscal vira AccountingEvent na MESMA transação (autorizada — a devolução também — e cancelada).
     if (updated.status === 'autorizada' && !AUTHORIZED_FAMILY.includes(row.status)) {
       await this.deps.accounting?.onDocumentAuthorized(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, updated, ctx);
     }
+    if (updated.status === 'autorizada' && !AUTHORIZED_FAMILY.includes(row.status) && sent.outcome) {
+      await this.recordAuthorityValues(tx, ctx, updated, sent.outcome.raw, kind, at);
+    }
     if (becameCancelled) {
       await this.deps.accounting?.onDocumentCancelled(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, { ...updated, cancelledAt: updated.cancelledAt ?? cancelledAt }, ctx);
     }
     return updated;
+  }
+
+  /**
+   * F4-102: compara o que a autoridade apurou com o cálculo gravado na emissão, na transação que autoriza a nota. Diferença nova vira
+   * registro, aviso na linha do tempo e trilha. Nada aqui muda a nota, o título ou o cálculo.
+   */
+  private async recordAuthorityValues(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, raw: Record<string, unknown>, kind: 'emissao' | 'consulta', at: Date): Promise<void> {
+    if (record(raw.apurado_pela_autoridade) === undefined) return;
+    const calculation = await this.deps.calculations.get?.(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, row.calculationId);
+    if (!calculation) return;
+    const added = await this.repository.recordAuthorityDivergences(tx, ctx, row.id, compareAuthorityValues(row, calculation.result as TaxCalculationSnapshotInput['result'], raw), at);
+    if (added.length === 0) return;
+    const message = authorityDivergenceMessage(row.type, added);
+    await this.repository.appendEvent(tx, ctx, {
+      documentId: row.id, kind, result: 'alerta', statusBefore: row.status, statusAfter: row.status, protocol: null, providerStatus: null, httpStatus: null,
+      errorCode: AUTHORITY_DIVERGENCE_CODE, message, actorId: ctx.actorId, actorKind: ctx.actorKind, occurredAt: at.toISOString(),
+    });
+    await ctx.audit({
+      action: 'fiscal.issue.authority_difference', resource: 'fiscal_document', recordId: row.id, summary: message, after: { divergences: added },
+    }, tx);
+  }
+
+  /** F4-102: a pessoa conferiu a diferença: sai do aviso e fica registrado quem e quando. Repetir devolve o mesmo registro. */
+  async reviewAuthorityDivergences(ctx: FiscalActorContext, documentId: string): Promise<AuthorityDivergenceRecord[]> {
+    return this.deps.backend.transaction(ctx, async (tx) => {
+      const row = await this.repository.findById(tx, ctx, documentId, ctx.ownOnly ? ctx.actorId : undefined);
+      if (!row) throw new FiscalIssuanceError('FISCAL_DOCUMENT_NOT_FOUND');
+      const changed = await this.repository.reviewAuthorityDivergences(tx, ctx, row.id, { by: ctx.actorId, at: this.now() });
+      const divergences = await this.repository.listAuthorityDivergences(tx, ctx, row.id);
+      if (changed > 0) {
+        await ctx.audit({
+          action: 'fiscal.issue.authority_difference_review', resource: 'fiscal_document', recordId: row.id,
+          summary: 'Diferença entre o valor do DZ23 e o da autoridade conferida.', after: { divergences },
+        }, tx);
+      }
+      return divergences;
+    });
   }
 
   /* ---------------------------------------------- reconsulta ---------------------------------------------- */
@@ -985,12 +1115,28 @@ export class FiscalIssuanceService<Tx = unknown> {
     return { items: result.rows.map(toFiscalDocumentView), total: result.total, counters: result.counters };
   }
 
-  async get(ctx: FiscalActorContext, id: string): Promise<FiscalDocumentV2 & { timeline: FiscalDocumentEvent[] }> {
+  async get(ctx: FiscalActorContext, id: string): Promise<FiscalDocumentV2 & { timeline: FiscalDocumentEvent[]; authorityDivergences: AuthorityDivergenceRecord[] }> {
     return this.deps.backend.transaction(ctx, async (tx) => {
       const row = await this.repository.findById(tx, ctx, id, ctx.ownOnly ? ctx.actorId : undefined);
       if (!row) throw new FiscalIssuanceError('FISCAL_DOCUMENT_NOT_FOUND');
-      return { ...toFiscalDocumentView(row), timeline: await this.repository.listEvents(tx, ctx, row.id) };
+      const timeline = await this.repository.listEvents(tx, ctx, row.id);
+      const lateReceipt = await this.lateReceiptOf(tx, ctx, row, timeline);
+      return {
+        ...toFiscalDocumentView(row), ...(lateReceipt ? { lateReceipt } : {}), timeline,
+        authorityDivergences: await this.repository.listAuthorityDivergences(tx, ctx, row.id),
+      };
     });
+  }
+
+  /** A orientação do cupom recusado por atraso; com uma tentativa mais nova, quem manda é ela. */
+  private async lateReceiptOf(tx: Tx, scope: FiscalScope, row: FiscalDocumentRow, timeline: readonly FiscalDocumentEvent[]): Promise<FiscalLateReceipt | null> {
+    if (!isLateReceipt(row)) return null;
+    const latest = await this.repository.findLatestAttempt(tx, scope, { originKind: row.origin.kind, originId: row.origin.id, type: row.type, purpose: row.purpose });
+    if (latest?.id !== row.id) return null;
+    const now = this.now();
+    const timeZone = issueDayMatters(this.releaseGates.startsOn, now) ? await (this.deps.timeZones ?? issueTimeZones).of(tx, scope, row.establishmentId) : undefined;
+    const { open } = this.releaseGates.screen({ factDate: row.factDate, issuedOn: issueDayOf(now, timeZone), model: row.type, purpose: row.purpose });
+    return lateReceiptGuide(row.factDate, { issuanceOpen: open, contingency: refusedInContingency(timeline) });
   }
 }
 

@@ -9,6 +9,7 @@ import {
   salesNeedingReceivables,
   statusAfterPayment,
 } from './commission-engine.js';
+import { statusForSales } from '../sales/sales.ports.js';
 import { CommissionError } from './commission.types.js';
 
 import type { SalesDocument } from '../../../shared/src/sales.js';
@@ -31,6 +32,7 @@ import type {
  */
 export interface CommissionReceivablesReader<Tx = DatabaseTransaction> {
   statusForSale(scope: SalesScope, saleId: string, tx?: Tx): Promise<SaleReceivableStatus[]>;
+  statusForSales?(scope: SalesScope, saleIds: readonly string[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>>;
 }
 
 export type CommissionAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
@@ -85,7 +87,8 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     if (!salesperson) throw new CommissionError('COMMISSION_SALESPERSON_NOT_FOUND');
     const rules = await directory.rules(scope, tx);
     const categoriesByItem = await directory.categoriesOf(scope, sale.items.map((item) => item.itemId), tx);
-    const drafts = computeCommissionEntries(sale, { salesperson, rules, categoriesByItem });
+    const taxes = await directory.saleTaxesOf(scope, sale, tx);
+    const drafts = computeCommissionEntries(sale, { salesperson, rules, categoriesByItem, ...(taxes ? { taxes } : {}) });
     if (drafts.length > 0) await repository.insertEntries(tx, scope, drafts, COMMISSION_SYSTEM_ACTOR);
   }
 
@@ -257,20 +260,9 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     return { payout, replayed: false };
   }
 
-  /**
-   * Parcelas das vendas cujo liberado depende do recebimento (uma leitura por venda). Com `tx`, em
-   * série na conexão da transação (uma conexão não roda consultas em paralelo); sem `tx`, em paralelo.
-   */
-  private async receivablesFor(scope: CommissionScope, entries: readonly CommissionEntry[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>> {
-    const saleIds = salesNeedingReceivables(entries);
-    const reader = this.options.receivables;
-    if (tx !== undefined) {
-      const inTransaction = new Map<string, SaleReceivableStatus[]>();
-      for (const saleId of saleIds) inTransaction.set(saleId, await reader.statusForSale(scope, saleId, tx));
-      return inTransaction;
-    }
-    const statuses = await Promise.all(saleIds.map((saleId) => reader.statusForSale(scope, saleId)));
-    return new Map(saleIds.map((saleId, index) => [saleId, statuses[index]!]));
+  /** Parcelas das vendas cujo liberado depende do recebimento, lidas juntas; com `tx`, na transação de quem chama. */
+  private receivablesFor(scope: CommissionScope, entries: readonly CommissionEntry[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>> {
+    return statusForSales(this.options.receivables, scope, salesNeedingReceivables(entries), tx);
   }
 }
 

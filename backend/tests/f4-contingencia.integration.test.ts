@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { dhEmiFor } from '../api/src/fiscal/dh-emi.js';
 import { FiscalIssuanceService, PostgresFiscalDocumentRepository, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
@@ -38,7 +39,9 @@ describeWithDatabase('F4-E5: contingência e saída da situação incerta (Postg
   const admin = new Client({ connectionString: migrationUrl });
   let database: DatabaseService;
   let establishmentId: string;
-  const clock = { now: () => new Date() };
+  /** Relógio da emissão, no dia da operação SINTETICA (10/12/2026): a trava da Reforma olha as duas datas, e o teste não depende do dia em que roda. */
+  let agora = '2026-12-10T15:00:00.000Z';
+  const clock = { now: () => new Date(agora) };
   const provider = new FakeFiscalProvider();
   const composer = fakeComposer();
   let issuance: FiscalIssuanceService;
@@ -192,6 +195,32 @@ describeWithDatabase('F4-E5: contingência e saída da situação incerta (Postg
       { result: 'registrado', status_before: 'enviando', status_after: 'em_contingencia' },
       { result: 'sucesso', status_before: 'em_contingencia', status_after: 'autorizada' },
     ]);
+  });
+
+  it('o reenvio que atravessa a virada do ano sai com a mesma referência e o corpo de 2026, no banco', async () => {
+    const compose = composer.compose.bind(composer);
+    composer.compose = async (tx, input) => {
+      const made = await compose(tx, input);
+      return { ...made, document: { ...made.document, identificacao: { dhEmi: dhEmiFor(input.knownAt, 'America/Sao_Paulo'), presenca: 'presencial' } } };
+    };
+    try {
+      agora = '2027-01-01T02:30:00.000Z';
+      provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
+      const { document } = await issue(randomUUID(), 'nfce');
+      provider.consultScript = () => outcome('erro_envio', { providerStatus: 'nao_localizada', httpStatus: 404, rejection: { code: 'nao_localizada', message: 'SINTETICO' } });
+      agora = '2027-01-01T03:40:00.000Z';
+      await issuance.refresh(actor, document.id);
+      provider.issueScript = (_reference, type) => authorizedOutcome(type, 12);
+      const again = await issuance.retryAfterRejection(actor, document.id, { previewHash: composer.previewHash(), idempotencyKey: `e5-contingencia-${++sequence}-SINTETICO` });
+      expect(again.document).toMatchObject({ id: document.id, reference: document.reference, attempt: 1, status: 'autorizada' });
+      expect(provider.issued.at(-1)!.document).toMatchObject({ identificacao: { dhEmi: '2026-12-31T23:30:00-03:00' } });
+      expect(provider.issued.at(-1)!.document).toEqual(provider.issued.at(-2)!.document);
+      // Nota nova da mesma operação, já em 2027: a trava responde.
+      await expect(issue(randomUUID(), 'nfce')).rejects.toMatchObject({ code: 'FISCAL_RELEASE_BLOCKED' });
+    } finally {
+      composer.compose = compose;
+      agora = '2026-12-10T15:00:00.000Z';
+    }
   });
 
   it('a empresa B não lê o corpo guardado da A (RLS como dz23_app)', async () => {

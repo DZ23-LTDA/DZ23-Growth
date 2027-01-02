@@ -6,6 +6,7 @@ import { QdrantHttpClientAdapter, QdrantMemoryService, createQdrantMemoryConfig,
 import { InMemorySofiaForgetAuditRepository, InMemorySofiaForgetIdempotencyRepository } from '../api/src/ai/sofia/index.js';
 import { conversationErasePorts, sofiaForgetExecutor } from '../api/src/composition/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
+import { withoutLock } from '../api/src/database/index.js';
 import { PrivacyEraseJobs, conversationsResponseText, linkedAnonymizationResponseText } from '../api/src/privacy/subject-requests/index.js';
 import { handleInternalSofiaForget } from '../api/src/routes/internal/index.js';
 import { createTenantContext } from '../api/src/tenant/index.js';
@@ -13,7 +14,7 @@ import { MemoryIndex } from './helpers/ai-memory-index.js';
 import { validEnv } from './helpers/env.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { DatabaseService } from '../api/src/database/index.js';
+import type { DatabaseService, WhileLocked } from '../api/src/database/index.js';
 import type { ActorRole } from '../api/src/security/index.js';
 
 /*
@@ -42,6 +43,8 @@ async function setup(enabled: 'true' | 'false' = 'true') {
   // Banco de mentira: as empresas do inquilino e nenhum processo aberto (com processo, no teste com Postgres).
   const database = {
     withTenantScope: async (_scope: unknown, work: (tx: unknown) => unknown) => work({ execute: async () => ({ rows: [] }) }),
+    withTenantScopeThen: async (_scope: unknown, decide: (tx: unknown, hold: unknown) => Promise<unknown>, act: (decided: unknown, whileLocked: WhileLocked) => unknown) =>
+      act(await decide({ execute: async () => ({ rows: [] }) }, async () => undefined), withoutLock),
     withTenantCompanyScope: async (_scope: unknown, work: (tx: unknown) => unknown) => work({ execute: async () => ({ rows: [{ id: 'company-1' }, { id: 'company-2' }] }) }),
   };
   const executor = sofiaForgetExecutor({ aiMemory: memory, assets: {}, database } as unknown as FastifyInstance);
@@ -133,14 +136,17 @@ describe('SEG-13: resposta ao titular e migração', () => {
       .toBe('Conversas: 1 apagada(s), com as mensagens e os arquivos enviados. Arquivo que também está em outra conversa continua nela. A memória da Sofia está desligada neste servidor e não pôde ser conferida.');
     const off = new QdrantMemoryService(config('false'), new MemoryIndex());
     const ports = conversationErasePorts({ aiMemory: off, assets: {} } as unknown as FastifyInstance);
-    await expect(ports.forgetMemory({ scope: { tenantId: 't', companyId: 'c' }, messageIds: ['m'], customerId: 'p' })).resolves.toBe(false);
+    await expect(ports.forgetMemory({ scope: { tenantId: 't', companyId: 'c' }, messageIds: ['m'], customerId: 'p', whileLocked: withoutLock })).resolves.toBe(false);
   });
 
   it('a falha do apagamento vai ao registro do servidor só com a etapa, o tipo e o código: sem mensagem, detalhe nem dado da pessoa', async () => {
     const failures: unknown[] = [];
     const row = { id: 'tarefa-1', request_id: null, message_ids: ['wamid.marina.1'], customer_id: 'p', memory_pending: true, file_ids: ['arquivo-1'], attempts: 1, response: null, legal_basis: null, created_by: 'dona' };
     const tx = { execute: async () => ({ rows: [row] }) };
-    const database = { withTenantScope: async (_scope: unknown, work: (inner: typeof tx) => Promise<unknown>) => work(tx) } as unknown as DatabaseService;
+    const database = {
+      withTenantScope: async (_scope: unknown, work: (inner: typeof tx) => Promise<unknown>) => work(tx),
+      withTenantScopeThen: async (_scope: unknown, decide: (inner: typeof tx, hold: unknown) => Promise<unknown>, act: (decided: unknown, whileLocked: WhileLocked) => unknown) => act(await decide(tx, async () => undefined), withoutLock),
+    } as unknown as DatabaseService;
     const failing = (code: string) => async () => { throw Object.assign(new TypeError('Marina Alves não encontrada'), { code, detail: 'Key (phone)=(11988776655) already exists.', where: 'Marina Alves' }); };
     const jobs = new PrivacyEraseJobs(database, { memoryEnabled: () => true, forgetMemory: failing('23505'), removeFile: failing('Marina Alves') }, { onError: (failure) => { failures.push(failure); } });
     await expect(jobs.runWithoutRequest({ tenantId: 't', companyId: 'c' })).resolves.toEqual({ done: 0, failed: 1 });

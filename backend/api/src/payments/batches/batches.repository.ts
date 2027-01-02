@@ -180,6 +180,9 @@ export interface PaymentBatchesRepository<Tx = unknown> {
   listScheduledItems(tx: Tx, scope: FinanceScope, input: { dueBy: string; limit: number }): Promise<BatchItemRow[]>;
   insertApproval(tx: Tx, scope: FinanceScope, row: Omit<ApprovalRow, 'decidedAt'>): Promise<void>;
   listApprovals(tx: Tx, scope: FinanceScope, batchId: string): Promise<ApprovalRow[]>;
+  /** As aprovações e os itens de vários lotes numa consulta só (as listas não consultam lote a lote). */
+  listApprovalsOf(tx: Tx, scope: FinanceScope, batchIds: readonly string[]): Promise<ApprovalRow[]>;
+  listItemsOf(tx: Tx, scope: FinanceScope, batchIds: readonly string[]): Promise<BatchItemRow[]>;
   listPolicies(tx: Tx, scope: FinanceScope): Promise<StoredApprovalPolicy[]>;
   /** Uma troca de cada vez por empresa: não há linha para travar quando ainda não existe faixa. Vale até o fim da transação. */
   lockPolicies(tx: Tx, scope: FinanceScope): Promise<void>;
@@ -190,6 +193,7 @@ export interface PaymentBatchesRepository<Tx = unknown> {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export const isBatchUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 const lower = (value: string) => value.toLowerCase();
+const uuidList = (ids: readonly string[]) => sql`pg_catalog.string_to_array(${[...new Set(ids.filter(isBatchUuid).map(lower))].join(',')}, ',')::uuid[]`;
 
 /* ------------------------------------------------------------------------------------------------
  * Memória (app de teste)
@@ -325,6 +329,14 @@ export class InMemoryPaymentBatchesRepository implements PaymentBatchesRepositor
 
   async listApprovals(_tx: unknown, scope: FinanceScope, batchId: string): Promise<ApprovalRow[]> {
     return this.approvals.filter((item) => this.same(scope, item) && item.batchId === lower(batchId)).map(strip);
+  }
+
+  async listApprovalsOf(tx: unknown, scope: FinanceScope, batchIds: readonly string[]): Promise<ApprovalRow[]> {
+    return (await Promise.all([...new Set(batchIds)].map((id) => this.listApprovals(tx, scope, id)))).flat();
+  }
+
+  async listItemsOf(tx: unknown, scope: FinanceScope, batchIds: readonly string[]): Promise<BatchItemRow[]> {
+    return (await Promise.all([...new Set(batchIds)].map((id) => this.listItems(tx, scope, id)))).flat();
   }
 
   async listPolicies(_tx: unknown, scope: FinanceScope): Promise<StoredApprovalPolicy[]> {
@@ -533,10 +545,14 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
   }
 
   async listItems(tx: DatabaseTransaction, scope: FinanceScope, batchId: string): Promise<BatchItemRow[]> {
-    if (!isBatchUuid(batchId)) return [];
+    return this.listItemsOf(tx, scope, [batchId]);
+  }
+
+  async listItemsOf(tx: DatabaseTransaction, scope: FinanceScope, batchIds: readonly string[]): Promise<BatchItemRow[]> {
+    if (!batchIds.some(isBatchUuid)) return [];
     const rows = (await tx.execute(sql`
       SELECT ${ITEM_COLUMNS} FROM public.fin_payment_batch_items AS i
-       WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.batch_id = ${batchId}::uuid ORDER BY i.line
+       WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.batch_id = ANY (${uuidList(batchIds)}) ORDER BY i.batch_id, i.line
     `)).rows as ItemDbRow[];
     return rows.map(toItem);
   }
@@ -628,11 +644,15 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
   }
 
   async listApprovals(tx: DatabaseTransaction, scope: FinanceScope, batchId: string): Promise<ApprovalRow[]> {
-    if (!isBatchUuid(batchId)) return [];
+    return this.listApprovalsOf(tx, scope, [batchId]);
+  }
+
+  async listApprovalsOf(tx: DatabaseTransaction, scope: FinanceScope, batchIds: readonly string[]): Promise<ApprovalRow[]> {
+    if (!batchIds.some(isBatchUuid)) return [];
     const rows = (await tx.execute(sql`
       SELECT a.batch_id::text AS batch_id, a.revision, a.approver_id, a.decision, a.reason, a.items_hash, a.decided_at
         FROM public.fin_payment_approvals AS a
-       WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId} AND a.batch_id = ${batchId}::uuid
+       WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId} AND a.batch_id = ANY (${uuidList(batchIds)})
        ORDER BY a.decided_at, a.approver_id
     `)).rows as Array<{ batch_id: string; revision: number; approver_id: string; decision: ApprovalRow['decision']; reason: string | null; items_hash: string; decided_at: Date | string }>;
     return rows.map((row) => ({ batchId: row.batch_id, revision: Number(row.revision), approverId: row.approver_id, decision: row.decision, reason: row.reason,

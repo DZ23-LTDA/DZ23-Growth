@@ -6,6 +6,7 @@ import type {
   AuthSessionAuditEvent,
   AuthSessionAuditRecordInput,
   AuthSessionAuditRepository,
+  RecentUserEvents,
   SessionAuditCleanupResult,
 } from './auth-session-audit.types.js';
 import {
@@ -26,8 +27,8 @@ export class AuthSessionAuditService implements AuthSessionAuditRepository {
     return (await this.repository()).listBySession(sessionId);
   }
 
-  async listByUser(userId: string): Promise<AuthSessionAuditEvent[]> {
-    return (await this.repository()).listByUser(userId);
+  async listByUser(userId: string, recent?: RecentUserEvents): Promise<AuthSessionAuditEvent[]> {
+    return (await this.repository()).listByUser(userId, recent);
   }
 
   async listByTenant(tenantId: string): Promise<AuthSessionAuditEvent[]> {

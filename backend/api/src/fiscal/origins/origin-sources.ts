@@ -19,17 +19,24 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { catalogItems } from '../../catalog/catalog.schema.js';
+import { saleTaxesKey } from '../../finance/ledger-receivables.adapter.js';
+import { posSaleDayOf, readPosSaleDay } from '../../pos/pos-sale-day.js';
 import { posSales } from '../../pos/pos.schema.js';
+import { TEF_SIMULATOR_ID } from '../../pos/tef/card-terminal.port.js';
 import { salesDocuments } from '../../sales/sales.schema.js';
 import { parties, partyAddresses } from '../../parties/parties.schema.js';
 import { DrizzleContractsRepository } from '../../recurring-contracts/contracts.repository.js';
 import { DrizzleSalesRepository } from '../../sales/sales.repository.js';
 import { partyAddressFiscalRank } from '../party-address-order.js';
+import { PostgresPriceCompositionRepository } from '../price-composition/composition.repository.js';
 
+import type { SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { SalesDocument } from '../../../../shared/src/sales.js';
+import type { CompositionOriginRef } from '../price-composition/composition.repository.js';
 import type { CatalogItem, CatalogOrigin } from '../../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { Party, PartyAddress } from '../../parties/parties.types.js';
+import type { PosSaleDay, PosSaleMoment } from '../../pos/pos-sale-day.js';
 import type { ContractBilling, RecurringContract } from '../../recurring-contracts/contracts.types.js';
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 
@@ -38,7 +45,7 @@ import type { FiscalScope } from '../issuance/fiscal-document.types.js';
  * identificação que o emissor exige no destinatário (`origin-identification.ts`).
  */
 export type OriginParty = Partial<Pick<Party, 'ownerId' | 'roles'>> & Pick<Party, 'id' | 'kind' | 'name' | 'document' | 'stateRegistration' | 'taxpayerIndicator'>
-  & Partial<Pick<Party, 'municipalRegistration' | 'email' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason'>> & {
+  & Partial<Pick<Party, 'municipalRegistration' | 'email' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason' | 'buyerType'>> & {
     addresses: Array<Pick<PartyAddress, 'kind' | 'state' | 'cityIbge'> & Partial<Pick<PartyAddress, 'street' | 'number' | 'complement' | 'district'
       | 'postalCode' | 'city' | 'country' | 'countryBacen'>> & {
       /** F4 (ONB-T16): nome do país na tabela `pais_bacen` vigente (xPais da NF-e), lido junto do endereço. */
@@ -57,7 +64,12 @@ export interface FiscalOriginSources<Tx = unknown> {
    * país, `pais_bacen`) é a dessa data, nunca o "hoje" do servidor.
    */
   party(tx: Tx, scope: FiscalScope, id: string, factDate: string): Promise<OriginParty | null>;
-  product(tx: Tx, scope: FiscalScope, id: string): Promise<OriginProduct | null>;
+  /** R27-B6: composição do preço gravada da operação; `null` = nada é cobrado por fora. */
+  priceComposition(tx: Tx, scope: FiscalScope, origin: CompositionOriginRef): Promise<SaleTaxSplit | null>;
+  /** PEND-146: o título só com o IPI e o ICMS-ST da venda cobrada sem eles; `null` = não há (ou foi cancelado). */
+  taxSupplement?(tx: Tx, scope: FiscalScope, saleId: string): Promise<{ dueDate: string; amountCents: number; method: string } | null>;
+  /** Os produtos pedidos que existem, pelo id, numa leitura só. */
+  products(tx: Tx, scope: FiscalScope, ids: readonly string[]): Promise<Map<string, OriginProduct>>;
   contract(tx: Tx, scope: FiscalScope, id: string): Promise<RecurringContract | null>;
   contractBillings(tx: Tx, scope: FiscalScope, contractId: string): Promise<ContractBilling[]>;
   /**
@@ -65,6 +77,21 @@ export interface FiscalOriginSources<Tx = unknown> {
    * Chamar depois de `sale` (a trava do espelho põe a emissão e o cancelamento no caixa em fila).
    */
   posSaleStatus(tx: Tx, scope: FiscalScope, posSaleId: string): Promise<PosSaleFiscalStatus | null>;
+  /** REQ-F4-095: o dia da venda e o dia em que o servidor a prova, no fuso do estabelecimento do caixa (`pos/pos-sale-day.ts`); `null` = sem registro no caixa. */
+  posSaleDay(tx: Tx, scope: FiscalScope, posSaleId: string): Promise<PosSaleDay | null>;
+  /** Troco que o caixa devolveu (0 = sem troco). A venda espelhada guarda o dinheiro já sem ele. */
+  posSaleChange(tx: Tx, scope: FiscalScope, posSaleId: string): Promise<number>;
+  /** Cobranças da venda do caixa que a maquininha ligada ao DZ23 autorizou e continuam valendo, na ordem. O simulador não conta. */
+  posCardCharges?(tx: Tx, scope: FiscalScope, posSaleId: string): Promise<PosCardCharge[]>;
+}
+
+/** Cobrança no cartão com os dados que a nota pede para dizer "integrado" (YA04a: CNPJ da credenciadora e autorização). */
+export interface PosCardCharge {
+  method: 'debito' | 'credito';
+  amountCents: number;
+  /** `null` = a maquininha não informou: a cobrança nunca sai integrada. */
+  acquirerCnpj: string | null;
+  authorizationCode: string;
 }
 
 export type PosSaleFiscalStatus = 'concluida' | 'cancelada';
@@ -74,10 +101,33 @@ const present = (value: string | null): string | undefined => (value === null ? 
 /** Data do fato (AAAA-MM-DD); outra forma não chega ao SQL. */
 const FACT_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 
+/**
+ * O caixa é por unidade (RLS), e a transação da nota é da empresa: sem isto, a venda de uma loja com unidade some para a nota. Lê a venda que a
+ * origem já conferiu com todas as unidades da empresa e devolve a transação às unidades de antes.
+ */
+async function withCompanyUnits<T>(tx: DatabaseTransaction, scope: FiscalScope, read: () => Promise<T>): Promise<T> {
+  const before = (await tx.execute(sql`SELECT COALESCE(current_setting('dz23.business_unit_ids', true), '') AS units`)).rows[0] as { units: string };
+  await tx.execute(sql`SELECT set_config('dz23.business_unit_ids', COALESCE((SELECT string_agg(u.id::text, ',') FROM public.business_units AS u
+    WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId}), ''), true)`);
+  const result = await read();
+  await tx.execute(sql`SELECT set_config('dz23.business_unit_ids', ${before.units}, true)`);
+  return result;
+}
+
 export function postgresFiscalOriginSources(database: DatabaseService): FiscalOriginSources<DatabaseTransaction> {
   const sales = new DrizzleSalesRepository(database);
   const contracts = new DrizzleContractsRepository(database);
+  const compositions = new PostgresPriceCompositionRepository();
   return {
+    priceComposition: (tx, scope, origin) => compositions.find(tx, scope, origin),
+    async taxSupplement(tx, scope, saleId) {
+      const result = await tx.execute(sql`SELECT i.due_date::text AS due_date, i.amount_cents::text AS amount_cents, i.payment_method
+        FROM public.fin_documents AS d JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
+        WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.idempotency_key = ${saleTaxesKey(saleId)} AND i.status <> 'cancelada'
+        ORDER BY i.number LIMIT 1`);
+      const row = result.rows[0] as { due_date: string; amount_cents: string; payment_method: string | null } | undefined;
+      return row ? { dueDate: row.due_date, amountCents: Number(row.amount_cents), method: row.payment_method ?? 'outro' } : null;
+    },
     async sale(tx, scope, id) {
       if (!UUID.test(id)) return null;
       const [held] = await tx.select({ id: salesDocuments.id }).from(salesDocuments)
@@ -94,6 +144,7 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         stateRegistration: parties.stateRegistration, taxpayerIndicator: parties.taxpayerIndicator, municipalRegistration: parties.municipalRegistration,
         email: parties.email, foreignTaxId: parties.foreignTaxId, foreignTaxIdAbsenceReason: parties.foreignTaxIdAbsenceReason,
         ownerId: parties.ownerId, roles: parties.roles,
+        buyerType: parties.buyerType,
       }).from(parties)
         .where(and(eq(parties.tenantId, scope.tenantId), eq(parties.companyId, scope.companyId), eq(parties.id, id), isNull(parties.deletedAt),
           isNull(parties.anonymizedAt)));
@@ -122,6 +173,7 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         ...(row.email ? { email: row.email } : {}),
         ...(row.foreignTaxId ? { foreignTaxId: row.foreignTaxId } : {}),
         ...(row.foreignTaxIdAbsenceReason ? { foreignTaxIdAbsenceReason: row.foreignTaxIdAbsenceReason } : {}),
+        ...(row.buyerType ? { buyerType: row.buyerType } : {}),
         taxpayerIndicator: row.taxpayerIndicator,
         addresses: addresses.map((address) => ({
           kind: address.kind, country: address.country, ...(address.state ? { state: address.state } : {}), ...(address.cityIbge ? { cityIbge: address.cityIbge } : {}),
@@ -132,28 +184,46 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         })),
       };
     },
-    async product(tx, scope, id) {
-      if (!UUID.test(id)) return null;
-      const [row] = await tx.select({
+    async products(tx, scope, ids) {
+      const wanted = [...new Set(ids.filter((id) => UUID.test(id)))];
+      if (wanted.length === 0) return new Map();
+      const rows = await tx.select({
         id: catalogItems.id, type: catalogItems.type, name: catalogItems.name, ncm: catalogItems.ncm, cest: catalogItems.cest, origin: catalogItems.origin,
         nbs: catalogItems.nbs, cclasstrib: catalogItems.cclasstrib, indOp: catalogItems.indOp, serviceCodeLc116: catalogItems.serviceCodeLc116,
         cTribNac: catalogItems.cTribNac,
         sku: catalogItems.sku, unit: catalogItems.unit, gtin: catalogItems.gtin,
       }).from(catalogItems)
-        .where(and(eq(catalogItems.tenantId, scope.tenantId), eq(catalogItems.companyId, scope.companyId), eq(catalogItems.id, id), isNull(catalogItems.deletedAt)));
-      if (!row) return null;
-      const fiscal: CatalogItem['fiscal'] = Object.fromEntries(Object.entries({
-        ncm: present(row.ncm), cest: present(row.cest), nbs: present(row.nbs), cClassTrib: present(row.cclasstrib), indOp: present(row.indOp),
-        serviceCodeLc116: present(row.serviceCodeLc116), cTribNac: present(row.cTribNac), origin: row.origin === null ? undefined : (row.origin as CatalogOrigin),
-      }).filter(([, value]) => value !== undefined));
-      return { id: row.id, type: row.type, name: row.name, fiscal, sku: row.sku, unit: row.unit, ...(row.gtin ? { gtin: row.gtin } : {}) };
+        .where(and(eq(catalogItems.tenantId, scope.tenantId), eq(catalogItems.companyId, scope.companyId), inArray(catalogItems.id, wanted), isNull(catalogItems.deletedAt)));
+      return new Map(rows.map((row) => {
+        const fiscal: CatalogItem['fiscal'] = Object.fromEntries(Object.entries({
+          ncm: present(row.ncm), cest: present(row.cest), nbs: present(row.nbs), cClassTrib: present(row.cclasstrib), indOp: present(row.indOp),
+          serviceCodeLc116: present(row.serviceCodeLc116), cTribNac: present(row.cTribNac), origin: row.origin === null ? undefined : (row.origin as CatalogOrigin),
+        }).filter(([, value]) => value !== undefined));
+        return [row.id, { id: row.id, type: row.type, name: row.name, fiscal, sku: row.sku, unit: row.unit, ...(row.gtin ? { gtin: row.gtin } : {}) }];
+      }));
     },
     contract: (tx, scope, id) => contracts.get(scope, id, tx),
     contractBillings: (tx, scope, contractId) => contracts.listBillings(scope, contractId, tx),
+    posSaleDay: async (tx, scope, posSaleId) => (UUID.test(posSaleId) ? withCompanyUnits(tx, scope, () => readPosSaleDay(tx, scope, posSaleId)) : null),
+    async posSaleChange(tx, scope, posSaleId) {
+      if (!UUID.test(posSaleId)) return 0;
+      const [row] = await withCompanyUnits(tx, scope, () => tx.select({ changeCents: posSales.changeCents }).from(posSales)
+        .where(and(eq(posSales.tenantId, scope.tenantId), eq(posSales.companyId, scope.companyId), eq(posSales.id, posSaleId))));
+      return row?.changeCents ?? 0;
+    },
+    async posCardCharges(tx, scope, posSaleId) {
+      if (!UUID.test(posSaleId)) return [];
+      const result = await withCompanyUnits(tx, scope, () => tx.execute(sql`SELECT method, amount_cents::text AS amount_cents, acquirer_cnpj, authorization_code FROM public.pos_card_transactions
+        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sale_id = ${posSaleId}::uuid AND status = 'aprovada' AND pending_operation IS NULL
+          AND provider <> ${TEF_SIMULATOR_ID} ORDER BY created_at, id`));
+      return (result.rows as Array<{ method: PosCardCharge['method']; amount_cents: string; acquirer_cnpj: string | null; authorization_code: string }>).map((row) => ({
+        method: row.method, amountCents: Number(row.amount_cents), acquirerCnpj: row.acquirer_cnpj, authorizationCode: row.authorization_code,
+      }));
+    },
     async posSaleStatus(tx, scope, posSaleId) {
       if (!UUID.test(posSaleId)) return null;
-      const [row] = await tx.select({ status: posSales.status, deletedAt: posSales.deletedAt }).from(posSales)
-        .where(and(eq(posSales.tenantId, scope.tenantId), eq(posSales.companyId, scope.companyId), eq(posSales.id, posSaleId)));
+      const [row] = await withCompanyUnits(tx, scope, () => tx.select({ status: posSales.status, deletedAt: posSales.deletedAt }).from(posSales)
+        .where(and(eq(posSales.tenantId, scope.tenantId), eq(posSales.companyId, scope.companyId), eq(posSales.id, posSaleId))));
       if (!row) return null;
       return row.status === 'cancelada' || row.deletedAt !== null ? 'cancelada' : 'concluida';
     },
@@ -171,16 +241,32 @@ export function inMemoryFiscalOriginSources(repositories: {
   };
   /** Vendas do caixa (id → situação); sem o mapa, nenhuma venda tem registro no caixa. */
   posSales?: ReadonlyMap<string, PosSaleFiscalStatus>;
+  /** Hora, turno e fuso das vendas do caixa; sem eles, vale o dia do espelho. */
+  posMoments?: ReadonlyMap<string, PosSaleMoment>;
+  /** Troco das vendas do caixa (id → centavos). */
+  posChange?: ReadonlyMap<string, number>;
+  /** Cobranças da maquininha por venda do caixa. */
+  posCards?: ReadonlyMap<string, PosCardCharge[]>;
+  /** Composições do preço (`tipo:id` da operação); sem o mapa, nenhuma operação tem. */
+  compositions?: ReadonlyMap<string, SaleTaxSplit>;
 }): FiscalOriginSources<unknown> {
   return {
+    priceComposition: async (_tx, _scope, origin) => repositories.compositions?.get(`${origin.kind}:${origin.id.toLowerCase()}`) ?? null,
     sale: (_tx, scope, id) => repositories.sales.get(scope, id),
     party: async (_tx, scope, id) => {
       const party = await repositories.parties.get(scope, id);
       return party && !party.anonymizedAt ? party : null;
     },
-    product: (_tx, scope, id) => repositories.catalog.get(scope, id),
+    products: async (_tx, scope, ids) => new Map((await Promise.all([...new Set(ids)].map((id) => repositories.catalog.get(scope, id))))
+      .flatMap((item) => (item ? [[item.id, item]] : []))),
     contract: async (_tx, scope, id) => (repositories.contracts ? repositories.contracts.get(scope, id) : null),
     contractBillings: async (_tx, scope, contractId) => (repositories.contracts ? repositories.contracts.listBillings(scope, contractId) : []),
+    posSaleDay: async (_tx, _scope, posSaleId) => {
+      const moment = repositories.posMoments?.get(posSaleId.toLowerCase());
+      return moment ? posSaleDayOf(moment) : null;
+    },
+    posSaleChange: async (_tx, _scope, posSaleId) => repositories.posChange?.get(posSaleId.toLowerCase()) ?? 0,
+    posCardCharges: async (_tx, _scope, posSaleId) => repositories.posCards?.get(posSaleId.toLowerCase()) ?? [],
     posSaleStatus: async (_tx, _scope, posSaleId) => repositories.posSales?.get(posSaleId.toLowerCase()) ?? null,
   };
 }

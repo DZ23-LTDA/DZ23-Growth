@@ -7,6 +7,8 @@ import {
   installmentStatus as ledgerInstallmentStatus, postgresRenegotiationChainReads, renegotiatedPaidCents, resolveRenegotiationChains,
 } from '../finance/ledger-receivables.adapter.js';
 
+import { statusForSales } from '../sales/sales.ports.js';
+
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { RenegotiationChainOutcome } from '../finance/ledger-receivables.adapter.js';
 import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } from '../sales/sales.ports.js';
@@ -73,53 +75,68 @@ export function withPosLedgerReceivables(
     async statusForSale(scope: Scope, saleId: string, tx?: DatabaseTransaction): Promise<SaleReceivableStatus[]> {
       const linked = await real.statusForSale(scope, saleId, tx);
       if (linked.length > 0) return linked;
-      const read = (db: DatabaseTransaction) => posLedgerStatuses(db, scope, saleId, now);
+      const read = async (db: DatabaseTransaction) => (await posLedgerStatuses(db, scope, [saleId], now)).get(saleId.toLowerCase()) ?? [];
       return tx ? read(tx) : database.withTenantScope(scope, read);
+    },
+    async statusForSales(scope: Scope, saleIds: readonly string[], tx?: DatabaseTransaction): Promise<Map<string, SaleReceivableStatus[]>> {
+      const found = await statusForSales(real, scope, saleIds, tx);
+      const missing = saleIds.filter((saleId) => (found.get(saleId) ?? []).length === 0);
+      if (missing.length === 0) return found;
+      const read = (db: DatabaseTransaction) => posLedgerStatuses(db, scope, missing, now);
+      const mirrored = tx ? await read(tx) : await database.withTenantScope(scope, read);
+      for (const saleId of missing) found.set(saleId, mirrored.get(saleId.toLowerCase()) ?? []);
+      return found;
     },
   };
 }
 
+const uuids = (ids: readonly string[]) => sql`pg_catalog.string_to_array(${ids.join(',')}, ',')::uuid[]`;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: string, now: () => Date): Promise<SaleReceivableStatus[]> {
-  if (!UUID_PATTERN.test(saleId)) return [];
+/** Por venda do espelho (id em minúsculas), as parcelas do PDV; as vendas pedidas são lidas juntas. */
+async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleIds: readonly string[], now: () => Date): Promise<Map<string, SaleReceivableStatus[]>> {
+  const found = new Map<string, SaleReceivableStatus[]>();
+  const wanted = saleIds.filter((saleId) => UUID_PATTERN.test(saleId)).map((saleId) => saleId.toLowerCase());
+  if (wanted.length === 0) return found;
   const docs = await db.execute(sql`
-    SELECT internal_notes FROM public.sales_documents
-    WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${saleId}::uuid AND origin = 'pdv' AND kind = 'venda'
-    LIMIT 1
+    SELECT id::text AS id, internal_notes FROM public.sales_documents
+    WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ANY (${uuids(wanted)}) AND origin = 'pdv' AND kind = 'venda'
   `);
-  const posSaleId = readPosMirrorMarker(docs.rows[0]?.internal_notes as string | null | undefined);
-  if (!posSaleId || !UUID_PATTERN.test(posSaleId)) return [];
+  const mirrorOf = new Map<string, string>();
+  for (const row of docs.rows) {
+    const posSaleId = readPosMirrorMarker(row.internal_notes as string | null | undefined);
+    if (posSaleId && UUID_PATTERN.test(posSaleId)) mirrorOf.set(posSaleId.toLowerCase(), String(row.id));
+  }
+  if (mirrorOf.size === 0) return found;
   const entries = await db.execute(sql`
-    SELECT e.payment_index, e.workspace_record_id::text AS record_id, e.amount_cents::text AS amount_cents,
+    SELECT e.sale_id::text AS sale_id, e.payment_index, e.workspace_record_id::text AS record_id, e.amount_cents::text AS amount_cents,
            e.fin_installment_id::text AS installment_id, i.status AS installment_status, i.amount_cents::text AS installment_amount_cents,
            i.paid_cents::text AS installment_paid_cents, i.due_date::text AS installment_due_date
     FROM public.pos_finance_ledger_entries e
     LEFT JOIN public.fin_installments i
       ON i.id = e.fin_installment_id AND i.tenant_id = e.tenant_id AND i.company_id = e.company_id
     WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId}
-      AND e.sale_id = ${posSaleId}::uuid AND e.movement_type = 'pos_sale' AND e.amount_cents > 0
-    ORDER BY e.payment_index, e.id
+      AND e.sale_id = ANY (${uuids([...mirrorOf.keys()])}) AND e.movement_type = 'pos_sale' AND e.amount_cents > 0
+    ORDER BY e.sale_id, e.payment_index, e.id
   `);
-  if (entries.rows.length === 0) return [];
+  if (entries.rows.length === 0) return found;
   const today = businessToday(now(), await readCompanyTimeZone(db, scope));
   // FIX-O21A (T-O20-01): a mesma função do Financeiro segue a cadeia de renegociação (limite, ciclo, falha fechada), nas leituras
   // do Postgres na MESMA transação (RLS da empresa) e com tenant_id/company_id explícitos.
   const renegotiated = await resolveRenegotiationChains(entries.rows
     .filter((row) => row.installment_status === 'renegociada' && typeof row.installment_id === 'string' && UUID_PATTERN.test(row.installment_id))
     .map((row) => String(row.installment_id)), postgresRenegotiationChainReads(db, scope), today);
-  return entries.rows.map((row, index) => {
-    if (typeof row.installment_id === 'string') return ledgerStatus(row, index, today, renegotiated);
-    // Linha da F2 que não migrou: sem título no razão, não libera comissão.
-    return {
-      installment: index + 1,
-      receivableId: String(row.record_id),
-      status: 'cancelada' as ReceivableStatus,
-      amountCents: entryCents(row.amount_cents),
-      paidCents: 0,
-      dueDate: today,
-    };
-  });
+  for (const row of entries.rows) {
+    const saleId = mirrorOf.get(String(row.sale_id).toLowerCase());
+    if (saleId === undefined) continue;
+    const list = found.get(saleId) ?? [];
+    list.push(typeof row.installment_id === 'string'
+      ? ledgerStatus(row, list.length, today, renegotiated)
+      // Linha da F2 que não migrou: sem título no razão, não libera comissão.
+      : { installment: list.length + 1, receivableId: String(row.record_id), status: 'cancelada' as ReceivableStatus, amountCents: entryCents(row.amount_cents), paidCents: 0, dueDate: today });
+    found.set(saleId, list);
+  }
+  return found;
 }
 
 /** `bigint` do Postgres (texto) → centavos inteiros seguros (F5-D3). */

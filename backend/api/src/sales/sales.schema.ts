@@ -7,6 +7,7 @@ import type {
   SalesDocumentStatus,
   SalesOrigin,
 } from '../../../shared/src/sales.js';
+import type { CommissionTaxBase, PriceTaxMode } from '../../../shared/src/price-tax.js';
 
 /**
  * F2-C2: tabelas da migração 20261202000700_f2_documentos_de_venda.sql. RLS por empresa
@@ -43,6 +44,9 @@ export const salesDocuments = pgTable('sales_documents', {
   discount: numeric('discount', { precision: 14, scale: 2 }).notNull().default('0'),
   freight: numeric('freight', { precision: 14, scale: 2 }).notNull().default('0'),
   otherCosts: numeric('other_costs', { precision: 14, scale: 2 }).notNull().default('0'),
+  /** R27-A3 (migração 20261228000100): total = itens - desconto + frete + outros + tributos por fora (centavos). */
+  taxesOnTopCents: bigint('taxes_on_top_cents', { mode: 'number' }).notNull().default(0),
+  priceTaxMode: text('price_tax_mode').$type<PriceTaxMode>().notNull().default('inclui'),
   total: numeric('total', { precision: 14, scale: 2 }).notNull(),
   notes: text('notes'),
   internalNotes: text('internal_notes'),
@@ -107,6 +111,8 @@ export const salesDocumentEvents = pgTable('sales_document_events', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by'),
+  /** O que a pessoa escolheu não mexer ao completar o estoque (`<linha>:<produto>`). Só os relatórios leem. */
+  keptLines: text('kept_lines').array(),
 });
 
 export const salesSettings = pgTable('sales_settings', {
@@ -117,6 +123,9 @@ export const salesSettings = pgTable('sales_settings', {
   defaultInstallments: integer('default_installments').notNull().default(1),
   defaultIntervalDays: integer('default_interval_days').notNull().default(30),
   quoteFooter: text('quote_footer'),
+  /** R27-A3 (migração 20261228000100). */
+  priceTaxMode: text('price_tax_mode').$type<PriceTaxMode>().notNull().default('inclui'),
+  commissionTaxBase: text('commission_tax_base').$type<CommissionTaxBase>().notNull().default('combinado'),
   ...audit,
 }, (table) => [primaryKey({ name: 'sales_settings_pkey', columns: [table.tenantId, table.companyId] })]);
 

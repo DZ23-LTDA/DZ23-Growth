@@ -7,12 +7,15 @@ import { SALES_LIMITS } from '../../../shared/src/sales.js';
 import { loadProfile } from '../access-control/access.repository.js';
 import { FALLBACK_PRESET_KEY, PRESET_PROFILES, TENANT_ROLE_PRESETS, presetKeyForMembershipRole } from '../access-control/presets.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
+import { PostgresPriceCompositionRepository } from '../fiscal/price-composition/composition.repository.js';
 import { SalesError } from '../sales/sales.errors.js';
 import { InMemoryFinanceLedgerRepository, isLedgerUuid, overdueCutoff } from './ledger/index.js';
 import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps, postgresFinanceLedgerDeps } from './ledger/ledger.service.js';
 import { InMemoryFinanceSetupRepository } from './setup/index.js';
+import { SALE_TAX_CATEGORIES } from './setup/system-categories.js';
 
 import type { InstallmentStatus } from '../../../shared/src/finance.js';
+import type { SaleTaxSplit } from '../../../shared/src/price-tax.js';
 import type { SalesDocument, SalesInstallment } from '../../../shared/src/sales.js';
 import type { EffectiveAccess, PresetProfileKey } from '../access-control/access.types.js';
 import type { AuditEvent, AuditSink } from '../audit-trail/index.js';
@@ -35,6 +38,8 @@ import type { FinanceSetupRepository } from './setup/index.js';
  *   de item (produto e kit → `vendas_produtos`, serviço → `servicos`) com `allocateProportionally` sobre o
  *   total da venda (desconto, frete e outros custos entram na proporção). Centro de custo da venda (se for
  *   do razão) em todas as linhas.
+ * - R27: com a conta do preço gravada, a receita é o líquido de cada linha, e o imposto cobrado do cliente
+ *   (CBS e IBS; IPI e ICMS-ST) vai para categorias de sistema fora do resultado.
  * - Conta esperada: a da venda, a do contrato ou a padrão da empresa (só contas ativas do razão). O ESCOPO
  *   de quem confirma (conta bancária e centro de custo do perfil) é conferido pelo serviço do razão: fora
  *   → 403 `FINANCE_SCOPE_DENIED`, também na venda de contrato.
@@ -55,7 +60,8 @@ export type LedgerReceivablesErrorCode =
   | 'RECEIVABLES_EFFECT_KEY_INVALID'
   | 'RECEIVABLES_SCOPE_MISSING'
   | 'RECEIVABLES_SALE_HAS_NO_RECEIVABLES'
-  | 'RECEIVABLES_INSTALLMENT_NOT_IN_SALE';
+  | 'RECEIVABLES_INSTALLMENT_NOT_IN_SALE'
+  | 'RECEIVABLES_PRICE_MISMATCH';
 
 const errorInfo: Record<LedgerReceivablesErrorCode, { message: string; statusCode: number }> = {
   RECEIVABLES_SALE_NOT_CONFIRMED: { message: 'Só venda confirmada gera contas a receber. Confirme a venda antes.', statusCode: 409 },
@@ -63,6 +69,7 @@ const errorInfo: Record<LedgerReceivablesErrorCode, { message: string; statusCod
   RECEIVABLES_SCOPE_MISSING: { message: 'Não foi possível identificar a empresa da operação. Entre de novo e tente outra vez.', statusCode: 500 },
   RECEIVABLES_SALE_HAS_NO_RECEIVABLES: { message: 'Esta venda não tem contas a receber no Financeiro. Atualize a tela.', statusCode: 404 },
   RECEIVABLES_INSTALLMENT_NOT_IN_SALE: { message: 'Escolha só parcelas desta venda. Atualize a tela e tente de novo.', statusCode: 404 },
+  RECEIVABLES_PRICE_MISMATCH: { message: 'O total da venda não bate com a conta dos impostos gravada. Nada foi lançado: abra a venda de novo e confirme outra vez.', statusCode: 409 },
 };
 
 export class LedgerReceivablesError extends Error {
@@ -139,10 +146,14 @@ export interface LedgerReceivablesStore<Tx> {
   /** Quem atualizou a venda por último (confirmou, cancelou, trocou o dono). */
   saleActor(tx: Tx, scope: SalesScope, saleId: string): Promise<string | undefined>;
   links(tx: Tx, scope: SalesScope, saleId: string): Promise<LedgerSaleLink[]>;
+  /** Os vínculos de várias vendas numa leitura só; a venda sem vínculo fica de fora. */
+  linksOfSales(tx: Tx, scope: SalesScope, saleIds: readonly string[]): Promise<Map<string, LedgerSaleLink[]>>;
   insertLinks(tx: Tx, scope: SalesScope, input: { saleId: string; effectKey: string; actorId: string; links: Array<{ installment: number; finInstallmentId: string }> }): Promise<void>;
   /** Tipo de cada item do catálogo (os que não acharem ficam de fora). */
   itemKinds(tx: Tx, scope: SalesScope, itemIds: readonly string[]): Promise<Map<string, CatalogItemKind>>;
   contractBankAccountId(tx: Tx, scope: SalesScope, contractId: string): Promise<string | null>;
+  /** R27: a conta do preço gravada para a venda (venda, ciclo de contrato ou OS). `null` = não há. */
+  priceSplit(tx: Tx, scope: SalesScope, saleId: string): Promise<SaleTaxSplit | null>;
   /** `SELECT … FOR UPDATE` da pessoa (limite de crédito sem corrida). */
   lockParty(tx: Tx, scope: SalesScope, partyId: string): Promise<void>;
   /** Documento de cada parcela do razão (as que existem nesta empresa). */
@@ -190,6 +201,13 @@ const TITLES_PAGE = 200;
 export function saleDocumentKey(saleId: string): string {
   return `venda:${saleId.toLowerCase()}`;
 }
+
+/** R27 (PEND-146): o título só com o IPI e o ICMS-ST de uma venda cobrada sem eles. */
+export function saleTaxesKey(saleId: string): string {
+  return `venda-tributos:${saleId.toLowerCase()}`;
+}
+
+export interface SaleTaxSupplement { documentId: string; installmentId: string; amountCents: number; dueDate: string; method: string | null; status: string }
 
 export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements ReceivablesPort<Tx> {
   private readonly now: () => Date;
@@ -254,6 +272,39 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     return { receivableIds: links.map((link) => link.finInstallmentId) };
   }
 
+  /**
+   * R27 (PEND-146): cobra a diferença entre a nota e a venda já confirmada, num título à parte, fora da receita. A venda e o título dela não
+   * mudam. Uma vez por venda (repetir devolve o mesmo).
+   */
+  async createTaxSupplement(tx: Tx, input: { sale: SalesDocument; amountCents: number; dueDate: string; actorId: string }): Promise<{ documentId: string }> {
+    const { sale, actorId } = input;
+    if (sale.kind !== 'venda' || sale.status !== 'confirmada') throw new LedgerReceivablesError('RECEIVABLES_SALE_NOT_CONFIRMED');
+    const { store, setup } = this.deps;
+    const scope = await store.scopeOf(tx);
+    await store.lockSale(tx, scope, sale.id);
+    const category = await setup.ensureSystemCategory(tx, scope, SALE_TAX_CATEGORIES.otherCollected.key);
+    await setup.ensureSystemCategory(tx, scope, SALE_TAX_CATEGORIES.otherPaid.key);
+    const { bankAccountId, allocations } = await this.saleRefs(tx, scope, sale);
+    const costCenterId = allocations[0]?.costCenterId;
+    const method = [...sale.installments].sort((a, b) => a.number - b.number).at(-1)?.method;
+    const view = await this.deps.service.createDocument(tx, { actorId, access: await this.deps.actorAccess(tx, scope, actorId), via: 'venda' }, scope, {
+      direction: 'receber', partyId: sale.partyId, description: `IPI e ICMS-ST da venda nº ${sale.number}`, documentNumber: String(sale.number), competenceDate: sale.issueDate,
+      origin: 'manual', ownerId: sale.ownerId, allocations: [{ categoryId: category.id, ...(costCenterId ? { costCenterId } : {}), amountCents: input.amountCents }],
+      installments: [{ dueDate: input.dueDate, amountCents: input.amountCents }], ...(bankAccountId ? { expectedBankAccountId: bankAccountId } : {}),
+      ...(method ? { paymentMethod: method } : {}), idempotencyKey: saleTaxesKey(sale.id),
+    });
+    return { documentId: view.document.id };
+  }
+
+  /** O título da diferença de imposto da venda; `null` = não foi cobrada à parte. */
+  async taxSupplementOf(tx: Tx, input: { saleId: string }): Promise<SaleTaxSupplement | null> {
+    const scope = await this.deps.store.scopeOf(tx);
+    const id = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'document', saleTaxesKey(input.saleId));
+    if (!id) return null;
+    const { document, installments: [row] } = await this.loadDocument(tx, scope, id);
+    return { documentId: document.id, installmentId: row!.id, amountCents: row!.amountCents, dueDate: row!.dueDate, method: row!.paymentMethod, status: row!.status };
+  }
+
   async cancelForSale(tx: Tx, input: { saleId: string; reason: string; actorId?: string }): Promise<{ cancelled: number; paid: number }> {
     if (!isLedgerUuid(input.saleId)) return { cancelled: 0, paid: 0 };
     const { store } = this.deps;
@@ -261,6 +312,8 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     await store.lockSale(tx, scope, input.saleId);
     const ids = (await store.links(tx, scope, input.saleId)).map(linkTarget);
     if (ids.length === 0) return { cancelled: 0, paid: 0 };
+    const taxes = await this.taxSupplementOf(tx, input);
+    if (taxes) ids.push(taxes.installmentId);
     const actorId = input.actorId ?? await store.saleActor(tx, scope, input.saleId) ?? SYSTEM_ACTOR;
     const reason = typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim() : 'sem motivo informado';
     const rows = await this.deps.ledger.lockInstallments(tx, scope, ids);
@@ -289,38 +342,53 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     if (!isLedgerUuid(saleId)) return [];
     return this.read(scope, tx, async (work) => {
       const links = await this.deps.store.links(work, scope, saleId);
-      if (links.length === 0) return [];
-      const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
-      const rows = await this.installmentRows(work, scope, links.map(linkTarget));
-      // FIX-O21A (T-O20-01): a parcela renegociada segue a cadeia (título novo renegociado de novo) até as folhas.
-      const renegotiated = await resolveRenegotiationChains([...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id),
-        this.chainReads(work, scope), today);
-      return links.map((link) => {
-        const id = linkTarget(link);
-        const row = rows.get(id.toLowerCase());
-        if (!row) return { installment: link.installment, receivableId: id, status: 'cancelada' as const, amountCents: 0, paidCents: 0, dueDate: '' };
-        if (row.status === 'renegociada') {
-          // FIX-O21A (T-O20-06 / D-O20-01): pago = o pago antes da renegociação + a parte do principal pago nos títulos novos
-          // (rateada por open_cents e limitada ao aberto antigo): com desconto, a comissão libera só o que entrou.
-          // FIX-O22A (T-O21-04): a mesma função do embrulho do PDV (`renegotiatedPaidCents`), seja qual for o status.
-          const chain = renegotiated.get(row.id);
-          return {
-            installment: link.installment, receivableId: id, status: chain?.status ?? 'aberta', amountCents: row.amountCents,
-            paidCents: renegotiatedPaidCents({ amountCents: row.amountCents, paidBeforeCents: row.paidCents, receivedCents: chain?.receivedCents ?? 0 }),
-            dueDate: row.dueDate,
-          };
-        }
-        const status = installmentStatus(row, today);
+      return links.length === 0 ? [] : (await this.statusesOf(work, scope, new Map([[saleId, links]]))).get(saleId)!;
+    });
+  }
+
+  async statusForSales(scope: SalesScope, saleIds: readonly string[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>> {
+    return this.read(scope, tx, async (work) => {
+      const bySale = new Map(saleIds.map((saleId): [string, SaleReceivableStatus[]] => [saleId, []]));
+      const links = await this.deps.store.linksOfSales(work, scope, saleIds.filter(isLedgerUuid));
+      for (const [saleId, statuses] of await this.statusesOf(work, scope, links)) bySale.set(saleId, statuses);
+      return bySale;
+    });
+  }
+
+  /** As parcelas vinculadas a cada venda, lidas juntas: o número de consultas não depende de quantas vendas são. */
+  private async statusesOf(work: Tx, scope: SalesScope, linksOf: ReadonlyMap<string, readonly LedgerSaleLink[]>): Promise<Map<string, SaleReceivableStatus[]>> {
+    if (linksOf.size === 0) return new Map();
+    const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
+    const rows = await this.installmentRows(work, scope, [...linksOf.values()].flat().map(linkTarget));
+    // FIX-O21A (T-O20-01): a parcela renegociada segue a cadeia (título novo renegociado de novo) até as folhas.
+    const renegotiated = await resolveRenegotiationChains([...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id),
+      this.chainReads(work, scope), today);
+    const statusOf = (link: LedgerSaleLink): SaleReceivableStatus => {
+      const id = linkTarget(link);
+      const row = rows.get(id.toLowerCase());
+      if (!row) return { installment: link.installment, receivableId: id, status: 'cancelada' as const, amountCents: 0, paidCents: 0, dueDate: '' };
+      if (row.status === 'renegociada') {
+        // FIX-O21A (T-O20-06 / D-O20-01): pago = o pago antes da renegociação + a parte do principal pago nos títulos novos
+        // (rateada por open_cents e limitada ao aberto antigo): com desconto, a comissão libera só o que entrou.
+        // FIX-O22A (T-O21-04): a mesma função do embrulho do PDV (`renegotiatedPaidCents`), seja qual for o status.
+        const chain = renegotiated.get(row.id);
         return {
-          installment: link.installment,
-          receivableId: id,
-          status,
-          amountCents: row.amountCents,
-          paidCents: status === 'paga' ? Math.max(row.paidCents, row.amountCents) : row.paidCents,
+          installment: link.installment, receivableId: id, status: chain?.status ?? 'aberta', amountCents: row.amountCents,
+          paidCents: renegotiatedPaidCents({ amountCents: row.amountCents, paidBeforeCents: row.paidCents, receivedCents: chain?.receivedCents ?? 0 }),
           dueDate: row.dueDate,
         };
-      });
-    });
+      }
+      const status = installmentStatus(row, today);
+      return {
+        installment: link.installment,
+        receivableId: id,
+        status,
+        amountCents: row.amountCents,
+        paidCents: status === 'paga' ? Math.max(row.paidCents, row.amountCents) : row.paidCents,
+        dueDate: row.dueDate,
+      };
+    };
+    return new Map([...linksOf].map(([saleId, links]) => [saleId, links.map(statusOf)]));
   }
 
   async openAmountForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<number> {
@@ -450,16 +518,9 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     return aggregate;
   }
 
-  /** Parcelas do razão pelo id (sem travar), lidas pelos documentos delas. */
+  /** Parcelas do razão pelo id, sem travar. */
   private async installmentRows(tx: Tx, scope: SalesScope, ids: readonly string[]): Promise<Map<string, InstallmentRow>> {
-    const documents = new Set((await this.deps.store.installmentDocuments(tx, scope, ids)).values());
-    const rows = new Map<string, InstallmentRow>();
-    const wanted = new Set(ids.map((id) => id.toLowerCase()));
-    for (const documentId of documents) {
-      const aggregate = await this.deps.ledger.findDocument(tx, scope, documentId);
-      for (const row of aggregate?.installments ?? []) if (wanted.has(row.id)) rows.set(row.id, row);
-    }
-    return rows;
+    return new Map((await this.deps.ledger.readInstallments(tx, scope, [...ids])).map((row) => [row.id, row]));
   }
 
   /**
@@ -482,6 +543,9 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
   }> {
     const { setup, store } = this.deps;
     const total = sale.totals.totalCents;
+    const split = await store.priceSplit(tx, scope, sale.id);
+    if (split ? split.payableCents !== total : (sale.totals.taxesOnTopCents ?? 0) !== 0) throw new LedgerReceivablesError('RECEIVABLES_PRICE_MISMATCH');
+    const revenue = split ? split.netCents : total;
     const centers = new Set((await setup.listCostCenters(tx, scope, { active: true })).map((center) => center.id));
     const center = sale.costCenterId && centers.has(sale.costCenterId.toLowerCase()) ? sale.costCenterId.toLowerCase() : undefined;
     const withCenter = (categoryId: string, amountCents: number) => ({ categoryId, ...(center ? { costCenterId: center } : {}), amountCents });
@@ -489,21 +553,32 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     const income = new Set((await setup.listCategories(tx, scope, { kind: 'receita', active: true })).map((category) => category.id));
     let allocations: Array<{ categoryId: string; costCenterId?: string; amountCents: number }>;
     if (sale.financeCategoryId && income.has(sale.financeCategoryId.toLowerCase())) {
-      allocations = [withCenter(sale.financeCategoryId.toLowerCase(), total)];
+      allocations = [withCenter(sale.financeCategoryId.toLowerCase(), revenue)];
     } else {
       const kinds = await store.itemKinds(tx, scope, [...new Set(sale.items.map((item) => item.itemId))]);
       let productWeight = 0;
       let serviceWeight = 0;
+      const netOf = new Map(split?.lines.map((line) => [line.itemId.toLowerCase(), line.netCents]));
       for (const item of sale.items) {
-        const net = Math.max(0, (item.lineTotalCents ?? 0) - (item.allocatedDiscountCents ?? 0));
+        const net = split ? netOf.get(item.id.toLowerCase()) ?? 0 : Math.max(0, (item.lineTotalCents ?? 0) - (item.allocatedDiscountCents ?? 0));
         if (kinds.get(item.itemId.toLowerCase()) === 'servico') serviceWeight += net;
         else productWeight += net;
       }
       if (productWeight + serviceWeight === 0) productWeight = 1;
-      const [products, services] = allocateProportionally(total, [productWeight, serviceWeight]) as [number, number];
+      const [products, services] = allocateProportionally(revenue, [productWeight, serviceWeight]) as [number, number];
       allocations = [];
       if (products > 0) allocations.push(withCenter((await setup.categoryBySystemKey(tx, scope, 'vendas_produtos')).id, products));
       if (services > 0) allocations.push(withCenter((await setup.categoryBySystemKey(tx, scope, 'servicos')).id, services));
+    }
+    if (split) {
+      const { collected, paid, otherCollected, otherPaid } = SALE_TAX_CATEGORIES;
+      for (const [key, paidKey, amountCents] of [[collected.key, paid.key, split.cbsCents + split.ibsCents], [otherCollected.key, otherPaid.key, split.otherOnTopCents ?? 0]] as const) {
+        if (amountCents === 0) continue;
+        allocations.push(withCenter((await setup.ensureSystemCategory(tx, scope, key)).id, amountCents));
+        // A categoria da guia nasce junto: quem cobrou vai recolher, e sem ela o recolhimento cairia numa despesa.
+        await setup.ensureSystemCategory(tx, scope, paidKey);
+      }
+      allocations = allocations.filter((allocation) => allocation.amountCents > 0);
     }
 
     const accounts = (await setup.listBankAccounts(tx, scope, { active: true })).filter((account) => account.active);
@@ -800,6 +875,12 @@ export function postgresRenegotiationChainReads(tx: DatabaseTransaction, scope: 
 
 /** Vínculos em `sales_receivable_links`, sempre no escopo da empresa (RLS) e com tenant_id/company_id explícitos. */
 export class PostgresLedgerReceivablesStore implements LedgerReceivablesStore<DatabaseTransaction> {
+  private readonly compositions = new PostgresPriceCompositionRepository();
+
+  async priceSplit(tx: DatabaseTransaction, scope: SalesScope, saleId: string): Promise<SaleTaxSplit | null> {
+    return this.compositions.findForSale(tx, scope, saleId);
+  }
+
   async scopeOf(tx: DatabaseTransaction): Promise<SalesScope> {
     const result = await tx.execute(sql`
       SELECT pg_catalog.current_setting('dz23.tenant_id', true) AS tenant_id,
@@ -830,16 +911,24 @@ export class PostgresLedgerReceivablesStore implements LedgerReceivablesStore<Da
   }
 
   async links(tx: DatabaseTransaction, scope: SalesScope, saleId: string): Promise<LedgerSaleLink[]> {
+    return (await this.linksOfSales(tx, scope, [saleId])).get(saleId.toLowerCase()) ?? [];
+  }
+
+  async linksOfSales(tx: DatabaseTransaction, scope: SalesScope, saleIds: readonly string[]): Promise<Map<string, LedgerSaleLink[]>> {
+    const found = new Map<string, LedgerSaleLink[]>();
+    if (!saleIds.some(isLedgerUuid)) return found;
     const result = await tx.execute(sql`
-      SELECT installment, fin_installment_id::text AS fin_installment_id, workspace_record_id::text AS workspace_record_id, effect_key
+      SELECT sale_id::text AS sale_id, installment, fin_installment_id::text AS fin_installment_id, workspace_record_id::text AS workspace_record_id, effect_key
         FROM public.sales_receivable_links
-       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sale_id = ${saleId}::uuid
-       ORDER BY installment
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sale_id = ANY (${uuidArray(saleIds)})
+       ORDER BY sale_id, installment
     `);
-    return result.rows.map((raw) => {
-      const row = raw as { installment: number | string; fin_installment_id: string | null; workspace_record_id: string | null; effect_key: string };
-      return { installment: Number(row.installment), finInstallmentId: row.fin_installment_id, workspaceRecordId: row.workspace_record_id, effectKey: row.effect_key };
-    });
+    for (const raw of result.rows) {
+      const row = raw as { sale_id: string; installment: number | string; fin_installment_id: string | null; workspace_record_id: string | null; effect_key: string };
+      found.set(row.sale_id, [...(found.get(row.sale_id) ?? []),
+        { installment: Number(row.installment), finInstallmentId: row.fin_installment_id, workspaceRecordId: row.workspace_record_id, effectKey: row.effect_key }]);
+    }
+    return found;
   }
 
   async insertLinks(tx: DatabaseTransaction, scope: SalesScope, input: {
@@ -1081,6 +1170,7 @@ export class InMemoryLedgerReceivablesStore implements LedgerReceivablesStore<un
   private readonly actors = new Map<string, string>();
   private readonly kinds = new Map<string, Map<string, CatalogItemKind>>();
   private readonly contracts = new Map<string, string>();
+  private readonly splits = new Map<string, SaleTaxSplit>();
   private readonly renegotiations = new Map<string, string>();
   private readonly pdv = new Map<string, string[]>();
   private readonly locked = new Map<string, string[]>();
@@ -1107,6 +1197,15 @@ export class InMemoryLedgerReceivablesStore implements LedgerReceivablesStore<un
       .map(({ installment, finInstallmentId, workspaceRecordId, effectKey }) => ({ installment, finInstallmentId, workspaceRecordId, effectKey }));
   }
 
+  async linksOfSales(tx: unknown, scope: SalesScope, saleIds: readonly string[]): Promise<Map<string, LedgerSaleLink[]>> {
+    const found = new Map<string, LedgerSaleLink[]>();
+    for (const saleId of saleIds) {
+      const links = await this.links(tx, scope, saleId);
+      if (links.length > 0) found.set(saleId, links);
+    }
+    return found;
+  }
+
   async insertLinks(_tx: unknown, scope: SalesScope, input: { saleId: string; effectKey: string; actorId: string; links: Array<{ installment: number; finInstallmentId: string }> }): Promise<void> {
     const rows = this.linkRows.get(companyKey(scope)) ?? [];
     for (const link of input.links) {
@@ -1121,6 +1220,14 @@ export class InMemoryLedgerReceivablesStore implements LedgerReceivablesStore<un
   async itemKinds(_tx: unknown, scope: SalesScope, itemIds: readonly string[]): Promise<Map<string, CatalogItemKind>> {
     const known = this.kinds.get(companyKey(scope)) ?? new Map();
     return new Map(itemIds.map((id) => id.toLowerCase()).filter((id) => known.has(id)).map((id) => [id, known.get(id)!]));
+  }
+
+  setPriceSplit(scope: SalesScope, saleId: string, split: SaleTaxSplit): void {
+    this.splits.set(`${companyKey(scope)}\u0000${saleId}`, split);
+  }
+
+  async priceSplit(_tx: unknown, scope: SalesScope, saleId: string): Promise<SaleTaxSplit | null> {
+    return this.splits.get(`${companyKey(scope)}\u0000${saleId}`) ?? null;
   }
 
   async contractBankAccountId(_tx: unknown, scope: SalesScope, contractId: string): Promise<string | null> {

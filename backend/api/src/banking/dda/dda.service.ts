@@ -4,6 +4,7 @@ import { businessToday } from '../../../../shared/src/finance.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import { MAX_TITLES_PAGE_SIZE } from '../../finance/ledger/ledger.types.js';
 import { PaymentProviderError } from '../../payments/payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from '../../payments/partner/index.js';
 import { DdaRepositoryError, documentKindOf } from './dda.repository.js';
@@ -15,7 +16,7 @@ import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
 import type { FinanceActor, FinancePartyReader } from '../../finance/ledger/ledger.service.js';
-import type { DocumentAggregate, InstallmentRow, TitleVisibility } from '../../finance/ledger/ledger.types.js';
+import type { DocumentAggregate, InstallmentRow, TitleRow, TitleVisibility } from '../../finance/ledger/ledger.types.js';
 import type { FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { PaymentConnections } from '../../payments/payment-connections.js';
 import type { PartnerDdaBoleto, PartnerEnv } from '../../payments/partner/index.js';
@@ -360,9 +361,7 @@ export class DdaService<Tx = unknown> {
     return this.backend.transaction(context.scope, async (tx) => {
       if (!restricted) {
         const list = await this.repo.list(tx, context.scope, filter);
-        const items: DdaBoletoView[] = [];
-        for (const row of list.items) items.push(await this.view(tx, context, row, true));
-        return { items, total: list.total, page: filter.page, pageSize: filter.pageSize, partial: false, truncated: false };
+        return { items: await this.views(tx, context, list.items), total: list.total, page: filter.page, pageSize: filter.pageSize, partial: false, truncated: false };
       }
       // F3-FIX5: com escopo restrito, filtra ANTES de contar e paginar (o total não revela boleto fora do escopo e
       // a página vem cheia). Percorre em blocos até DDA_SCOPED_SCAN_MAX boletos da empresa.
@@ -376,15 +375,12 @@ export class DdaService<Tx = unknown> {
           break;
         }
         const chunk = await this.repo.list(tx, context.scope, { ...(filter.status ? { status: filter.status } : {}), page, pageSize: DDA_SCOPED_SCAN_PAGE });
-        for (const row of chunk.items) {
-          if (!row.installmentId || (await this.installmentVisible(tx, context, row.installmentId))) visible.push(row);
-        }
+        const shown = await this.visibleInstallments(tx, context, chunk.items.flatMap((row) => row.installmentId ?? []));
+        visible.push(...chunk.items.filter((row) => !row.installmentId || shown.has(lower(row.installmentId))));
         if (chunk.items.length < DDA_SCOPED_SCAN_PAGE || page * DDA_SCOPED_SCAN_PAGE >= chunk.total) break;
       }
       const slice = visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize);
-      const items: DdaBoletoView[] = [];
-      for (const row of slice) items.push(await this.view(tx, context, row, true));
-      return { items, total: visible.length, page: filter.page, pageSize: filter.pageSize, partial: true, truncated };
+      return { items: await this.views(tx, context, slice), total: visible.length, page: filter.page, pageSize: filter.pageSize, partial: true, truncated };
     });
   }
 
@@ -404,7 +400,7 @@ export class DdaService<Tx = unknown> {
 
       const supplier = await this.supplierFor(tx, context, row, partyId);
       const ledger = this.ledgerService(context);
-      const actor: FinanceActor = { actorId: context.actorId, access: context.access, via: 'api' };
+      const actor: FinanceActor = { actorId: context.actorId, access: context.access, via: 'api', ...(competenceDate === undefined ? { lateFacts: 'data_aberta' as const } : {}) };
       const document = await ledger.createDocument(tx, actor, context.scope, {
         direction: 'pagar', partyId: supplier.id, description: description ?? `Boleto DDA — ${row.beneficiaryName}`.slice(0, 250),
         competenceDate: competenceDate ?? row.dueDate, origin: 'dda', originRef: `dda:${row.id}`, ownerId: context.actorId,
@@ -421,7 +417,7 @@ export class DdaService<Tx = unknown> {
         before: { status: row.status },
         after: { status: 'lancado', documentId: document.document.id, installmentId, partyId: supplier.id, supplierCreated: supplier.created,
           categoryId, costCenterId: costCenterId ?? null, amountCents: row.amountCents, dueDate: row.dueDate } });
-      return { boleto: await this.view(tx, context, updated, false), replayed: false, documentId: document.document.id, installmentId };
+      return { boleto: this.view(updated), replayed: false, documentId: document.document.id, installmentId };
     });
   }
 
@@ -429,7 +425,7 @@ export class DdaService<Tx = unknown> {
     const installmentId = lower(requireUuid(input?.installmentId, 'Parcela'));
     return this.backend.transaction(context.scope, async (tx) => {
       const row = await this.lockedRow(tx, context, id);
-      if (row.status === 'vinculado' && row.installmentId === installmentId) return { boleto: await this.view(tx, context, row, false), replayed: true };
+      if (row.status === 'vinculado' && row.installmentId === installmentId) return { boleto: this.view(row), replayed: true };
       if (row.status !== 'novo') throw fail('DDA_ALREADY_DECIDED');
       if (!row.linhaValida) throw fail('DDA_LINHA_INVALIDA', { warning: row.warning });
 
@@ -448,14 +444,14 @@ export class DdaService<Tx = unknown> {
       const updated = await this.decide(tx, context, row, { status: 'vinculado', installmentId, partyId: party.id, decidedBy: context.actorId });
       if (!updated) {
         const current = (await this.repo.find(tx, context.scope, row.id))!;
-        if (current.status === 'vinculado' && current.installmentId === installmentId) return { boleto: await this.view(tx, context, current, false), replayed: true };
+        if (current.status === 'vinculado' && current.installmentId === installmentId) return { boleto: this.view(current), replayed: true };
         throw fail('DDA_ALREADY_DECIDED');
       }
       await this.audit(context, tx, { action: 'payment.dda.link', resource: 'fin_dda_boletos', recordId: row.id,
         summary: `Boleto do DDA vinculado ao título já lançado: ${row.beneficiaryName} — ${brl(row.amountCents)}`.slice(0, 500),
         before: { status: row.status },
         after: { status: 'vinculado', installmentId, documentId: aggregate.document.id, partyId: party.id, amountCents: row.amountCents } });
-      return { boleto: await this.view(tx, context, updated, false), replayed: false };
+      return { boleto: this.view(updated), replayed: false };
     });
   }
 
@@ -463,14 +459,14 @@ export class DdaService<Tx = unknown> {
     const reason = requireText(input?.reason, 'Motivo', 500, 3);
     return this.backend.transaction(context.scope, async (tx) => {
       const row = await this.lockedRow(tx, context, id);
-      if (row.status === 'ignorado' && row.ignoreReason === reason) return { boleto: await this.view(tx, context, row, false), replayed: true };
+      if (row.status === 'ignorado' && row.ignoreReason === reason) return { boleto: this.view(row), replayed: true };
       if (row.status !== 'novo') throw fail('DDA_ALREADY_DECIDED');
       const updated = await this.decide(tx, context, row, { status: 'ignorado', ignoreReason: reason, decidedBy: context.actorId });
       if (!updated) throw fail('DDA_ALREADY_DECIDED');
       await this.audit(context, tx, { action: 'payment.dda.ignore', resource: 'fin_dda_boletos', recordId: row.id,
         summary: `Boleto do DDA ignorado: ${row.beneficiaryName} — ${reason}`.slice(0, 500),
         before: { status: row.status }, after: { status: 'ignorado', reason, amountCents: row.amountCents } });
-      return { boleto: await this.view(tx, context, updated, false), replayed: false };
+      return { boleto: this.view(updated), replayed: false };
     });
   }
 
@@ -493,7 +489,7 @@ export class DdaService<Tx = unknown> {
   private async lockedRow(tx: Tx, context: DdaContext, id: string): Promise<DdaBoletoRow> {
     const row = typeof id === 'string' ? await this.repo.find(tx, context.scope, id, { lock: true }) : null;
     if (!row) throw fail('DDA_BOLETO_NOT_FOUND');
-    if (row.installmentId && !(await this.installmentVisible(tx, context, row.installmentId))) throw fail('DDA_BOLETO_NOT_FOUND');
+    if (row.installmentId && !(await this.visibleInstallments(tx, context, [row.installmentId])).has(lower(row.installmentId))) throw fail('DDA_BOLETO_NOT_FOUND');
     return row;
   }
 
@@ -517,7 +513,7 @@ export class DdaService<Tx = unknown> {
       && (allocation.costCenterId ?? null) === (input.costCenterId ? lower(input.costCenterId) : null)
       && (input.partyId === undefined || lower(input.partyId) === aggregate!.document.partyId);
     if (!same) throw fail('DDA_ALREADY_DECIDED');
-    return { boleto: await this.view(tx, context, row, false), replayed: true, documentId: aggregate!.document.id, installmentId: row.installmentId };
+    return { boleto: this.view(row), replayed: true, documentId: aggregate!.document.id, installmentId: row.installmentId };
   }
 
   /** Fornecedor do título: o escolhido (mesmo documento), o achado pelo documento ou um novo. */
@@ -561,36 +557,61 @@ export class DdaService<Tx = unknown> {
     return installment.expectedBankAccountId === null || allows(accounts, installment.expectedBankAccountId);
   }
 
-  private async installmentVisible(tx: Tx, context: DdaContext, installmentId: string): Promise<boolean> {
+  /** Das parcelas pedidas, as que a pessoa vê (centro e conta), em minúsculas. */
+  private async visibleInstallments(tx: Tx, context: DdaContext, installmentIds: readonly string[]): Promise<Set<string>> {
     const { accounts, centers } = scopesOf(context.access);
-    if (accounts === 'all' && centers === 'all') return true;
-    const installment = (await this.backend.ledger.readInstallments(tx, context.scope, [installmentId]))[0];
-    const aggregate = installment ? await this.backend.ledger.findDocument(tx, context.scope, installment.documentId) : null;
-    return Boolean(installment && aggregate && this.visible(context, installment, aggregate));
+    if (accounts === 'all' && centers === 'all') return new Set(installmentIds.map(lower));
+    const installments = await this.backend.ledger.readInstallments(tx, context.scope, [...installmentIds]);
+    const documents = await this.backend.ledger.findDocuments(tx, context.scope, installments.map((installment) => installment.documentId));
+    return new Set(installments.filter((installment) => {
+      const aggregate = documents.get(lower(installment.documentId));
+      return aggregate !== undefined && this.visible(context, installment, aggregate);
+    }).map((installment) => lower(installment.id)));
   }
 
-  /** Título aberto do mesmo fornecedor (documento) e valor, vencimento ±5 dias, sem outro boleto ligado. */
-  private async suggestion(tx: Tx, context: DdaContext, row: DdaBoletoRow): Promise<DdaSuggestion | null> {
-    if (row.status !== 'novo' || !row.linhaValida || !documentKindOf(row.beneficiaryDocument)) return null;
-    const supplier = await this.backend.suppliers.findByDocument(tx, context.scope, row.beneficiaryDocument);
-    if (!supplier) return null;
-    const titles = await this.backend.ledger.listTitles(tx, context.scope, {
-      direction: 'pagar', status: 'aberta', partyId: supplier.id, dueFrom: shiftDays(row.dueDate, -DDA_SUGGESTION_DAYS),
-      dueTo: shiftDays(row.dueDate, DDA_SUGGESTION_DAYS), today: this.today(), page: 1, pageSize: 50,
-    }, visibilityOf(context.access));
-    const candidates = titles.items.filter((title) => title.documentStatus === 'ativo' && title.openCents === row.amountCents)
-      .sort((a, b) => distance(a.dueDate, row.dueDate) - distance(b.dueDate, row.dueDate) || a.installmentId.localeCompare(b.installmentId));
-    for (const candidate of candidates) {
-      if (await this.repo.findByInstallment(tx, context.scope, candidate.installmentId)) continue;
-      return { installmentId: candidate.installmentId, documentId: candidate.documentId, description: candidate.description, dueDate: candidate.dueDate,
-        amountCents: candidate.openCents, partyId: supplier.id };
+  /**
+   * Para cada boleto novo, o título aberto do mesmo fornecedor (documento) e valor, vencimento ±5 dias, sem outro boleto ligado. A
+   * página inteira lê junto: o número de consultas não depende de quantos boletos vieram.
+   */
+  private async suggestions(tx: Tx, context: DdaContext, rows: readonly DdaBoletoRow[]): Promise<Map<string, DdaSuggestion>> {
+    const found = new Map<string, DdaSuggestion>();
+    const open = rows.filter((row) => row.status === 'novo' && row.linhaValida && documentKindOf(row.beneficiaryDocument));
+    const suppliers = await this.backend.suppliers.findByDocuments(tx, context.scope, open.map((row) => row.beneficiaryDocument));
+    if (suppliers.size === 0) return found;
+    const wanted = open.filter((row) => suppliers.has(row.beneficiaryDocument));
+    const dueDates = wanted.map((row) => row.dueDate).sort();
+    const titles: TitleRow[] = [];
+    for (let page = 1; ; page += 1) {
+      const list = await this.backend.ledger.listTitles(tx, context.scope, {
+        direction: 'pagar', status: 'aberta', partyIds: [...new Set([...suppliers.values()].map((supplier) => supplier.id))],
+        openCents: [...new Set(wanted.map((row) => row.amountCents))], dueFrom: shiftDays(dueDates[0]!, -DDA_SUGGESTION_DAYS),
+        dueTo: shiftDays(dueDates[dueDates.length - 1]!, DDA_SUGGESTION_DAYS), today: this.today(), page, pageSize: MAX_TITLES_PAGE_SIZE,
+      }, visibilityOf(context.access));
+      titles.push(...list.items);
+      if (list.items.length < MAX_TITLES_PAGE_SIZE || titles.length >= list.total) break;
     }
-    return null;
+    const linked = await this.repo.linkedInstallments(tx, context.scope, titles.map((title) => title.installmentId));
+    const free = titles.filter((title) => title.documentStatus === 'ativo' && !linked.has(lower(title.installmentId)));
+    for (const row of wanted) {
+      const supplier = suppliers.get(row.beneficiaryDocument)!;
+      const [best] = free.filter((title) => title.partyId === supplier.id && title.openCents === row.amountCents && distance(title.dueDate, row.dueDate) <= DDA_SUGGESTION_DAYS * 86_400_000)
+        .sort((a, b) => distance(a.dueDate, row.dueDate) - distance(b.dueDate, row.dueDate) || a.installmentId.localeCompare(b.installmentId));
+      if (best) {
+        found.set(row.id, { installmentId: best.installmentId, documentId: best.documentId, description: best.description, dueDate: best.dueDate,
+          amountCents: best.openCents, partyId: supplier.id });
+      }
+    }
+    return found;
   }
 
-  private async view(tx: Tx, context: DdaContext, row: DdaBoletoRow, withSuggestion: boolean): Promise<DdaBoletoView> {
-    const canLaunch = row.status === 'novo' && row.linhaValida;
-    return { ...row, canLaunch, suggestion: withSuggestion && canLaunch ? await this.suggestion(tx, context, row) : null };
+  /** A página da lista, com a sugestão de vínculo de cada boleto. */
+  private async views(tx: Tx, context: DdaContext, rows: readonly DdaBoletoRow[]): Promise<DdaBoletoView[]> {
+    const suggestions = await this.suggestions(tx, context, rows);
+    return rows.map((row) => ({ ...this.view(row), suggestion: suggestions.get(row.id) ?? null }));
+  }
+
+  private view(row: DdaBoletoRow): DdaBoletoView {
+    return { ...row, canLaunch: row.status === 'novo' && row.linhaValida, suggestion: null };
   }
 
   private ledgerService(context: DdaContext): FinanceLedgerService<Tx> {

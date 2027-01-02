@@ -1,12 +1,14 @@
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
+import { pageOf, rowWindow } from '../../core/list-page.js';
 import { successResponse } from '../../core/responses.js';
 import { contractNotFound } from '../../recurring-contracts/contracts.service.js';
 import { canApproveSales } from '../../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
 import {
+  activateBodySchema,
   companyQuerySchema,
   contractIdParamsSchema,
   createContractBodySchema,
@@ -143,13 +145,14 @@ export async function handleListContracts(request: FastifyRequest, dependencies:
   const query = listContractsQuerySchema.parse(queryObject(request));
   const reach = contractsListScope(actorId, access);
   if (reach.mode === 'denied') throw new AccessDeniedError(reach.code, accessDeniedMessage(reach.code, reach.target));
-  const items = await dependencies.service.list(scope, {
+  const { items, meta } = pageOf(await dependencies.service.list(scope, {
+    window: rowWindow(query),
     ...(query.status !== undefined ? { status: query.status } : {}),
     ...(query.partyId !== undefined ? { partyId: query.partyId.toLowerCase() } : {}),
     ...(query.q !== undefined && query.q !== '' ? { q: query.q } : {}),
     ...(reach.mode === 'own' ? { ownerIds: [reach.ownerId] } : {}),
-  });
-  return successResponse({ items }, request.id);
+  }), query);
+  return successResponse({ items }, request.id, meta);
 }
 
 export async function handleGetContract(request: FastifyRequest, dependencies: ContractsRouteDependencies) {
@@ -163,7 +166,7 @@ export async function handlePreviewContract(request: FastifyRequest, dependencie
   const id = contractIdParamsSchema.parse(request.params).id;
   const query = previewQuerySchema.parse(queryObject(request));
   const contract = await visibleContract(dependencies, scope, id, actorId, access);
-  return successResponse({ items: await dependencies.service.preview(scope, contract, query.count) }, request.id);
+  return successResponse(await dependencies.service.previewWithCharge(scope, contract, query.count), request.id);
 }
 
 export async function handleCreateContract(request: FastifyRequest, reply: FastifyReply, dependencies: ContractsRouteDependencies) {
@@ -194,7 +197,7 @@ export function transitionHandler(action: TransitionAction) {
   return async (request: FastifyRequest, dependencies: ContractsRouteDependencies) => {
     const { scope, actorId, access, contractsContext } = await prepare(request, dependencies, 'workspace:data:write');
     const id = idOf(request);
-    const body = exact(transitionBodySchema.parse(request.body ?? {}));
+    const body = exact((action === 'activate' ? activateBodySchema : transitionBodySchema).parse(request.body ?? {}));
     await visibleContract(dependencies, scope, id, actorId, access);
     return successResponse(await dependencies.service[action](contractsContext, id, body), request.id);
   };

@@ -12,6 +12,7 @@ import { MandateChargesScheduler } from '../api/src/payments/mandates/index.js';
 import { InMemoryContractNotices, inMemoryAdjustmentLocks } from '../api/src/recurring-contracts/adjustment.service.js';
 import { InMemoryBillingParties, InMemoryBillingRuns, RecurringBillingJob } from '../api/src/recurring-contracts/billing.job.js';
 import { inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
+import { InMemoryHandCharges } from '../api/src/recurring-contracts/hand-charge.js';
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, accessTestMemberData, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { DIA, HORA, segBilling } from './helpers/billing-stripe-events.js';
@@ -44,7 +45,7 @@ describe('contratos recorrentes', () => {
       store, locks: inMemoryAdjustmentLocks, notices: new InMemoryContractNotices(), runs: new InMemoryBillingRuns(), parties: new InMemoryBillingParties(),
       sales: { createSale: async (_tx, _scope, input) => { sales.push(input); return { id: randomUUID(), number: sales.length, totalCents: input.amountCents }; } },
       indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }),
-      companies: { list: async () => [scope] },
+      handCharges: new InMemoryHandCharges(), companies: { list: async () => [scope] },
       lease: { run: async (_key, task) => ({ acquired: true, value: await task({ fencingToken: '1', holderId: 'teste', checkpoint: async () => undefined }) }) },
       audit: async () => undefined, generation: p.gate,
     });

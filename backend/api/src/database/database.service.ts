@@ -1,12 +1,17 @@
 import { createDatabaseClient } from './connection/client.js';
 import { checkDatabaseHealth } from './health/database-health.js';
+import { HELD_IDLE_MS, releaseHeld, whileHeld } from './held-connection.js';
+import { HoldSlots } from './hold-slots.js';
 import { createDatabasePoolConfig } from './pool/pool.config.js';
 import { DatabasePoolManager } from './pool/pool.manager.js';
 import { TransactionManager } from './transaction/transaction.manager.js';
 import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 
+import type { PoolClient } from 'pg';
 import type { ConfigService } from '../config/config.service.js';
 import type { DatabaseClient, DatabaseTransaction } from './connection/client.js';
+import type { WhileLocked } from './held-connection.js';
 import type { DatabaseHealthStatus } from './health/database-health.js';
 
 export type DatabaseRetryConfig = {
@@ -17,6 +22,8 @@ export type DatabaseRetryConfig = {
 export type DatabaseTenantScope = {
   tenantId: string;
   companyId: string;
+  /** Quem grava. O banco o confere onde o autor do registro precisa ser quem está na sessão. */
+  actorId?: string;
   businessUnitId?: string;
   businessUnitIds?: string[];
 };
@@ -61,15 +68,25 @@ export type RlsLookupKey = (typeof RLS_LOOKUP_KEYS)[number];
 
 const rlsLookupKeys = new Set<string>(RLS_LOOKUP_KEYS);
 
+/** Quantas ações externas esperam ao mesmo tempo com uma trava na mão, por processo. Por empresa, `HoldSlots`. */
+const HOLD_POOL_MAX = 8;
+
+/** Pede a trava consultiva que continua valendo DEPOIS do COMMIT, até a ação terminar. */
+export type HoldLock = (key: string, mode: 'shared' | 'exclusive') => Promise<void>;
+
 export class DatabaseService {
   private readonly startedAt = Date.now();
   private readonly poolManager: DatabasePoolManager;
   private readonly schedulerPoolManager: DatabasePoolManager | null;
+  /** Conexões que só seguram uma trava depois do COMMIT (`withTenantScopeThen`): separadas, para não esgotar o pool de quem trabalha. */
+  private readonly holdPoolManager: DatabasePoolManager;
+  private readonly holdSlots = new HoldSlots();
   private client: DatabaseClient | null = null;
   private schedulerClient: DatabaseClient | null = null;
 
   constructor(private readonly config: ConfigService) {
     this.poolManager = new DatabasePoolManager(createDatabasePoolConfig(config.env));
+    this.holdPoolManager = new DatabasePoolManager({ ...createDatabasePoolConfig(config.env), min: 0, max: Math.min(HOLD_POOL_MAX, config.env.DATABASE_POOL_MAX) });
     const schedulerUrl = config.env.DATABASE_SCHEDULER_URL;
     this.schedulerPoolManager = schedulerUrl
       ? new DatabasePoolManager({
@@ -133,10 +150,69 @@ export class DatabaseService {
         SELECT
           set_config('dz23.tenant_id', ${tenantId}, true),
           set_config('dz23.company_id', ${companyId}, true),
-          set_config('dz23.business_unit_ids', ${businessUnitIds.join(',')}, true)
+          set_config('dz23.business_unit_ids', ${businessUnitIds.join(',')}, true),
+          set_config('dz23.actor_id', ${scope.actorId?.trim() ?? ''}, true)
       `);
       return handler(transaction);
     });
+  }
+
+  /**
+   * Decide numa transação e age DEPOIS dela: nenhum terceiro (provedor, armazenamento, e-mail) é chamado com transação aberta.
+   *
+   * O que a decisão precisa que continue verdade até a ação acabar (ninguém registrar um processo, ninguém pedir a mesma consulta paga) ela
+   * segura com `hold`: trava consultiva da conexão, que vale depois do COMMIT e cai sozinha se o processo morrer ou a máquina congelar
+   * (held-connection.ts). O que não tem volta, `act` faz dentro de `whileLocked`. `act` grava o resultado em transações próprias e não pode pedir, de outra conexão, uma trava que dependa desta.
+   */
+  async withTenantScopeThen<C, T>(
+    scope: { tenantId: string; companyId?: string | undefined },
+    decide: (transaction: DatabaseTransaction, hold: HoldLock) => Promise<C>,
+    act: (decision: C, whileLocked: WhileLocked) => Promise<T>,
+  ): Promise<T> {
+    const tenantId = scope.tenantId.trim();
+    const companyId = scope.companyId?.trim() ?? '';
+    if (!tenantId || (scope.companyId !== undefined && !companyId)) throw new Error('DATABASE_TENANT_SCOPE_REQUIRED');
+    const release = await this.holdSlots.take(`${tenantId}\u0000${companyId}`);
+    let connection: PoolClient | undefined;
+    try {
+      connection = await this.holdPoolManager.getPool().connect();
+      const decision = await drizzle(connection).transaction(async (transaction) => {
+        await transaction.execute(sql`
+          SELECT
+            set_config('dz23.tenant_id', ${tenantId}, true),
+            set_config('dz23.company_id', ${companyId}, true),
+            set_config('dz23.business_unit_ids', '', true),
+            set_config('idle_session_timeout', ${String(HELD_IDLE_MS)}, false)
+        `);
+        return decide(transaction as unknown as DatabaseTransaction, async (key, mode) => {
+          await transaction.execute(mode === 'shared'
+            ? sql`SELECT pg_catalog.pg_advisory_lock_shared(pg_catalog.hashtextextended(${key}, 0))`
+            : sql`SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended(${key}, 0))`);
+        });
+      });
+      return await whileHeld(connection, (whileLocked) => act(decision, whileLocked));
+    } finally {
+      if (connection) await releaseHeld(connection);
+      release();
+    }
+  }
+
+  /**
+   * Um de cada vez, entre processos, SEM transação aberta: a trava é da conexão, pedida fora de transação. `work` lê e grava pelas transações
+   * dele, e pode falar com um terceiro no meio. Se o processo ou a conexão cai, ou a máquina congela, o banco solta a trava
+   * (held-connection.ts) e outro entra, às vezes com este `work` ainda em curso: o que não pode acontecer duas vezes, `work` garante no banco.
+   * Quem chama limita quantas destas ficam abertas (cada uma ocupa uma conexão do pool).
+   */
+  async withSessionLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const connection = await this.poolManager.getPool().connect();
+    let held = false;
+    try {
+      await connection.query("SELECT pg_catalog.set_config('idle_session_timeout', $2, false), pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1, 0))", [key, String(HELD_IDLE_MS)]);
+      held = true;
+      return await whileHeld(connection, work);
+    } finally {
+      await releaseHeld(connection, held);
+    }
   }
 
   async withTenantReadScope<T>(
@@ -391,6 +467,7 @@ export class DatabaseService {
 
   async shutdown(): Promise<void> {
     await this.poolManager.close();
+    await this.holdPoolManager.close();
     await this.schedulerPoolManager?.close();
     this.client = null;
     this.schedulerClient = null;

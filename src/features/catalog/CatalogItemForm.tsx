@@ -33,7 +33,7 @@ import {
 import { CtribnacField } from "./CtribnacField";
 import { FieldError, FieldWarning, NativeSelect } from "./fields";
 import { FiscalCodeField } from "./FiscalCodeField";
-import { useReloadCatalogItem, useSaveCatalogItem } from "./hooks";
+import { usePriceWithoutTax, useReloadCatalogItem, useSaveCatalogItem } from "./hooks";
 import { KitEditor } from "./KitEditor";
 import { VariantsEditor } from "./VariantsEditor";
 
@@ -114,6 +114,7 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
   const keeper = useRef(createIdempotencyKeeper("catalogo"));
   const containerRef = useRef<HTMLDivElement>(null);
   const save = useSaveCatalogItem();
+  const priceLabel = usePriceWithoutTax(open) ? "Preço de venda (sem CBS e IBS)" : "Preço de venda";
 
   // Depois de recusar o envio, leva o foco ao primeiro campo com problema.
   useEffect(() => {
@@ -324,10 +325,10 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
               <div className="grid gap-3 sm:grid-cols-2">
                 {kitBySum ? (
                   <div className="space-y-1">
-                    <p className="text-sm font-medium">Preço de venda</p>
+                    <p className="text-sm font-medium">{priceLabel}</p>
                     <p className="text-sm"><span className="font-semibold tabular-nums">{formatBRL(fromCents(kitTotalCents(values.kitComponents)))}</span> <span className="text-muted-foreground">(soma dos itens do kit)</span></p>
                   </div>
-                ) : textField("price", "Preço de venda *", { inputMode: "decimal", placeholder: "0,00" })}
+                ) : textField("price", `${priceLabel} *`, { inputMode: "decimal", placeholder: "0,00" })}
                 {textField("cost", "Custo", { inputMode: "decimal", placeholder: "0,00" })}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">

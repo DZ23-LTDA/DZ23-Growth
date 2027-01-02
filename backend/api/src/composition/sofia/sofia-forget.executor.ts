@@ -3,14 +3,16 @@ import { sql } from 'drizzle-orm';
 import { forgetMessageMemory, MEMORY_MODULES, messageOfMemoryId } from '../../ai/sofia/memory/forget-record-memory.js';
 import { TENANT_WIDE_MEMORY } from '../../ai/memory/index.js';
 import { AssetError } from '../../assets/index.js';
+import { withoutLock } from '../../database/index.js';
 import { PrivacyEraseJobs } from '../../privacy/subject-requests/erase-jobs.js';
 import { LegalHoldError, companyHasLegalHold, underLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
-import { holdReached, lockLegalHolds, reachItems } from '../../privacy/subject-requests/legal-hold-reach.js';
+import { holdReached, keepLegalHolds, lockLegalHolds, reachItems } from '../../privacy/subject-requests/legal-hold-reach.js';
 import { eraseConversations } from '../../privacy/subject-requests/party-conversations.eraser.js';
 import { conversationById, conversationsOfParty } from '../../privacy/subject-requests/party-conversations.finder.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { SofiaForgetExecutor } from '../../ai/sofia/index.js';
+import type { WhileLocked } from '../../database/index.js';
 import type { ConversationErasePorts } from '../../privacy/subject-requests/erase-jobs.js';
 
 /** Erro com texto próprio para quem pediu (o tratador da API devolve como veio). */
@@ -29,26 +31,26 @@ const legalHoldError = () => new LegalHoldError('Há processo aberto ligado a es
 /**
  * Apaga a memória se nenhum processo aberto a segura. A da empresa ou de um assunto inteiro: não dá para separar a parte que o processo
  * alcança, então qualquer um a segura. Um item só: o que não veio de conversa sai; o que veio segue a pessoa da mensagem ou, sem achar de
- * quem é, a regra da empresa. Numa empresa só, confere e apaga na mesma transação; no inquilino inteiro, confere todas, e quem for registrar
- * um processo em qualquer delas espera o apagamento acabar.
+ * quem é, a regra da empresa. No inquilino inteiro, confere todas. Quem for registrar um processo
+ * em qualquer empresa conferida espera o apagamento acabar.
  */
-async function eraseMemoryUnlessHeld<T>(database: FastifyInstance['database'], input: Parameters<SofiaForgetExecutor>[0], companyId: string | undefined, erase: () => Promise<T>): Promise<T> {
+async function eraseMemoryUnlessHeld<T>(database: FastifyInstance['database'], input: Parameters<SofiaForgetExecutor>[0], companyId: string | undefined, erase: (whileLocked: WhileLocked) => Promise<T>): Promise<T> {
   const messageId = input.scope === 'memory_document' ? messageOfMemoryId(input.documentId ?? '') : undefined;
-  if (messageId === null) return erase();
+  if (messageId === null) return erase(withoutLock);
   if (companyId === undefined) {
-    return database.withTenantCompanyScope({ tenantId: input.tenantId }, async (tx) => {
+    return database.withTenantScopeThen({ tenantId: input.tenantId }, async (tx, hold) => {
       const companies = (await tx.execute(sql`SELECT id::text AS id FROM public.companies WHERE tenant_id = ${input.tenantId} ORDER BY id`)).rows.map((row) => ({ tenantId: input.tenantId, companyId: String(row.id) }));
       for (const scope of companies) await lockLegalHolds(tx, scope);
       for (const scope of companies) if (await database.withTenantScope(scope, (own) => companyHasLegalHold(own, scope))) throw legalHoldError();
-      return erase();
-    });
+      for (const scope of companies) await keepLegalHolds(hold, scope);
+    }, (_checked, whileLocked) => erase(whileLocked));
   }
   const scope = { tenantId: input.tenantId, companyId };
-  return database.withTenantScope(scope, async (tx) => {
+  return database.withTenantScopeThen(scope, async (tx, hold) => {
     const { people, held } = await holdReached(tx, scope, messageId === undefined ? [] : [{ id: messageId, messageIds: [messageId] }]);
     if (held || (people.length === 0 && await companyHasLegalHold(tx, scope))) throw legalHoldError();
-    return erase();
-  });
+    await keepLegalHolds(hold, scope);
+  }, (_checked, whileLocked) => erase(whileLocked));
 }
 
 type EraseBackends = Pick<FastifyInstance, 'aiMemory' | 'assets'>;
@@ -57,15 +59,15 @@ type EraseBackends = Pick<FastifyInstance, 'aiMemory' | 'assets'>;
 export function conversationErasePorts(app: EraseBackends): ConversationErasePorts {
   return {
     memoryEnabled: () => app.aiMemory.getConfig().enabled,
-    async forgetMemory({ scope, messageIds, customerId }) {
+    async forgetMemory({ scope, messageIds, customerId, whileLocked }) {
       if (!app.aiMemory.getConfig().enabled) return false;
-      await forgetMessageMemory(app.aiMemory, scope.tenantId, messageIds);
-      if (customerId !== undefined) for (const module of MEMORY_MODULES) await app.aiMemory.deleteWhere(module, { ...scope, metadata: { customerId } });
+      await forgetMessageMemory(app.aiMemory, scope.tenantId, messageIds, undefined, whileLocked);
+      if (customerId !== undefined) for (const module of MEMORY_MODULES) await whileLocked(() => app.aiMemory.deleteWhere(module, { ...scope, metadata: { customerId } }));
       return true;
     },
-    async removeFile({ scope, assetId, actorId, requestId }) {
+    async removeFile({ scope, assetId, actorId, requestId, whileLocked }) {
       try {
-        await app.assets.remove({ ...scope, id: assetId, actorId, requestId, forgetName: true });
+        await app.assets.remove({ ...scope, id: assetId, actorId, requestId, forgetName: true, whileLocked });
       } catch (error) {
         // Arquivo que não existe mais: nada a apagar.
         if (!(error instanceof AssetError && error.code === 'ASSET_NOT_FOUND')) throw error;
@@ -113,10 +115,10 @@ export function sofiaForgetExecutor(app: EraseBackends & Pick<FastifyInstance, '
     const wholeTenant = input.scope === 'tenant' || (input.companyId === undefined && input.explicitAllowTenantWide === true);
     const owner = { tenantId: input.tenantId, ...(wholeTenant ? {} : { companyId: input.companyId ?? TENANT_WIDE_MEMORY }) };
     const modules = input.module && (input.scope === 'module' || input.scope === 'memory_document') ? [input.module] : MEMORY_MODULES;
-    return eraseMemoryUnlessHeld(app.database, input, wholeTenant ? undefined : input.companyId, async () => {
+    return eraseMemoryUnlessHeld(app.database, input, wholeTenant ? undefined : input.companyId, async (whileLocked) => {
       let erasedItems = 0;
       for (const module of modules) {
-        erasedItems += await memory.deleteWhere(module, { ...owner, ...(input.scope === 'memory_document' && input.documentId ? { documentId: input.documentId } : {}) });
+        erasedItems += await whileLocked(() => memory.deleteWhere(module, { ...owner, ...(input.scope === 'memory_document' && input.documentId ? { documentId: input.documentId } : {}) }));
       }
       return { erasedItems };
     });

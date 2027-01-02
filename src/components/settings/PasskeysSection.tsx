@@ -19,6 +19,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { PasskeyApiClient, type PasskeySummary } from "@/services/auth/passkey-api-client";
 import { deviceWord, suggestPasskeyName } from "@/services/auth/passkey-names";
 import { PASSKEY_UNSUPPORTED, passkeyErrorMessage, passkeySupported, serverCodeOf } from "@/services/auth/passkey-errors";
+import { refreshSecondFactor } from "@/services/auth/second-factor-state";
 
 const LAST_METHOD =
   "Esta é a única forma de entrar na sua conta, por isso ela não foi removida. Adicione outra chave de acesso, ou crie uma senha por Esqueci minha senha na tela de entrada, e tente de novo.";
@@ -77,6 +78,7 @@ export function PasskeysSection({ onCodesCreated }: { onCodesCreated?: () => voi
     try {
       const { recoveryCodes, ...created } = await PasskeyApiClient.register(name.trim() || ((saved) => suggestPasskeyName(saved, (items ?? []).map((item) => item.name))));
       setItems((current) => [created, ...(current ?? [])]);
+      void refreshSecondFactor().catch(() => undefined);
       setName("");
       if (recoveryCodes?.length) {
         setCodes(recoveryCodes);

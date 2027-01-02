@@ -1,5 +1,6 @@
 import { BillingRepositoryFactory, BillingService, InMemoryBillingRepository, createBillingPlansFromEnv } from '../../billing/index.js';
 import { WorkspaceModuleAccessService, WorkspaceRecordsRepository } from '../../workspace-records/index.js';
+import { moduleAllowed } from '../engine/module-gate.js';
 
 import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/database.service.js';
@@ -14,14 +15,5 @@ export function workerModuleEnabled(config: ConfigService, database: DatabaseSer
     fallbackRepository: new InMemoryBillingRepository({ plans: createBillingPlansFromEnv(config.env) }),
   }));
   const modules = new WorkspaceModuleAccessService(new WorkspaceRecordsRepository(database), billing.features);
-  return async (scope, moduleId) => {
-    try {
-      await modules.assertEnabled({ tenantId: scope.tenantId, companyId: scope.companyId }, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      const status = (error as { statusCode?: unknown } | null)?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  };
+  return (scope, moduleId) => moduleAllowed(modules.assertEnabled({ tenantId: scope.tenantId, companyId: scope.companyId }, moduleId, { requireExternalReadiness: false }));
 }

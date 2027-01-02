@@ -1,4 +1,5 @@
 import { businessToday, instantOfLocalText, zonedInstant } from '../../../shared/src/business-date.js';
+import { lateDaysOf } from '../../../shared/src/finance.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
 import { ratioBp } from '../../../shared/src/report-compare.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
@@ -489,14 +490,14 @@ function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapsh
     }];
   });
   // F3-C4: parcelas a receber vencidas do razão (já filtradas pela visibilidade do perfil e pelo corte de
-  // vencida da lista de títulos). O vencimento é o DIA: FIX-O17B (T-O16-02/03) conta dias de calendário da empresa (hoje da empresa
-  // − dia do vencimento, no mínimo 1) e manda o dia puro em `dueDate`; `dueAt` é o início desse dia no fuso da empresa. Sem o
+  // vencida da lista de títulos). O vencimento é o DIA: FIX-O17B (T-O16-02/03) conta os dias de atraso até o hoje da empresa
+  // (`lateDaysOf`, a mesma conta da baixa e da cobrança; no mínimo 1) e manda o dia puro em `dueDate`; `dueAt` é o início desse dia no fuso da empresa. Sem o
   // "hoje" lido não há razão (o conjunto fica indisponível em `summary`), então nenhuma conta usa um dia inventado.
   const financeItems = (ledger?.overdueReceivables ?? []).flatMap((row): DashboardAttentionItem[] => {
     if (day === undefined) return [];
     const dueAt = zonedInstant(row.dueDate, 0, day.timeZone).toISOString();
     const value = reais(row.openCents);
-    const days = Math.max(1, calendarDaysBetween(row.dueDate, day.today));
+    const days = Math.max(1, lateDaysOf(row.dueDate, day.today));
     return [{
       id: `overdue_receivable:${row.installmentId}`, kind: 'overdue_receivable', severity: days >= 30 || row.openCents >= 1_000_000 ? 'critical' : days >= 7 || row.openCents >= 200_000 ? 'high' : 'medium',
       title: row.title.trim() || 'Recebível sem identificação',

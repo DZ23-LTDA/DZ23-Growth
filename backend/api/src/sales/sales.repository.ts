@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lte, notInArray, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { DEFAULT_COMMISSION_TAX_BASE, DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { DEFAULT_SALES_SETTINGS, SALES_CANCELLED_STATUSES } from '../../../shared/src/sales.js';
 import { versionOf } from '../database/row-version.js';
 import { escapeLikePattern } from '../search/search-text.js';
@@ -19,6 +20,7 @@ import {
   prepareSalesDocument,
   prepareSettings,
   salesSearchTokens,
+  shownPriceTaxMode,
 } from './sales-prepare.js';
 import { assertTransition } from './sales-state.js';
 import { canonicalQuantity } from './sales-totals.js';
@@ -135,6 +137,12 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
     return this.read(scope, tx, async (t) => (await this.load(t, checkScope(scope), id, false))?.doc ?? null);
   }
 
+  async getMany(scope: SalesScope, ids: readonly string[], tx?: DatabaseTransaction): Promise<Map<string, SalesDocument>> {
+    const wanted = [...new Set(ids.filter(isUuid).map((id) => id.toLowerCase()))];
+    if (wanted.length === 0) return new Map();
+    return this.read(scope, tx, async (t) => new Map((await this.loadMany(t, checkScope(scope), wanted, false)).map(({ doc }) => [doc.id, doc])));
+  }
+
   async lock(tx: DatabaseTransaction, scope: SalesScope, id: string): Promise<SalesDocument | null> {
     if (!isUuid(id)) return null;
     return (await this.load(tx, checkScope(scope), id, true))?.doc ?? null;
@@ -229,7 +237,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
     const current = isUuid(id) ? await this.load(tx, checked, id, true) : null;
     if (!current) throw new SalesError('SALES_DOCUMENT_NOT_FOUND');
     const prepared = mergeSalesPatch(current.doc, patch, current.legacySource);
-    const linesChanged = JSON.stringify(current.doc.items.map(({ id: _id, ...line }) => line)) !== JSON.stringify(prepared.items);
+    const linesChanged = JSON.stringify(current.doc.items.map(({ id: _id, ...line }) => line)) !== JSON.stringify(prepared.items.map(({ id: _id, ...line }) => line));
     const installmentsChanged = JSON.stringify(current.doc.installments) !== JSON.stringify(prepared.installments);
     if (linesChanged) {
       await guard(tx.delete(salesDocumentItems).where(and(byDocument(salesDocumentItems, checked, current.doc.id))));
@@ -287,6 +295,8 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
         defaultInstallments: row.defaultInstallments,
         defaultIntervalDays: row.defaultIntervalDays,
         quoteFooter: row.quoteFooter ?? undefined,
+        priceTaxMode: shownPriceTaxMode(row.priceTaxMode),
+        commissionTaxBase: row.commissionTaxBase === DEFAULT_COMMISSION_TAX_BASE ? undefined : row.commissionTaxBase,
       });
     });
   }
@@ -302,6 +312,8 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
       defaultInstallments: after.defaultInstallments,
       defaultIntervalDays: after.defaultIntervalDays,
       quoteFooter: after.quoteFooter ?? null,
+      priceTaxMode: after.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE,
+      commissionTaxBase: after.commissionTaxBase ?? DEFAULT_COMMISSION_TAX_BASE,
       updatedBy: actor,
     };
     await tx.insert(salesSettings)
@@ -311,24 +323,34 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
   }
 
   private async load(tx: DatabaseTransaction, scope: SalesScope, id: string, lock: boolean): Promise<DocumentMeta | null> {
+    return (await this.loadMany(tx, scope, [id.toLowerCase()], lock))[0] ?? null;
+  }
+
+  private async loadMany(tx: DatabaseTransaction, scope: SalesScope, ids: readonly string[], lock: boolean): Promise<DocumentMeta[]> {
     const query = tx.select(DOCUMENT_COLUMNS).from(salesDocuments)
       .where(and(
         eq(salesDocuments.tenantId, scope.tenantId),
         eq(salesDocuments.companyId, scope.companyId),
-        eq(salesDocuments.id, id.toLowerCase()),
+        inArray(salesDocuments.id, [...ids]),
         isNull(salesDocuments.deletedAt),
       ))
-      .limit(1);
-    const [row] = lock ? await query.for('update') : await query;
-    if (!row) return null;
+      .orderBy(asc(salesDocuments.id));
+    const rows = lock ? await query.for('update') : await query;
+    if (rows.length === 0) return [];
+    const found = rows.map((row) => row.id);
     const [items, installments] = await Promise.all([
-      tx.select().from(salesDocumentItems).where(and(byDocument(salesDocumentItems, scope, row.id))).orderBy(asc(salesDocumentItems.position)),
-      tx.select().from(salesDocumentInstallments).where(and(byDocument(salesDocumentInstallments, scope, row.id))).orderBy(asc(salesDocumentInstallments.number)),
+      tx.select().from(salesDocumentItems).where(byDocument(salesDocumentItems, scope, ...found)).orderBy(asc(salesDocumentItems.position)),
+      tx.select().from(salesDocumentInstallments).where(byDocument(salesDocumentInstallments, scope, ...found)).orderBy(asc(salesDocumentInstallments.number)),
     ]);
-    return {
-      doc: { ...headerFromRow(row), items: items.map(itemFromRow), installments: installments.map(installmentFromRow) },
+    const itemsOf = byDocumentId(items);
+    const installmentsOf = byDocumentId(installments);
+    return rows.map((row) => ({
+      doc: {
+        ...headerFromRow(row), items: (itemsOf.get(row.id) ?? []).map(itemFromRow),
+        installments: (installmentsOf.get(row.id) ?? []).map(installmentFromRow),
+      },
       legacySource: row.legacySource ?? undefined,
-    };
+    }));
   }
 
   private async insertLines(tx: DatabaseTransaction, scope: SalesScope, documentId: string, prepared: PreparedSalesDocument, actor: string, items: boolean, installments = true): Promise<void> {
@@ -391,8 +413,19 @@ async function guard<T>(operation: PromiseLike<T>): Promise<T> {
   }
 }
 
-function byDocument(table: typeof salesDocumentItems | typeof salesDocumentInstallments | typeof salesDocumentEvents, scope: SalesScope, documentId: string) {
-  return and(eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), eq(table.documentId, documentId));
+/** As linhas de cada documento, na ordem em que vieram. */
+function byDocumentId<Row extends { documentId: string }>(rows: readonly Row[]): Map<string, Row[]> {
+  const grouped = new Map<string, Row[]>();
+  for (const row of rows) {
+    const list = grouped.get(row.documentId);
+    if (list) list.push(row);
+    else grouped.set(row.documentId, [row]);
+  }
+  return grouped;
+}
+
+function byDocument(table: typeof salesDocumentItems | typeof salesDocumentInstallments | typeof salesDocumentEvents, scope: SalesScope, ...documentIds: string[]) {
+  return and(eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), inArray(table.documentId, documentIds));
 }
 
 /** Colunas que a alteração regrava (as fixas — tipo, número, origem, criação — ficam de fora). */
@@ -413,6 +446,8 @@ function headerColumns(doc: PreparedSalesDocument) {
     discount: centsToDecimal(doc.totals.discountCents),
     freight: centsToDecimal(doc.totals.freightCents),
     otherCosts: centsToDecimal(doc.totals.otherCostsCents),
+    taxesOnTopCents: doc.totals.taxesOnTopCents ?? 0,
+    priceTaxMode: doc.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE,
     total: centsToDecimal(doc.totals.totalCents),
     notes: doc.notes ?? null,
     internalNotes: doc.internalNotes ?? null,
@@ -429,6 +464,7 @@ function headerColumns(doc: PreparedSalesDocument) {
 
 function itemColumns(scope: SalesScope, documentId: string, item: PreparedSalesItem, index: number, actor: string) {
   return {
+    ...(item.id ? { id: item.id } : {}),
     tenantId: scope.tenantId,
     companyId: scope.companyId,
     documentId,
@@ -453,6 +489,7 @@ function headerFromRow(row: SalesDocumentRow & { version: string }): Omit<SalesD
     discountCents: toCents(row.discount),
     freightCents: toCents(row.freight),
     otherCostsCents: toCents(row.otherCosts),
+    ...(row.taxesOnTopCents !== 0 ? { taxesOnTopCents: row.taxesOnTopCents } : {}),
     totalCents: toCents(row.total),
   };
   return defined<Omit<SalesDocument, 'items' | 'installments'>>({
@@ -487,6 +524,7 @@ function headerFromRow(row: SalesDocumentRow & { version: string }): Omit<SalesD
     contractId: row.contractId,
     ownerId: row.ownerId,
     approvedDiscountBy: row.approvedDiscountBy,
+    priceTaxMode: shownPriceTaxMode(row.priceTaxMode),
     isDemo: row.isDemo,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

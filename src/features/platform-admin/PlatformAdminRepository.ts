@@ -29,8 +29,12 @@ import type {
   PlatformSystemHealth,
   PlatformSecondFactorRequest,
   PlatformSecondFactorResolution,
+  PlatformStoppedQueue,
+  PlatformStoppedQueueName,
+  PlatformStoppedRetry,
   PlatformSettings,
   PlatformTenant,
+  PlatformUnknownRefunds,
   PlatformUnreleasedPayments,
   PlatformUser,
   PlatformWebhook,
@@ -59,7 +63,11 @@ export interface PlatformAdminRepository {
   listWebhooks(): Promise<PlatformWebhook[]>;
   retryWebhook(id: string): Promise<{ ok: boolean; reason?: string }>;
   listUnreleasedPayments(page: number): Promise<PlatformUnreleasedPayments>;
+  listUnknownRefunds(): Promise<PlatformUnknownRefunds>;
+  closeUnknownRefund(id: string, reason: string): Promise<{ id: string }>;
   closeUnreleasedPayment(id: string, closure: PlatformPaymentClosure): Promise<{ id: string; outcome: PlatformPaymentClosure["outcome"] }>;
+  listStoppedWork(query: { queue?: PlatformStoppedQueueName; page: number; pageSize: number }): Promise<PlatformStoppedQueue[]>;
+  retryStoppedWork(queue: PlatformStoppedQueueName, id: string): Promise<PlatformStoppedRetry>;
   listServices(): Promise<PlatformServiceHealth[]>;
   getSystemHealth(): Promise<PlatformSystemHealth>;
   listAudit(filter?: { from?: string; module?: string }): Promise<PlatformAuditEvent[]>;
@@ -125,9 +133,18 @@ export class RestPlatformAdminRepository implements PlatformAdminRepository {
   }
   async listWebhooks() { return this.get<PlatformWebhook[]>("/webhooks"); }
   async retryWebhook(id: string) { return this.post<{ ok: boolean; reason?: string }>(`/webhooks/${id}/retry`, {}); }
+  async listUnknownRefunds() { return this.get<PlatformUnknownRefunds>("/unknown-refunds"); }
+  async closeUnknownRefund(id: string, reason: string) { return this.post<{ id: string }>(`/unknown-refunds/${encodeURIComponent(id)}/close`, { reason }); }
   async listUnreleasedPayments(page: number) { return this.get<PlatformUnreleasedPayments>(`/unreleased-payments?page=${page}`); }
   async closeUnreleasedPayment(id: string, closure: PlatformPaymentClosure) {
     return this.post<{ id: string; outcome: PlatformPaymentClosure["outcome"] }>(`/unreleased-payments/${encodeURIComponent(id)}/close`, closure);
+  }
+  async listStoppedWork(query: { queue?: PlatformStoppedQueueName; page: number; pageSize: number }) {
+    const params = new URLSearchParams({ ...(query.queue ? { queue: query.queue } : {}), page: String(query.page), pageSize: String(query.pageSize) });
+    return this.get<PlatformStoppedQueue[]>(`/stopped?${params.toString()}`);
+  }
+  async retryStoppedWork(queue: PlatformStoppedQueueName, id: string) {
+    return this.post<PlatformStoppedRetry>(`/stopped/${queue}/${encodeURIComponent(id)}/retry`, {});
   }
   async listServices() { return this.get<PlatformServiceHealth[]>("/services"); }
   async getSystemHealth() { return this.get<PlatformSystemHealth>("/health"); }

@@ -1,9 +1,11 @@
 import { ZodError } from 'zod';
+import { databaseFailure } from '../database/transient-error.js';
 import { RequestSecurityContextError } from '../security/index.js';
 import { sanitizeErrorText } from './log-error-serializer.js';
 import { maskStructured } from './sensitive-text.js';
 
 import type { FastifyError } from 'fastify';
+import type { DatabaseFailure } from '../database/transient-error.js';
 
 export type NormalizedError = {
   statusCode: number;
@@ -52,6 +54,19 @@ function normalize(error: unknown): NormalizedError {
       code: 'VALIDATION_ERROR',
       message: 'Request validation failed.',
       details: { issues: error.issues },
+    };
+  }
+
+  const gaveUp = databaseGaveUp(error);
+  if (gaveUp) {
+    return {
+      statusCode: 503,
+      ...(gaveUp === 'ocupado'
+        ? { code: 'DATABASE_BUSY', message: 'O sistema demorou mais do que devia e o pedido não foi concluído. Espere um instante e tente de novo.' }
+        // A conexão pode ter caído na hora da confirmação: a resposta não promete que nada foi gravado.
+        : { code: 'REQUEST_INTERRUPTED', message: 'O pedido foi interrompido antes de terminar. Tente de novo; se ele já aparecer na lista, não precisa repetir.' }),
+      details: {},
+      headers: { 'Retry-After': '5' },
     };
   }
 
@@ -104,6 +119,16 @@ function normalize(error: unknown): NormalizedError {
     message: 'Internal server error.',
     details: {},
   };
+}
+
+/** Só o erro do próprio banco. O do produto, que já tem situação e texto, continua como veio, mesmo com o do banco na causa. */
+function databaseGaveUp(error: unknown): DatabaseFailure | null {
+  let current = error as { statusCode?: unknown; cause?: unknown } | null | undefined;
+  for (let depth = 0; current && typeof current === 'object' && depth < 5; depth += 1) {
+    if (current.statusCode !== undefined) return null;
+    current = current.cause as typeof current;
+  }
+  return databaseFailure(error);
 }
 
 function detailsOf(error: unknown): Record<string, unknown> {

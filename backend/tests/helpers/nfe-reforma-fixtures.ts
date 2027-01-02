@@ -7,7 +7,7 @@ import type { AcquisitionCreditPolicy } from '../../shared/src/acquisition-credi
  * `vItem` e `vNFTot`; NT 2026.005: `gTribSN`). Só dado inventado; os valores dos impostos vêm prontos, como numa nota de verdade.
  */
 export interface NotaItem {
-  code: string; gtin?: string | undefined; qty?: string; vProd: string; vDesc?: string; vFrete?: string; vICMS?: string; vPIS?: string; vCOFINS?: string; vIPI?: string; vICMSST?: string;
+  code: string; gtin?: string; ncm?: string | undefined; qty?: string; vProd: string; vDesc?: string; vFrete?: string; vICMS?: string; vPIS?: string; vCOFINS?: string; vIPI?: string; vICMSST?: string;
   vCBS?: string; vIBS?: string; vIS?: string; monoCBS?: string; monoIBS?: string; simplesCBS?: string; simplesIBS?: string; transicao408?: boolean; vItem?: string | undefined;
   rastro?: Array<{ code: string; qty: string; dVal: string }>;
 }
@@ -29,7 +29,7 @@ function reformaDoItem(item: NotaItem): string {
 }
 
 export function notaXml(nota: Nota): Uint8Array {
-  const itens = nota.itens.map((item, index) => `<det nItem="${index + 1}"><prod><cProd>${item.code}</cProd><cEAN>${item.gtin ?? 'SEM GTIN'}</cEAN><xProd>${item.code} SINTETICO</xProd><uCom>UN</uCom><qCom>${item.qty ?? '10.0000'}</qCom><vUnCom>1.00</vUnCom>${tag('vProd', item.vProd)}${tag('vFrete', item.vFrete)}${tag('vDesc', item.vDesc)}${(item.rastro ?? []).map((lot) => `<rastro><nLote>${lot.code}</nLote><qLote>${lot.qty}</qLote><dFab>2026-12-01</dFab><dVal>${lot.dVal}</dVal></rastro>`).join('')}</prod>
+  const itens = nota.itens.map((item, index) => `<det nItem="${index + 1}"><prod><cProd>${item.code}</cProd><cEAN>${item.gtin ?? 'SEM GTIN'}</cEAN><xProd>${item.code} SINTETICO</xProd>${tag('NCM', item.ncm)}<uCom>UN</uCom><qCom>${item.qty ?? '10.0000'}</qCom><vUnCom>1.00</vUnCom>${tag('vProd', item.vProd)}${tag('vFrete', item.vFrete)}${tag('vDesc', item.vDesc)}${(item.rastro ?? []).map((lot) => `<rastro><nLote>${lot.code}</nLote><qLote>${lot.qty}</qLote><dFab>2026-12-01</dFab><dVal>${lot.dVal}</dVal></rastro>`).join('')}</prod>
 <imposto>${item.vICMSST === undefined ? `<ICMS><ICMS00><orig>0</orig><CST>00</CST><vICMS>${item.vICMS ?? '0.00'}</vICMS></ICMS00></ICMS>` : `<ICMS><ICMS10><orig>0</orig><CST>10</CST><vICMS>${item.vICMS ?? '0.00'}</vICMS><vICMSST>${item.vICMSST}</vICMSST></ICMS10></ICMS>`}${item.vIPI === undefined ? '' : `<IPI><cEnq>999</cEnq><IPITrib><CST>50</CST><vIPI>${item.vIPI}</vIPI></IPITrib></IPI>`}${item.vPIS === undefined ? '' : `<PIS><PISAliq><CST>01</CST><vPIS>${item.vPIS}</vPIS></PISAliq></PIS>`}${item.vCOFINS === undefined ? '' : `<COFINS><COFINSAliq><CST>01</CST><vCOFINS>${item.vCOFINS}</vCOFINS></COFINSAliq></COFINS>`}${reformaDoItem(item)}</imposto>${tag('vItem', item.vItem)}</det>`).join('\n');
   const t = nota.totais;
   const ibscbs = t.vCBS === undefined && t.monoCBS === undefined ? '' : `<IBSCBSTot><vBCIBSCBS>1.00</vBCIBSCBS>${t.vCBS === undefined ? '' : `<gIBS><gIBSUF><vIBSUF>0.00</vIBSUF></gIBSUF><gIBSMun><vIBSMun>0.00</vIBSMun></gIBSMun>${tag('vIBS', t.vIBS)}</gIBS><gCBS>${tag('vCBS', t.vCBS)}</gCBS>`}${t.monoCBS === undefined ? '' : `<gMono><vIBSMono>${t.monoIBS}</vIBSMono><vCBSMono>${t.monoCBS}</vCBSMono><vIBSMonoReten>0.00</vIBSMonoReten><vCBSMonoReten>0.00</vCBSMonoReten><vIBSMonoRet>0.00</vIBSMonoRet><vCBSMonoRet>0.00</vCBSMonoRet></gMono>`}</IBSCBSTot>`;

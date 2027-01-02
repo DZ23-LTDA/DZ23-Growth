@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { extractText } from 'unpdf';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -51,6 +52,8 @@ function semear(companyId: string, linhas: number, nome = (i: number) => `Client
 
 /** Páginas lidas pelo relatório (a exportação na hora acima do limite recusa já na primeira página). */
 let paginasLidas = 0;
+/** Avisos do período que o relatório devolve. */
+let avisos: string[] = [];
 
 const RELATORIO: LibraryReport<z.infer<typeof filtros>, Linha> = {
   key: 'sintetico_vendas', title: 'Vendas SINTETICO', module: 'crm',
@@ -70,7 +73,7 @@ const RELATORIO: LibraryReport<z.infer<typeof filtros>, Linha> = {
       ],
       rows: todas.slice(inicio, inicio + f.pageSize), page: { page: f.page, pageSize: f.pageSize, total: todas.length },
       totals: { valor: total }, reconciliation: [{ label: 'Total × fonte SINTETICA', reportCents: total, sourceCents: total, differenceCents: 0, source: 'tabela_sintetica' }],
-      metrics: ['sintetico_valor'], limitations: ['Dados SINTETICOS.'],
+      metrics: ['sintetico_valor'], limitations: ['Dados SINTETICOS.'], notices: avisos,
     }, lookup);
   },
 };
@@ -209,6 +212,23 @@ describe('F6-D2: exportação na hora (CSV e XLSX)', () => {
     const texto = Buffer.from(out.file.body).toString('utf8');
     expect(texto).toContain('Titular anonimizado;10,00;10/12/2026');
     expect(texto).not.toMatch(/Maria|CPF|\d{3}\.\d{3}\.\d{3}-\d{2}/u);
+  });
+
+  it('o aviso do período vai no CSV e no PDF; sem aviso, nenhum deles o menciona', async () => {
+    semear(A.companyId, 2);
+    const { service, ctx } = montar();
+    const read = async (format: 'csv' | 'pdf') => {
+      const { body } = (await service.exportNow(ctx(escopo('dono')), { kind: 'biblioteca', reportKey: 'sintetico_vendas' }, DEZEMBRO, format)).file;
+      return (format === 'csv' ? Buffer.from(body).toString('utf8') : (await extractText(new Uint8Array(body), { mergePages: true })).text).replace(/\s+/gu, ' ');
+    };
+    const text = 'O faturamento passou a incluir R$ 100,00 em 11/2026 (1 venda).';
+    avisos = [text];
+    try {
+      for (const format of ['csv', 'pdf'] as const) expect(await read(format), format).toContain(`Aviso: ${text}`);
+    } finally {
+      avisos = [];
+    }
+    for (const format of ['csv', 'pdf'] as const) expect(await read(format), format).not.toContain('Aviso:');
   });
 
   it('o arquivo traz a conferência e as limitações no rodapé (dinheiro sem ponto flutuante)', async () => {

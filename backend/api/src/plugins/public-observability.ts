@@ -2,6 +2,7 @@ import { accessFirst, requireAccess } from '../access-control/require-access.js'
 import { z } from 'zod';
 import { and, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { listPageQuerySchema, pageOf, rowWindow } from '../core/list-page.js';
 
 import {
   DrizzleObservabilityRepository,
@@ -69,7 +70,9 @@ export async function registerPublicObservabilityRoutes(
 
   app.get('/api/observability/incidents', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
-    return successResponse((await service.listIncidents(scope)).map(view), request.id);
+    const page = listPageQuerySchema.parse(request.query);
+    const { items, meta } = pageOf(await service.listIncidents(scope, rowWindow(page)), page);
+    return successResponse(items.map(view), request.id, meta);
   });
 
   app.post('/api/observability/incidents', { config: rateLimit }, async (request) => {
@@ -203,13 +206,8 @@ export async function registerPublicObservabilityRoutes(
     const conversationUsage = conversationUsageRows[0] ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCostUsdMicros: 0, metered: 0, costReported: 0 };
     const executionUsage = executionUsageRows[0] ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCostUsdMicros: 0, metered: 0, costReported: 0 };
     const evaluations = evaluationRows[0] ?? { total: 0, positive: 0, negative: 0 };
-    const userUsage = await Promise.all(userUsageRows.map(async (row) => {
-      const user = await app.users.getUserById(row.actorId);
-      return {
-        ...row,
-        actorName: user?.profile.displayName ?? actorLabel(row.actorId),
-      };
-    }));
+    const people = await app.users.getUsersByIds(userUsageRows.map((row) => row.actorId));
+    const userUsage = userUsageRows.map((row) => ({ ...row, actorName: people.get(row.actorId)?.profile.displayName ?? actorLabel(row.actorId) }));
     const usage = {
       inputTokens: conversationUsage.inputTokens + executionUsage.inputTokens,
       outputTokens: conversationUsage.outputTokens + executionUsage.outputTokens,

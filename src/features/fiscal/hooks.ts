@@ -11,6 +11,7 @@ import {
   getCertificateStatus,
   getFiscalModels,
   getReceivedCounters,
+  getAuthorityDivergences,
   getSalesWithoutDocument,
   listEstablishments,
   listFiscalDocuments,
@@ -23,7 +24,10 @@ import { fiscalKeys } from "./keys";
 import { fiscalSetupLink } from "./paths";
 import { listReceivedAlerts } from "./received/api";
 import { receivedKeys } from "./received/keys";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { listAutoIssuePendings } from "./settings/api";
+import { BUYERS_SUMMARY, useBuyersToIdentify } from "./buyers/api";
+import { YEAR_END_SUMMARY, useYearEndPending } from "./year-end/hooks";
 
 /** Empresa ativa (chave do cache). Fora do provedor (testes isolados) vale "". */
 export function useFiscalCompanyId(): string {
@@ -185,12 +189,25 @@ function useReceivedDeadlineAlertCount(enabled: boolean) {
   });
 }
 
-/** F4-PEND-SRV: vendas confirmadas sem nota viva (total e as primeiras), para o aviso do sino. */
-function useSalesWithoutDocument(enabled: boolean) {
+/** F4-PEND-SRV: vendas confirmadas sem nota viva (total e as primeiras), para o aviso do sino; `from` = só as desta data em diante. */
+function useSalesWithoutDocument(enabled: boolean, from: string | null) {
   const companyId = useFiscalCompanyId();
   return useQuery({
-    queryKey: fiscalKeys.salesWithoutDocument(companyId),
-    queryFn: getSalesWithoutDocument,
+    queryKey: fiscalKeys.salesWithoutDocument(companyId, from),
+    queryFn: () => getSalesWithoutDocument(from),
+    placeholderData: keepWithinCompany(companyId),
+    staleTime: 60_000,
+    retry: false,
+    enabled: enabled && companyId !== "",
+  });
+}
+
+/** F4-102: notas com valor da autoridade diferente do DZ23, sem conferência. */
+function useAuthorityDivergences(enabled: boolean) {
+  const companyId = useFiscalCompanyId();
+  return useQuery({
+    queryKey: fiscalKeys.authorityDivergences(companyId),
+    queryFn: getAuthorityDivergences,
     placeholderData: keepWithinCompany(companyId),
     staleTime: 60_000,
     retry: false,
@@ -223,11 +240,18 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
   const canReceived = options.enabled && can("fiscal_received", "view");
   const canSetup = options.enabled && can("fiscal_setup", "view");
   const companyId = useFiscalCompanyId();
+  const zone = useCompanyZone();
   const notes = useFiscalDocuments(COUNTERS_ONLY, { enabled: canNotes });
   const received = useReceivedCounters(canReceived);
   const deadlines = useReceivedDeadlineAlertCount(canReceived);
   const autoIssue = useAutoIssuePendingProbe(canNotes);
-  const sales = useSalesWithoutDocument(canNotes);
+  // R27-AVISO: antes da virada, o aviso dela já conta as vendas sem nota (o geral nem é pedido); depois, o geral conta só as novas.
+  const yearEnd = useYearEndPending(YEAR_END_SUMMARY, { enabled: canNotes });
+  const buyers = useBuyersToIdentify(BUYERS_SUMMARY, { enabled: canNotes });
+  const yearEndNotice = yearEnd.data?.notify ? yearEnd.data : null;
+  const canSales = canNotes && !yearEnd.isPending && yearEndNotice?.phase !== "antes_da_virada";
+  const sales = useSalesWithoutDocument(canSales, yearEndNotice?.startsOn ?? null);
+  const divergences = useAuthorityDivergences(canNotes);
   const establishments = useFiscalEstablishments(canSetup);
   const active = (establishments.data ?? []).filter((item) => item.active);
   const certificates = useQueries({
@@ -248,7 +272,12 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
     autoIssuePending: autoIssue.data && !autoIssue.data.restricted && autoIssue.data.items.length > 0
       ? { establishmentId: commonEstablishment(autoIssue.data.items), count: autoIssue.data.count }
       : null,
+    autoIssueDelayedSince: autoIssue.data?.delayedSince ?? null,
+    zone,
     salesWithoutDocument: sales.data ?? null,
+    yearEnd: yearEnd.data ?? null,
+    buyers: buyers.data ?? null,
+    authorityDivergences: divergences.data ?? null,
     certificates: active.flatMap((item, index) => {
       const status = certificates[index]?.data;
       return status ? [{ establishmentId: item.id, name: item.name, status }] : [];
@@ -258,13 +287,18 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
     ...(canNotes && notes.isError ? ["notas"] : []),
     ...(canReceived && received.isError ? ["notas recebidas"] : []),
     ...(canNotes && autoIssue.isError ? ["emissão automática"] : []),
-    ...(canNotes && sales.isError ? ["vendas sem nota"] : []),
+    ...((canSales && sales.isError) || (canNotes && yearEnd.isError) ? ["vendas sem nota"] : []),
+    ...(canNotes && buyers.isError ? ["clientes sem tipo de comprador"] : []),
+    ...(canNotes && divergences.isError ? ["valor da nota"] : []),
     ...(canSetup && (establishments.isError || certificates.some((query) => query.isError)) ? ["certificado"] : []),
   ];
   const pending = (canNotes && notes.isPending && notes.fetchStatus !== "idle")
     || (canReceived && received.isPending && received.fetchStatus !== "idle")
     || (canNotes && autoIssue.isPending && autoIssue.fetchStatus !== "idle")
-    || (canNotes && sales.isPending && sales.fetchStatus !== "idle")
+    || (canNotes && yearEnd.isPending && yearEnd.fetchStatus !== "idle")
+    || (canNotes && buyers.isPending && buyers.fetchStatus !== "idle")
+    || (canSales && sales.isPending && sales.fetchStatus !== "idle")
+    || (canNotes && divergences.isPending && divergences.fetchStatus !== "idle")
     || (canSetup && establishments.isPending && establishments.fetchStatus !== "idle")
     || certificates.some((query) => query.isPending && query.fetchStatus !== "idle");
   return {
@@ -276,7 +310,10 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
       if (canReceived) void received.refetch();
       if (canReceived) void deadlines.refetch();
       if (canNotes) void autoIssue.refetch();
-      if (canNotes) void sales.refetch();
+      if (canNotes) void yearEnd.refetch();
+      if (canNotes) void buyers.refetch();
+      if (canSales) void sales.refetch();
+      if (canNotes) void divergences.refetch();
       if (canSetup) {
         void establishments.refetch();
         certificates.forEach((query) => void query.refetch());

@@ -31,7 +31,7 @@ export function manualIdentificationOf(origin: FiscalOriginSnapshot): ManualIden
 }
 
 /** Embrulha o leitor da origem manual: acrescenta a identificação lida do cadastro (pessoa e produtos). */
-export function withManualIdentification(base: FiscalOriginReader, sources: Pick<FiscalOriginSources, 'party' | 'product'>): FiscalOriginReader {
+export function withManualIdentification(base: FiscalOriginReader, sources: Pick<FiscalOriginSources, 'party' | 'products'>): FiscalOriginReader {
   return {
     async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
       const snapshot = await base.read(tx, scope, origin, actor);
@@ -43,8 +43,9 @@ export function withManualIdentification(base: FiscalOriginReader, sources: Pick
       if (snapshot.recipientPartyId && actor.reachesParty && !(party && actor.reachesParty(party))) throw originNotFound('A pessoa do destinatário');
       const itens: IdentificationParts['itens'] = [];
       const nationalTaxCodes: ManualIdentificationPayload['nationalTaxCodes'] = [];
+      const products = await sources.products(tx, scope, payload.items.flatMap((item) => item.productId ?? []));
       for (const item of payload.items) {
-        const product = item.productId ? await sources.product(tx, scope, item.productId) : null;
+        const product = (item.productId ? products.get(item.productId) : undefined) ?? null;
         if (product?.sku && product.unit) itens.push({ itemId: item.itemId, codigo: product.sku, unidade: product.unit, gtin: product.gtin ?? null });
         nationalTaxCodes.push({ itemId: item.itemId, nationalTaxCode: ctribnacOf(product) });
       }

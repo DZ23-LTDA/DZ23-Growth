@@ -98,6 +98,31 @@ async function apiError(promise: Promise<unknown>): Promise<CreditApiError | Cre
   throw new Error('esperava erro');
 }
 
+describe('consulta já paga com o banco ocupado', () => {
+  const ocupado = () => Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+  const falhando = async (vezes: number) => {
+    const provider = fakeProvider();
+    const montagem = await setup({ provider });
+    const gravar = montagem.store.insert.bind(montagem.store);
+    let faltam = vezes;
+    montagem.store.insert = async (...args) => { if (faltam > 0) { faltam -= 1; throw ocupado(); } return gravar(...args); };
+    return { ...montagem, provider };
+  };
+
+  it('insiste em gravar sem consultar de novo', async () => {
+    const { service, context, party, provider, events } = await falhando(2);
+    expect(await service.request(context(), party.id, { confirmCost: true, idempotencyKey: 'chave-paga-insiste' })).toMatchObject({ reused: false });
+    expect([provider.calls, events.length]).toEqual([1, 1]);
+  });
+
+  it('se não der, diz que foi cobrada e pede para não repetir', async () => {
+    const { service, context, party, provider } = await falhando(9);
+    const erro = await apiError(service.request(context(), party.id, { confirmCost: true, idempotencyKey: 'chave-paga-desiste' }));
+    expect(erro).toMatchObject({ statusCode: 503, code: 'CREDIT_CHECK_NOT_RECORDED', message: expect.stringContaining('Não consulte de novo') });
+    expect(provider.calls).toBe(1);
+  });
+});
+
 describe('regra de recomendação (DZ23, sem provedor)', () => {
   it('aprovar só sem restrição e com score de 500 para cima; dado que falta nunca aprova', () => {
     expect(assessCredit({ score: 820, negativeCount: 0, protestCount: 0, lawsuitCount: 0, bankruptcy: false })).toEqual({ riskBand: 'baixo', recommendation: 'aprovar' });

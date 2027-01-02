@@ -23,6 +23,7 @@ export type BillingEventType =
   | 'public_checkout_session_created'
   | 'tenant_subscription_provisioned'
   | 'onboarding_completed'
+  | 'subscription_unknown_at_provider'
   | 'portal_session_created'
   | 'plan_changed'
   | 'payment_reconciled'

@@ -13,7 +13,8 @@
  *        imposto{ICMS{ICMSxx|ICMSSNxxx}, IPI{cEnq, IPITrib|IPINT}, ICMSUFDest, PIS{PISAliq|PISNT|PISOutr}, COFINS{...}, IBSCBS{CST, cClassTrib, gIBSCBS}}
  *   total: ICMSTot{vBC, vICMS, vICMSDeson, vFCPUFDest, vICMSUFDest, vICMSUFRemet, vFCP, vBCST, vST, vFCPST, vFCPSTRet,
  *        vProd, vFrete, vSeg, vDesc, vII, vIPI, vIPIDevol, vPIS, vCOFINS, vOutro, vNF}, IBSCBSTot{vBCIBSCBS, gIBS, gCBS}
- *   transp: modFrete · pag: detPag[{indPag, tPag, xPag, vPag_cents, card{tpIntegra}}] · infAdic: infCpl
+ *   R27: det[].vItem_cents, total.vNFTot_cents, pag.vTroco_cents; vUnCom_dec no lugar de vUnCom_cents; sem PIS e COFINS quando extintos
+ *   transp: modFrete · pag: detPag[{indPag, tPag, xPag, vPag_cents, card{tpIntegra, CNPJ, cAut}}] · infAdic: infCpl
  */
 import { NFE_FOREIGN_CITY } from '../../../translation/nfe-view.js';
 import type { NfeAddressView, NfeIbsCbsRateView, NfeItemView, NfeView } from '../../../translation/nfe-view.js';
@@ -61,6 +62,8 @@ function icmsGroup(item: NfeItemView): Json {
       return { ICMSSN102: { orig: icms.orig, CSOSN: icms.code } };
     case 'ICMSSN500':
       return { ICMSSN500: { orig: icms.orig, CSOSN: icms.code } };
+    case 'ICMSSN900':
+      return { ICMSSN900: { orig: icms.orig, CSOSN: icms.code } };
     case 'ICMS10':
       return { ICMS10: { orig: icms.orig, CST: icms.code, modBC: '3', vBC_cents: icms.baseCents, pICMS_ppm: icms.ratePpm, vICMS_cents: icms.valueCents, ...fcp,
         ...stGroup(icms) } };
@@ -81,7 +84,7 @@ function stGroup(icms: NfeItemView['icms']): Json {
     vICMSST_cents: st.valueCents });
 }
 
-function pisCofins(view: NfeItemView['pis'], tax: 'PIS' | 'COFINS'): Json {
+function pisCofins(view: NonNullable<NfeItemView['pis']>, tax: 'PIS' | 'COFINS'): Json {
   const rate = tax === 'PIS' ? 'pPIS_ppm' : 'pCOFINS_ppm';
   const value = tax === 'PIS' ? 'vPIS_cents' : 'vCOFINS_cents';
   if (view.group === 'NT') return { [`${tax}NT`]: { CST: view.cst } };
@@ -109,7 +112,7 @@ function ibsCbs(view: NonNullable<NfeItemView['ibsCbs']>): Json {
 }
 
 function detOf(item: NfeItemView): Json {
-  const imposto: Json = { ICMS: icmsGroup(item) };
+  const imposto: Json = { ...(item.approximateTaxCents !== null ? { vTotTrib_cents: item.approximateTaxCents } : {}), ICMS: icmsGroup(item) };
   // ONB-T13: IPI{cEnq, IPITrib{CST, vBC, pIPI, vIPI} | IPINT{CST}} (MOC 7.0 Anexo I, grupo O).
   if (item.ipi) {
     const ipi = item.ipi;
@@ -125,26 +128,32 @@ function detOf(item: NfeItemView): Json {
       vICMSUFRemet_cents: 0,
     });
   }
-  imposto.PIS = pisCofins(item.pis, 'PIS');
-  imposto.COFINS = pisCofins(item.cofins, 'COFINS');
+  if (item.pis) imposto.PIS = pisCofins(item.pis, 'PIS');
+  if (item.cofins) imposto.COFINS = pisCofins(item.cofins, 'COFINS');
   if (item.ibsCbs) imposto.IBSCBS = ibsCbs(item.ibsCbs);
   return {
     nItem: item.number,
     prod: compact({
-      cProd: item.code, cEAN: item.gtin ?? NO_GTIN, xProd: item.description, NCM: item.ncm, CEST: item.cest, cBenef: item.cBenef, CFOP: item.cfop,
-      uCom: item.unit, qCom_dec: item.quantityDec, vUnCom_cents: item.unitCents, vProd_cents: item.grossCents, cEANTrib: item.gtin ?? NO_GTIN,
-      uTrib: item.unit, qTrib_dec: item.quantityDec, vUnTrib_cents: item.unitCents,
+      cProd: item.code, cEAN: item.gtin ?? NO_GTIN, xProd: item.description, NCM: item.ncm, CEST: item.cest, cBenef: item.cBenef, CFOP: item.cfop, cAtivSN: item.simplesActivity,
+      uCom: item.unit, qCom_dec: item.quantityDec, ...unitPrice(item, 'vUnCom'), vProd_cents: item.grossCents, cEANTrib: item.gtin ?? NO_GTIN,
+      uTrib: item.unit, qTrib_dec: item.quantityDec, ...unitPrice(item, 'vUnTrib'),
       vFrete_cents: item.freightCents || undefined, vSeg_cents: item.insuranceCents || undefined, vDesc_cents: item.discountCents || undefined,
       vOutro_cents: item.otherCents || undefined, indTot: '1',
     }),
     imposto,
+    ...(item.totalCents !== null ? { vItem_cents: item.totalCents } : {}),
   };
+}
+
+/** Centavo ou decimal, nunca os dois (o contrato aceita exatamente um). */
+function unitPrice(item: NfeItemView, tag: 'vUnCom' | 'vUnTrib'): Json {
+  return item.unitDec === null ? { [`${tag}_cents`]: item.unitCents } : { [`${tag}_dec`]: item.unitDec };
 }
 
 /** Visão da NF-e/NFC-e → `{ emitente, documento }` do envelope v2. */
 export function renderNfeForOpenNotas(view: NfeView): { emitente: Json; documento: Json } {
   const emitente = compact({
-    CNPJ: view.emitter.cnpj, xNome: view.emitter.name, IE: view.emitter.stateRegistration, IM: view.emitter.municipalRegistration, CRT: view.emitter.crt,
+    CNPJ: view.emitter.cnpj, xNome: view.emitter.name, IE: view.emitter.stateRegistration, IM: view.emitter.municipalRegistration, CRT: view.emitter.crt, tpRegimeIBSCBS: view.emitter.tpRegimeIbsCbs,
     enderEmit: address(view.emitter.address),
   });
   const ide = compact({
@@ -182,12 +191,15 @@ export function renderNfeForOpenNotas(view: NfeView): { emitente: Json; document
       },
       gCBS: { vDif_cents: 0, vDevTrib_cents: 0, vCBS_cents: totals.ibsCbs.cbsCents },
     } : undefined,
+    vNFTot_cents: totals.payableCents ?? undefined,
   });
   documento.transp = { modFrete: view.modFrete };
   documento.pag = {
     detPag: view.payments.map((payment) => compact({
-      indPag: payment.indPag, tPag: payment.tPag, xPag: payment.xPag, vPag_cents: payment.valorCents, card: payment.card ? { tpIntegra: '2' } : undefined,
+      indPag: payment.indPag, tPag: payment.tPag, xPag: payment.xPag, vPag_cents: payment.valorCents,
+      card: payment.integration ? { tpIntegra: '1', CNPJ: payment.integration.cnpj, cAut: payment.integration.autorizacao } : payment.card ? { tpIntegra: '2' } : undefined,
     })),
+    ...(view.changeCents !== null ? { vTroco_cents: view.changeCents } : {}),
   };
   if (view.additionalInfo) documento.infAdic = { infCpl: view.additionalInfo };
   return { emitente, documento };

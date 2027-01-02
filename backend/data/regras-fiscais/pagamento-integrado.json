@@ -1,0 +1,40 @@
+{
+  "formato": "dz23-pagamento-integrado/1",
+  "descricao": "Estados que obrigam o cartão e o Pix a virem ligados ao emissor da nota (grupo YA, tpIntegra 1). Serve só para avisar: o campo da nota sai do que aconteceu na venda, nunca daqui. Estado fora do arquivo não avisa.",
+  "regras": [
+    {
+      "id": "go.in-1608-2025.cronograma-2026-08-25",
+      "uf": "GO",
+      "estado": "Goiás",
+      "modelos": ["nfe", "nfce"],
+      "tPag": ["03", "04", "17", "18", "23"],
+      "tPagAConferir": ["15", "99"],
+      "foraDaRegraCrt": ["4"],
+      "validFrom": "2026-08-25",
+      "validTo": null,
+      "receitaDoAno": 2024,
+      "faixas": [
+        { "acimaDeCents": 480000000, "desde": "2026-06-01" },
+        { "acimaDeCents": 36000000, "desde": "2026-11-01" },
+        { "acimaDeCents": 0, "desde": "2027-02-01" }
+      ],
+      "pagamentoPosterior": {
+        "semLigacaoAte": "2026-12-31",
+        "article": "art. 4º, parágrafo único; art. 6º-A (acrescido pela IN nº 1.640/2026-GSE, com efeitos até 31/12/2026)"
+      },
+      "excecoes": "Ficam de fora a venda entregue e paga em casa e a venda por site ou plataforma.",
+      "source": {
+        "act": "Instrução Normativa nº 1.608/2025-GSE, de 4 de setembro de 2025 (Secretaria da Economia de Goiás), com o Anexo Único da IN nº 1.644/2026-GSE",
+        "citacao": "IN 1.608/2025-GSE",
+        "url": "https://appasp.economia.go.gov.br/legislacao/arquivos/Secretario/IN/IN_1608_2025.htm",
+        "article": "art. 1º, §§ 1º e 2º; art. 2º, caput e § 1º; art. 4º; art. 6º e parágrafo único; Anexo Único",
+        "publishedOn": "2026-08-25",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "44698b170b279c8d7abf233cd9d41e3e7ca6acd0af5d4abef41e0d92542a0af9",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "notes": "A receita é a soma dos estabelecimentos do estado (art. 6º, parágrafo único). Supermercado (4711-3), posto (4731-8) e farmácia (4771-7/01) acima de R$ 4,8 milhões já eram obrigados desde 2025-11-01; a data não muda nada na vigência desta regra."
+    }
+  ]
+}

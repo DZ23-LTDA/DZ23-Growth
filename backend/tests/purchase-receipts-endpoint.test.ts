@@ -119,6 +119,15 @@ describe('F5-C2: /api/purchases/receipts', { timeout: 60_000 }, () => {
     expect(data(lines).receipt).toMatchObject({ status: 'em_conferencia', totalCostCents: 13_000, divergences: [] });
     const badQty = await f.send('atendente-1', 'PUT', `/api/purchases/receipts/${receipt.id}/lines`, { expectedVersion: 2, lines: [{ ...lineFrom(order.lines[0]!, 10_000), qtyMilli: 1.5 }] });
     expect(badQty.statusCode).toBe(400);
+    // Os dados da nota de papel: o formato é conferido na entrada, e o crédito não vem de quem envia.
+    const invoiced = (invoice: unknown, invoiceTax: unknown) => f.send('atendente-1', 'PUT', `/api/purchases/receipts/${receipt.id}/lines`, {
+      expectedVersion: 2, invoice, lines: [{ ...lineFrom(order.lines[0]!, 10_000), invoiceTax }] });
+    const nota = { issuedOn: '2026-12-01', supplierRegime: 'normal' };
+    expect((await invoiced({ ...nota, supplierRegime: 'outro' }, { icmsCents: 100, pisCofinsTaxed: true, ownUse: false })).statusCode).toBe(400);
+    expect((await invoiced(nota, { icmsCents: -1, pisCofinsTaxed: true, ownUse: false })).statusCode).toBe(400);
+    expect((await invoiced(nota, { icmsCents: 100, pisCofinsTaxed: true, ownUse: false, credits: { icmsCents: 99_999 } })).statusCode).toBe(400);
+    expect((await invoiced(nota, { icmsCents: 99_999_999, pisCofinsTaxed: true, ownUse: false })).statusCode).toBe(422);
+    expect((await invoiced(nota, { icmsCents: 100, pisCofinsTaxed: true })).statusCode).toBe(400);
 
     const preview = await f.send('atendente-1', 'GET', `/api/purchases/receipts/${receipt.id}/preview`);
     expect(preview.statusCode).toBe(200);

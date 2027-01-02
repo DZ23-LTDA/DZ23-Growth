@@ -31,6 +31,7 @@ import {
   UsersPage,
   WebhooksPage,
 } from "@/pages/admin-master/pages";
+import { StoppedWorkPage } from "@/pages/admin-master/StoppedWorkPage";
 
 const router = createBrowserRouter([
   { path: "/auth/login", element: <LoginPage /> },
@@ -52,6 +53,7 @@ const router = createBrowserRouter([
       { path: "integracoes", element: <IntegrationsPage /> },
       { path: "chaves-api", element: <ApiKeysPage /> },
       { path: "avisos-automaticos", element: <WebhooksPage /> },
+      { path: "o-que-parou", element: <StoppedWorkPage /> },
       { path: "servicos", element: <ServicesPage /> },
       { path: "auditoria", element: <AuditPage /> },
       { path: "registros", element: <LogsPage /> },

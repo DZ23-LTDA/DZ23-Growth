@@ -126,6 +126,8 @@ describe('F4-M2: prévia de impostos da prestação de transporte', () => {
   });
 });
 
+type Reforma = { valores: { cbs: { valor: string } } };
+
 describe('F4-M2: emissão do CT-e com o cálculo do transporte (porta da M1, simulador 4680)', () => {
   it('CT-e: prévia → emissão com o MESMO previewHash → autorizada; imp/ICMS, IBSCBS e vTotDFe saem do cálculo; snapshot confere', async () => {
     const repository = repositoryWithGo();
@@ -139,9 +141,12 @@ describe('F4-M2: emissão do CT-e com o cálculo do transporte (porta da M1, sim
     expect(result.document.status).toBe('autorizada');
     const post = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/documentos')).at(-1);
     const body = post?.body as Tree;
-    expect(body.documento.imp.ICMS).toEqual(preview.result.icms.xml);
-    expect(body.documento.imp.IBSCBS).toEqual(preview.result.ibsCbs.parts[0]!.xml);
-    expect((body.documento.imp as unknown as Record<string, unknown>).vTotDFe_cents).toBe(120_000);
+    // R27-B0: o corpo é o do contrato publicado; os valores são os da prévia (centavos → texto decimal, exato).
+    const icms = Object.values(preview.result.icms.xml as Record<string, Record<string, unknown>>)[0]!;
+    const reais = (cents: unknown) => (Number(cents) / 100).toFixed(2);
+    expect(body).toMatchObject({ icms: { base: reais(icms.vBC_cents), valor: reais(icms.vICMS_cents) }, valor_total_dfe: '1200.00' });
+    const reforma = preview.result.ibsCbs.parts[0]!.xml as { CST: string; cClassTrib: string; gIBSCBS: { vBC_cents: number; vIBS_cents: number; gCBS: { vCBS_cents: number } } };
+    expect(body).toMatchObject({ ibscbs: { cst: reforma.CST, valores: { base: reais(reforma.gIBSCBS.vBC_cents), cbs: { valor: reais(reforma.gIBSCBS.gCBS.vCBS_cents) } } } });
     const snapshot = buildTaxCalculationSnapshot((await createTransportTaxPort(service).calculate(null, {
       scope: OWNER, actorId: 'financeiro-1', origin: { kind: 'prestacao_transporte', id: prestacao.id, ownerUserId: 'x', factDate: '2026-12-10', recipientPartyId: null,
         referencedDocumentId: null, payload: payload as unknown as Record<string, unknown> }, payload, type: 'cte', establishmentId: EST_A, knownAt: NOW,
@@ -167,7 +172,7 @@ describe('F4-M2: emissão do CT-e com o cálculo do transporte (porta da M1, sim
   it('CT-e OS e CT-e Simplificado: grupos pelo cálculo (IBSCBS por entrega no simplificado) e autorizados', async () => {
     const service = previewService(repositoryWithGo());
     const harness = transportHarness(simulator, { taxes: createTransportTaxPort(service) });
-    for (const [input, type] of [[osInput(), 'cteos'], [simplificadoInput(), 'cte_simplificado']] as const) {
+    for (const [input, type] of [[osInput({ osService: 'transporte_valores' }), 'cteos'], [simplificadoInput(), 'cte_simplificado']] as const) {
       const { service: prestacao, payload } = await payloadOf(harness, input);
       const preview = await service.preview(OWNER, payload);
       const result = await harness.issuance.issue(harness.fiscalCtx(), {
@@ -175,13 +180,13 @@ describe('F4-M2: emissão do CT-e com o cálculo do transporte (porta da M1, sim
       });
       expect(result.document.status, type).toBe('autorizada');
       const body = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/documentos')).at(-1)?.body as Tree;
-      expect(body.documento.imp.ICMS).toEqual(preview.result.icms.xml);
-      if (type === 'cte_simplificado') {
-        expect(body.documento.det.map((entry) => entry.IBSCBS)).toEqual(preview.result.ibsCbs.parts.map((part) => part.xml));
-        expect((body.documento.total as unknown as Record<string, unknown>).IBSCBSTot).toEqual(preview.result.ibsCbs.totalsXml);
-      } else {
-        expect(body.documento.imp.IBSCBS).toEqual(preview.result.ibsCbs.parts[0]!.xml);
-      }
+      const corpo = body as unknown as { icms: { valor?: string }; ibscbs?: Reforma; entregas?: Array<{ ibscbs: Reforma }> };
+      const icms = Object.values(preview.result.icms.xml as Record<string, Record<string, unknown>>)[0]!;
+      expect(corpo.icms.valor).toBe((Number(icms.vICMS_cents) / 100).toFixed(2));
+      const cbs = preview.result.ibsCbs.parts.map((part) => ((part.xml as { gIBSCBS: { gCBS: { vCBS_cents: number } } }).gIBSCBS.gCBS.vCBS_cents / 100).toFixed(2));
+      // No Simplificado o emissor soma o IBS/CBS das entregas (NT CT-e 2026.004 §8): vão os da prévia, entrega a entrega.
+      const recebidas = type === 'cte_simplificado' ? corpo.entregas!.map((entrega) => entrega.ibscbs) : [corpo.ibscbs!];
+      expect(recebidas.map((grupo) => grupo.valores.cbs.valor)).toEqual(cbs);
     }
   });
 });

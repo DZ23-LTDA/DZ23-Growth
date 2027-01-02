@@ -4,6 +4,7 @@ import type {
   AuthSessionAuditEvent,
   AuthSessionAuditRecordInput,
   AuthSessionAuditRepository,
+  RecentUserEvents,
 } from './auth-session-audit.types.js';
 
 export class InMemoryAuthSessionAuditRepository implements AuthSessionAuditRepository {
@@ -33,8 +34,11 @@ export class InMemoryAuthSessionAuditRepository implements AuthSessionAuditRepos
     return this.events.filter((event) => event.sessionId === sessionId);
   }
 
-  async listByUser(userId: string): Promise<AuthSessionAuditEvent[]> {
-    return this.events.filter((event) => event.userId === userId);
+  async listByUser(userId: string, recent?: RecentUserEvents): Promise<AuthSessionAuditEvent[]> {
+    const events = this.events.filter((event) => event.userId === userId);
+    if (!recent) return events;
+    return events.filter((event) => (!event.tenantId || event.tenantId === recent.tenantId) && recent.actions.includes(event.action))
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, recent.limit);
   }
 
   async listByTenant(tenantId: string): Promise<AuthSessionAuditEvent[]> {

@@ -15,6 +15,7 @@ import { sql } from 'drizzle-orm';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { readAccountingEventWatermark } from '../../accounting-events/event-cursor.js';
+import { lockSaleNote } from '../issuance/sale-mark.js';
 import { AUTO_ISSUE_CONSUMER, AUTO_ISSUE_EVENT_TYPES, AUTO_ISSUE_REVIEW_EVENT_TYPES } from './auto-issue.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -51,12 +52,17 @@ export interface AutoIssueRepository<Tx = unknown> {
   /** `null` = a autorização com este id já existe (o mesmo pedido em paralelo venceu): quem chama relê e trata como repetição. */
   insertApproval(tx: Tx, scope: FiscalScope, row: NewStandingApproval): Promise<StandingApprovalRow | null>;
   revokeApproval(tx: Tx, scope: FiscalScope, input: { approvalId: string; revokedBy: string; reason: AutoIssueRevokeReason }): Promise<void>;
-  /** `false` quando a pendência deste evento e chave já existe (uma por evento e grupo). */
+  /**
+   * `false` quando a pendência deste evento e chave já existe (uma por evento e grupo), ou quando a venda dela está marcada como sem nota
+   * pelo DZ23 (PEND-393): "nota não emitida" não se aplica. Espera na fila da venda quem estiver marcando; o aviso de estorno não depende da marca.
+   */
   insertPending(tx: Tx, scope: FiscalScope, row: NewAutoIssuePending): Promise<boolean>;
   listPendings(tx: Tx, scope: FiscalScope, filter: PendingFilter): Promise<AutoIssuePendingRow[]>;
   /** FIX-O9 (item 8): total com os mesmos filtros da lista (sem o limite). */
   countPendings(tx: Tx, scope: FiscalScope, filter: Omit<PendingFilter, 'limit'>): Promise<number>;
   countOpenPendings(tx: Tx, scope: FiscalScope, establishmentId: string): Promise<number>;
+  /** PEND-287: quando foi gravado o evento mais antigo que a emissão ligada ainda não leu, se é anterior a `before`; `null` = em dia. */
+  delayedSince(tx: Tx, scope: FiscalScope, before: Date): Promise<string | null>;
   findPending(tx: Tx, scope: FiscalScope, id: string, options?: { lock?: boolean }): Promise<AutoIssuePendingRow | null>;
   resolvePending(tx: Tx, scope: FiscalScope, id: string, input: { resolution: string; resolvedBy: string }): Promise<AutoIssuePendingRow | null>;
   /** Último `seq` consumido (cria o cursor em 0 na primeira vez). Concorrência: `advanceCursor` compara e troca. */
@@ -73,6 +79,8 @@ export interface AutoIssueRepository<Tx = unknown> {
   listReviewEvents(tx: Tx, scope: FiscalScope, filter: { afterSeq: string; upToSeq: string; limit: number; recordedFrom: string }): Promise<AutoIssueReviewEvent[]>;
   /** Já existe pendência "nota não emitida" desta operação (aberta ou resolvida)? */
   hasOriginPending(tx: Tx, scope: FiscalScope, origin: { kind: string; id: string }): Promise<boolean>;
+  /** PEND-226: a pessoa marcou que esta venda não terá nota pelo DZ23 (nota por outro sistema ou dispensada) e a marcação está valendo? */
+  saleMarkedWithoutNote(tx: Tx, scope: FiscalScope, salesDocumentId: string): Promise<boolean>;
   /** O maior `seq` da empresa depois de `afterSeq` (qualquer tipo), parando antes do primeiro que não foi gravado antes de `recordedBefore`; ou `null`. */
   lastEventSeq(tx: Tx, scope: FiscalScope, filter: { afterSeq: string; recordedBefore: Date }): Promise<string | null>;
   financeDocument(tx: Tx, scope: FiscalScope, id: string): Promise<FinanceDocumentOrigin | null>;
@@ -86,7 +94,7 @@ export interface AutoIssueBackend<Tx = unknown> {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
+export const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 const PENDING_ID_INFO = 'dz23:f4:auto-issue-pending:v1';
 
 export function autoIssuePendingId(scope: FiscalScope, eventId: string, dedupeKey: string): string {
@@ -227,6 +235,10 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
   }
 
   async insertPending(tx: DatabaseTransaction, scope: FiscalScope, row: NewAutoIssuePending) {
+    if (row.kind === 'nao_emitida' && row.salesDocumentId !== null) {
+      await lockSaleNote(tx, scope, { salesDocumentId: row.salesDocumentId, posSaleId: null });
+      if (await this.saleMarkedWithoutNote(tx, scope, row.salesDocumentId)) return false;
+    }
     const result = await run(tx, sql`INSERT INTO public.fiscal_auto_issue_pendings (id, tenant_id, company_id, establishment_id, event_id, event_seq, dedupe_key,
         kind, reason_code, message, origin_kind, origin_id, sales_document_id, fiscal_document_id, standing_approval_id, created_by)
       VALUES (${row.id}::uuid, ${scope.tenantId}::uuid, ${scope.companyId}::uuid, ${row.establishmentId}::uuid, ${row.eventId}::uuid, ${row.eventSeq}::bigint,
@@ -262,6 +274,18 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
       WHERE tenant_id = ${scope.tenantId}::uuid AND company_id = ${scope.companyId}::uuid AND status = 'aberta'
         AND (establishment_id = ${establishmentId}::uuid OR establishment_id IS NULL)`);
     return Number((result.rows[0] as { total?: number } | undefined)?.total ?? 0);
+  }
+
+  async delayedSince(tx: DatabaseTransaction, scope: FiscalScope, before: Date) {
+    const result = await run(tx, sql`SELECT e.recorded_at FROM public.accounting_events AS e
+      WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.event_type = ANY (${textArray(AUTO_ISSUE_EVENT_TYPES)})
+        AND e.seq > COALESCE((SELECT c.last_seq FROM public.accounting_event_cursors AS c
+          WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.consumer = ${AUTO_ISSUE_CONSUMER}), 0)
+        AND e.recorded_at >= (SELECT pg_catalog.min(s.enabled_at) FROM public.fiscal_auto_issue_settings AS s
+          WHERE s.tenant_id = ${scope.tenantId}::uuid AND s.company_id = ${scope.companyId}::uuid AND s.enabled)
+      ORDER BY e.seq LIMIT 1`);
+    const at = iso((result.rows[0] as { recorded_at?: Date | string } | undefined)?.recorded_at ?? null);
+    return at !== null && Date.parse(at) < before.getTime() ? at : null;
   }
 
   async findPending(tx: DatabaseTransaction, scope: FiscalScope, id: string, options: { lock?: boolean } = {}) {
@@ -322,6 +346,12 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
     return (result.rows as Array<{ seq: string; id: string; event_type: AutoIssueEvent['type']; recorded_at: Date | string; document_id: string | null; settled: boolean }>)
       .map((row) => ({ seq: seqText(row.seq), id: row.id, type: row.event_type, recordedAt: iso(row.recorded_at)!, financeDocumentId: isUuid(row.document_id) ? row.document_id : null,
         settled: row.settled }));
+  }
+
+  async saleMarkedWithoutNote(tx: DatabaseTransaction, scope: FiscalScope, salesDocumentId: string) {
+    const result = await run(tx, sql`SELECT 1 FROM public.fiscal_sale_note_marks AS m WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}
+      AND m.sales_document_id = ${salesDocumentId}::uuid AND m.undone_at IS NULL LIMIT 1`);
+    return result.rows.length > 0;
   }
 
   async hasOriginPending(tx: DatabaseTransaction, scope: FiscalScope, origin: { kind: string; id: string }) {
@@ -385,6 +415,8 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
   readonly approvals: Array<Scoped<Omit<StandingApprovalRow, 'revokedAt' | 'revokedBy' | 'revokeReason'>>> = [];
   readonly revocations: Array<Scoped<{ approvalId: string; revokedAt: string; revokedBy: string; reason: AutoIssueRevokeReason }>> = [];
   readonly pendings: Array<Scoped<AutoIssuePendingRow>> = [];
+  /** Vendas com marcação "sem nota pelo DZ23" valendo. */
+  readonly markedSales: Array<Scoped<{ salesDocumentId: string }>> = [];
   readonly cursors = new Map<string, string>();
   readonly events: Array<Scoped<AutoIssueEvent>> = [];
   readonly financeDocuments: Array<Scoped<FinanceDocumentOrigin & { id: string }>> = [];
@@ -479,6 +511,7 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
   }
 
   async insertPending(_tx: unknown, scope: FiscalScope, row: NewAutoIssuePending) {
+    if (row.kind === 'nao_emitida' && row.salesDocumentId !== null && await this.saleMarkedWithoutNote(_tx, scope, row.salesDocumentId)) return false;
     if (this.pendings.some((item) => sameScope(item, scope) && item.eventId === row.eventId && item.dedupeKey === row.dedupeKey)) return false;
     this.pendings.push({ ...copy(row), status: 'aberta', resolution: null, resolvedBy: null, resolvedAt: null, createdAt: this.now().toISOString(), ...scope });
     return true;
@@ -499,6 +532,14 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
   async countOpenPendings(_tx: unknown, scope: FiscalScope, establishmentId: string) {
     return this.pendings.filter((item) => sameScope(item, scope) && item.status === 'aberta'
       && (item.establishmentId === establishmentId.toLowerCase() || item.establishmentId === null)).length;
+  }
+
+  async delayedSince(_tx: unknown, scope: FiscalScope, before: Date) {
+    const since = Math.min(...this.settings.filter((item) => sameScope(item, scope) && item.enabled).map((item) => Date.parse(item.enabledAt!)));
+    const cursor = BigInt(this.cursors.get(this.cursorKey(scope)) ?? '0');
+    const oldest = this.events.find((item) => sameScope(item, scope) && this.visible(item) && BigInt(item.seq) > cursor
+      && (AUTO_ISSUE_EVENT_TYPES as readonly string[]).includes(item.type) && Date.parse(item.recordedAt) >= since);
+    return oldest && Date.parse(oldest.recordedAt) < before.getTime() ? oldest.recordedAt : null;
   }
 
   async findPending(_tx: unknown, scope: FiscalScope, id: string) {
@@ -541,6 +582,10 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
       && (AUTO_ISSUE_REVIEW_EVENT_TYPES as readonly string[]).includes(item.type) && Date.parse(item.recordedAt) >= Date.parse(filter.recordedFrom))
       .slice(0, filter.limit).map(({ tenantId: _t, companyId: _c, ...view }) => ({ ...copy(view),
         settled: this.pendings.some((pending) => sameScope(pending, scope) && pending.eventId === view.id) }));
+  }
+
+  async saleMarkedWithoutNote(_tx: unknown, scope: FiscalScope, salesDocumentId: string) {
+    return this.markedSales.some((item) => sameScope(item, scope) && item.salesDocumentId === salesDocumentId);
   }
 
   async hasOriginPending(_tx: unknown, scope: FiscalScope, origin: { kind: string; id: string }) {

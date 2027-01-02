@@ -273,6 +273,9 @@ Cada item traz **decisão**, **motivo** e **como testar**.
   - **`pendente_fonte`:** a regra existe no catálogo para dizer o que falta, mas o cálculo **recusa** com
     `422 TAX_RULE_PENDING_OFFICIAL_SOURCE` e a lista do que falta (imposto, critério, ato esperado). Configurações
     fiscais mostra o aviso. Ao sair o ato, basta carregar a regra (sem deploy de código).
+    **Correção (R27-K1, 22/12/2026):** isso vale para o **cálculo**. Para a CBS e o IBS cobrados por fora, carregar a regra
+    **não basta para vender**: o total da nota, o valor cobrado, a conferência e a devolução mudam junto. Quem libera é a
+    trava por contribuinte e modelo, não a carga da regra (ADR-0012, §2.1).
   - Sem regra nenhuma: `TAX_RULE_NOT_FOUND` com o imposto e os critérios ("cadastre a alíquota interna de ICMS da UF XX").
   - **Fonte secundária proibida:** blog, notícia, consultoria, resposta de IA e repositório de terceiros servem só de
     pista para achar o ato oficial. O loader recusa regra `oficial` sem `documentSha256` igual ao do arquivo guardado

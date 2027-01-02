@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models.js';
+import { SIMPLES_OPTION_FIRST_DAY } from '../../../../shared/src/simples-option.js';
 import { instantKey, isCalendarDate, isVisibleAt } from '../tax-rules/index.js';
 import { translateFiscalProfileError } from './fiscal-profile.repository.js';
 import {
@@ -104,7 +105,7 @@ function assertCoherent(content: FiscalProfileContent): void {
   if (!(IBS_CBS_REGIMES as readonly string[]).includes(content.ibsCbsRegime)) throw bad('regime de IBS/CBS fora da lista.');
   if (typeof content.issRetentionDefault !== 'boolean') throw bad('retenção de ISS padrão: use verdadeiro ou falso.');
   if (content.fiscalProviderOverride !== null && !(FISCAL_PROVIDER_OVERRIDES as readonly string[]).includes(content.fiscalProviderOverride)) {
-    throw bad('provedor reserva: só focus_nfe (ou vazio = open_notas_br).');
+    throw bad('provedor reserva: só focus_nfe (ou vazio = emissor fiscal).');
   }
   if (content.fiscalProviderModels !== null && content.fiscalProviderOverride === null) {
     throw bad('a lista de modelos da Focus NFe só vale com a Focus NFe ligada.');
@@ -162,6 +163,20 @@ const contentOf = (row: FiscalProfileContent): FiscalProfileContent => ({
 export function toFiscalProfileVersion(row: ProfileRow): FiscalProfileVersion {
   const { requestKey: _key, requestSha256: _sha, ...version } = row;
   return version;
+}
+
+/** R27-A5: a opção de pagar CBS e IBS por fora existe no Simples, menos no MEI. */
+const canPayOutside = (regime: TaxRegime) => isSimples(regime) && regime !== 'mei';
+
+/**
+ * R27-A5: a opção por fora vale por semestre (Resolução CGSN 186/2026, art. 2º) e só existe desde o
+ * primeiro semestre de `simples-option.ts`, a mesma lista que a tela lê. A regra de 2028 em diante não está confirmada: a tela avisa, aqui não barra.
+ */
+function assertOutsideOption(regime: TaxRegime, validFrom: string): void {
+  const bad = (detail: string) => new FiscalProfileError('FISCAL_PROFILE_INVALID', `Opção de CBS e IBS por fora da guia: ${detail}`);
+  if (!canPayOutside(regime)) throw bad(regime === 'mei' ? 'o MEI paga tudo na guia e não tem essa escolha.' : 'só existe para empresa do Simples Nacional.');
+  if (validFrom < SIMPLES_OPTION_FIRST_DAY) throw bad(`só vale a partir de ${SIMPLES_OPTION_FIRST_DAY.split('-').reverse().join('/')}.`);
+  if (!/^\d{4}-(?:01|07)-01$/u.test(validFrom)) throw bad('começa em 1º de janeiro ou 1º de julho, porque vale por semestre.');
 }
 
 const covers = (row: { validFrom: string; validTo: string | null }, date: string) => row.validFrom <= date && (row.validTo === null || date < row.validTo);
@@ -222,15 +237,15 @@ function periodEffects(from: string, to: string | null, before: ActivationView, 
       : `${when}, as notas deste estabelecimento voltam para homologação, sem valor fiscal.`);
   }
   if (after.fiscalProviderOverride !== before.fiscalProviderOverride || modelsKey(after.fiscalProviderModels) !== modelsKey(before.fiscalProviderModels)) {
-    const was = before.fiscalProviderOverride === null ? 'todas pelo emissor padrão (open_notas_br)'
+    const was = before.fiscalProviderOverride === null ? 'todas pelo emissor padrão'
       : before.fiscalProviderModels === null ? 'todos os modelos pela Focus NFe' : `${before.fiscalProviderModels.map(modelLabel).join(', ')} pela Focus NFe`;
     if (after.fiscalProviderOverride === 'focus_nfe') {
       const models = after.fiscalProviderModels;
       effects.push(models === null
-        ? `${when}, todos os modelos deste estabelecimento saem pela Focus NFe (ponte); modelo que a Focus não emitir é recusado (sai só pelo open_notas_br). Sem troca automática em falha. Antes: ${was}.`
-        : `${when}, ${models.map(modelLabel).join(', ')} saem pela Focus NFe (ponte); os outros modelos continuam no emissor padrão (open_notas_br). Sem troca automática em falha. Antes: ${was}.`);
+        ? `${when}, todos os modelos deste estabelecimento saem pela Focus NFe (ponte); modelo que a Focus não emitir é recusado (sai só pelo emissor fiscal). Sem troca automática em falha. Antes: ${was}.`
+        : `${when}, ${models.map(modelLabel).join(', ')} saem pela Focus NFe (ponte); os outros modelos continuam no emissor padrão. Sem troca automática em falha. Antes: ${was}.`);
     } else {
-      effects.push(`${when}, todas as notas voltam para o emissor padrão (open_notas_br). Antes: ${was}.`);
+      effects.push(`${when}, todas as notas voltam para o emissor padrão. Antes: ${was}.`);
     }
   }
   return effects;
@@ -267,6 +282,14 @@ export class FiscalProfileService<Tx = unknown> {
     return key;
   }
 
+  /**
+   * Sem instante informado, "agora" são as versões correntes do banco (`null`). Comparar o relógio da API com o `recordedAt` do banco
+   * escondia o que acabou de ser gravado quando o relógio do banco estava adiantado.
+   */
+  private knownOrCurrent(knownAt?: Date | string): string | null {
+    return knownAt === undefined ? null : this.known(knownAt);
+  }
+
   private async run<T>(scope: FiscalProfileScope, work: (tx: Tx) => Promise<T>): Promise<T> {
     try {
       return await this.backend.transaction(scope, work);
@@ -293,18 +316,28 @@ export class FiscalProfileService<Tx = unknown> {
   /** Igual a `profileAt`, mas devolve `null` quando não há perfil (tela de configuração). */
   async findAt(scope: FiscalProfileScope, establishmentId: string, factDate: string, knownAt?: Date | string): Promise<FiscalProfileVersion | null> {
     const date = dateOf(factDate);
-    const known = this.known(knownAt);
+    const known = this.knownOrCurrent(knownAt);
     return this.run(scope, async (tx) => {
       await this.assertEstablishment(tx, scope, establishmentId, false);
       const rows = await this.backend.repository.profileRows(tx, scope, establishmentId, known);
-      const row = rows.find((candidate) => isVisibleAt(candidate, date, known));
+      const row = rows.find((candidate) => (known === null
+        ? candidate.validFrom <= date && (candidate.validTo === null || date < candidate.validTo)
+        : isVisibleAt(candidate, date, known)));
       return row ? toFiscalProfileVersion(row) : null;
     });
   }
 
+  /** `findAt` de vários estabelecimentos da empresa numa leitura só; quem não tem perfil (ou não é da empresa) fica de fora. */
+  async findManyAt(scope: FiscalProfileScope, wanted: ReadonlyArray<{ establishmentId: string; factDate: string }>, knownAt?: Date | string): Promise<Map<string, FiscalProfileVersion>> {
+    const dates = new Map(wanted.map(({ establishmentId, factDate }) => [establishmentId, dateOf(factDate)]));
+    const known = this.known(knownAt);
+    const rows = await this.run(scope, (tx) => this.backend.repository.profileRowsOf(tx, scope, [...dates.keys()], known));
+    return new Map(rows.filter((row) => isVisibleAt(row, dates.get(row.establishmentId)!, known)).map((row) => [row.establishmentId, toFiscalProfileVersion(row)]));
+  }
+
   /** Linha do tempo (vigência) conhecida em `knownAt` (padrão: agora). */
   async timeline(scope: FiscalProfileScope, establishmentId: string, knownAt?: Date | string): Promise<FiscalProfileVersion[]> {
-    const known = this.known(knownAt);
+    const known = this.knownOrCurrent(knownAt);
     return this.run(scope, async (tx) => {
       await this.assertEstablishment(tx, scope, establishmentId, false);
       return (await this.backend.repository.profileRows(tx, scope, establishmentId, known)).map(toFiscalProfileVersion);
@@ -329,6 +362,7 @@ export class FiscalProfileService<Tx = unknown> {
     if (!(TAX_REGIMES as readonly string[]).includes(input.regime)) {
       throw new FiscalProfileError('FISCAL_PROFILE_INVALID', `Perfil fiscal: regime fora da lista (${TAX_REGIMES.join(', ')}).`);
     }
+    if (input.ibsCbsRegime === 'simples_hibrido') assertOutsideOption(input.regime, validFrom);
     const defaults = profileDefaultsFor(input.regime);
     const patch: Partial<FiscalProfileContent> = {
       regime: input.regime,
@@ -337,7 +371,11 @@ export class FiscalProfileService<Tx = unknown> {
       ibsCbsRegime: input.ibsCbsRegime ?? defaults.ibsCbsRegime,
       ...(input.issRetentionDefault === undefined ? {} : { issRetentionDefault: input.issRetentionDefault }),
     };
-    return this.apply(ctx, establishmentId, { kind: 'regime', validFrom, reason, patch, idempotencyKey, previewHash: null });
+    return this.apply(ctx, establishmentId, {
+      kind: 'regime', validFrom, reason, patch, idempotencyKey, previewHash: null,
+      ...(input.ibsCbsRegime === undefined && canPayOutside(input.regime) ? { keepsOption: true as const } : {}),
+      ...(input.expectedVersionId === undefined ? {} : { expectedVersionId: input.expectedVersionId }),
+    });
   }
 
   /** Prévia de ligar/desligar produção ou a reserva Focus (o que vai acontecer + `previewHash`). */
@@ -372,7 +410,7 @@ export class FiscalProfileService<Tx = unknown> {
     }
     if (input.fiscalProviderOverride !== undefined) {
       if (input.fiscalProviderOverride !== null && !(FISCAL_PROVIDER_OVERRIDES as readonly string[]).includes(input.fiscalProviderOverride)) {
-        throw new FiscalProfileError('FISCAL_PROFILE_INVALID', 'Perfil fiscal: a reserva só pode ser focus_nfe (vazio = open_notas_br).');
+        throw new FiscalProfileError('FISCAL_PROFILE_INVALID', 'Perfil fiscal: a reserva só pode ser focus_nfe (vazio = emissor fiscal).');
       }
       patch.fiscalProviderOverride = input.fiscalProviderOverride;
       // Desligar a reserva leva junto a lista de modelos (sem reserva, nenhum modelo vai para ela).
@@ -425,10 +463,16 @@ export class FiscalProfileService<Tx = unknown> {
   }
 
   private async apply(ctx: FiscalProfileActorContext, establishmentId: string,
-    request: { kind: ChangeKind; validFrom: string; reason: string; patch: Partial<FiscalProfileContent>; idempotencyKey: string; previewHash: string | null })
+    request: {
+      kind: ChangeKind; validFrom: string; reason: string; patch: Partial<FiscalProfileContent>; idempotencyKey: string; previewHash: string | null;
+      /** R27-A5: o pedido não falou da opção de CBS e IBS: fica a da versão que cobre a data, se ela for do Simples com essa escolha. */
+      keepsOption?: true;
+      expectedVersionId?: string | null;
+    })
     : Promise<FiscalProfileChanged> {
     const requestKey = deterministicUuid(CHANGE_INFO, [ctx.scope.tenantId, ctx.scope.companyId, ctx.actorId, request.idempotencyKey]);
-    const requestSha256 = sha256(canonicalJson({ establishmentId, kind: request.kind, validFrom: request.validFrom, reason: request.reason, patch: request.patch }));
+    const requestSha256 = sha256(canonicalJson({ establishmentId, kind: request.kind, validFrom: request.validFrom, reason: request.reason, patch: request.patch,
+      keepsOption: request.keepsOption, expectedVersionId: request.expectedVersionId }));
     const repository = this.backend.repository;
 
     return this.run(ctx.scope, async (tx) => {
@@ -445,7 +489,10 @@ export class FiscalProfileService<Tx = unknown> {
         const preview = this.previewOf(establishmentId, current, request.validFrom, request.reason, request.patch);
         if (preview.previewHash !== request.previewHash) throw new FiscalProfileError('FISCAL_PREVIEW_STALE');
       }
-      const plan = planChange(current, request.validFrom, request.patch, request.kind);
+      const seen = current.find((row) => covers(row, request.validFrom));
+      if (request.expectedVersionId !== undefined && request.expectedVersionId !== (seen?.id ?? null)) throw new FiscalProfileError('FISCAL_PROFILE_VERSION_CONFLICT');
+      const kept = request.keepsOption && seen && canPayOutside(seen.regime) ? { ibsCbsRegime: seen.ibsCbsRegime } : {};
+      const plan = planChange(current, request.validFrom, { ...request.patch, ...kept }, request.kind);
       const main = plan.insert.find((row) => row.main)!;
       const mainContent = contentOf(main as FiscalProfileContent);
       if (!plan.cover && main.regime === undefined) throw new FiscalProfileError('FISCAL_PROFILE_MISSING');
@@ -487,7 +534,7 @@ export class FiscalProfileService<Tx = unknown> {
   /** Regras que valem na data `at`, como conhecidas em `knownAt` (padrão: agora). */
   async listOperationRules(scope: FiscalProfileScope, at: string, knownAt?: Date | string): Promise<OperationRule[]> {
     const date = dateOf(at);
-    const known = this.known(knownAt);
+    const known = this.knownOrCurrent(knownAt);
     try {
       return await this.rules.list(scope, date, known);
     } catch (error) {

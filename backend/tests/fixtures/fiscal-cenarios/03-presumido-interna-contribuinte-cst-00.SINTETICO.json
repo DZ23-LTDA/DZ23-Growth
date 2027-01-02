@@ -28,6 +28,11 @@
       "act": "Manual de Orientação ao Contribuinte 7.0 — Anexo I (leiaute da NF-e e da NFC-e)",
       "article": "tabelas de CST do ICMS (N12), CSOSN (N12a), CST do IPI e do PIS/COFINS; CFOP do item",
       "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E="
+    },
+    {
+      "act": "Leis nº 10.637/2002 e nº 10.833/2003 (redação da Lei nº 14.592/2023) e Instrução Normativa RFB nº 2.121/2022",
+      "article": "art. 1º, § 3º, XIV (PIS) e XIII (COFINS); art. 26, XII (o ICMS destacado no documento fiscal sai da base)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2002/l10637compilado.htm"
     }
   ],
   "regras": [
@@ -128,9 +133,9 @@
           {
             "tipo": "pis",
             "cst": "01",
-            "base": 100000,
+            "base": 82000,
             "aliquotaPpm": 6500,
-            "valor": 650,
+            "valor": 533,
             "informativo": false,
             "retido": false,
             "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
@@ -138,9 +143,9 @@
           {
             "tipo": "cofins",
             "cst": "01",
-            "base": 100000,
+            "base": 82000,
             "aliquotaPpm": 30000,
-            "valor": 3000,
+            "valor": 2460,
             "informativo": false,
             "retido": false,
             "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
@@ -148,9 +153,9 @@
           {
             "tipo": "cbs",
             "cst": "000",
-            "base": 78350,
+            "base": 79007,
             "aliquotaPpm": 9000,
-            "valor": 705,
+            "valor": 711,
             "informativo": true,
             "retido": false,
             "regra": "nacional.cbs.ano-teste-2026@v1"
@@ -158,9 +163,9 @@
           {
             "tipo": "ibs_uf",
             "cst": "000",
-            "base": 78350,
+            "base": 79007,
             "aliquotaPpm": 1000,
-            "valor": 78,
+            "valor": 79,
             "informativo": true,
             "retido": false,
             "regra": "nacional.ibs-uf.ano-teste-2026@v1"
@@ -168,7 +173,7 @@
           {
             "tipo": "ibs_mun",
             "cst": "000",
-            "base": 78350,
+            "base": 79007,
             "aliquotaPpm": 0,
             "valor": 0,
             "informativo": true,
@@ -185,10 +190,10 @@
       "liquidoEsperado": 100000,
       "impostos": {
         "icms": 18000,
-        "pis": 650,
-        "cofins": 3000,
-        "cbs": 705,
-        "ibs_uf": 78,
+        "pis": 533,
+        "cofins": 2460,
+        "cbs": 711,
+        "ibs_uf": 79,
         "ibs_mun": 0
       }
     }

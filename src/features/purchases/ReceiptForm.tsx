@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
+import { NativeSelect } from "@/features/catalog/fields";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { parseQuantity } from "../../../backend/shared/src/quantity";
@@ -21,6 +22,7 @@ import {
   type PurchaseOrder,
   type Receipt,
   type ReceiptConfirmResult,
+  type ReceiptInvoiceSupplier,
   type ReceiptLineBody,
   type ReceiptPreview,
 } from "./api";
@@ -76,7 +78,18 @@ interface Row {
   st: string;
   lot: string;
   expiresOn: string;
+  /** Dados da nota de papel: ICMS do item e se o PIS e a Cofins são os comuns ("" = ainda não respondido). */
+  icms: string;
+  pisCofins: "" | "sim" | "nao";
+  /** Para que é a compra do item ("" = ainda não respondido). Uso da empresa não dá crédito automático. */
+  destination: "" | "revenda" | "uso";
 }
+
+const invoiceCells = (saved: Receipt["lines"][number] | undefined): Pick<Row, "icms" | "pisCofins" | "destination"> => ({
+  icms: saved?.invoiceTax && saved.invoiceTax.icmsCents > 0 ? centsToInput(saved.invoiceTax.icmsCents) : "",
+  pisCofins: !saved?.invoiceTax ? "" : saved.invoiceTax.pisCofinsTaxed ? "sim" : "nao",
+  destination: !saved?.invoiceTax ? "" : saved.invoiceTax.ownUse ? "uso" : "revenda",
+});
 
 function rowsFor(receipt: Receipt, order: PurchaseOrder | null): Row[] {
   const rows: Row[] = [];
@@ -99,6 +112,7 @@ function rowsFor(receipt: Receipt, order: PurchaseOrder | null): Row[] {
       st: saved && saved.icmsStCents > 0 ? centsToInput(saved.icmsStCents) : "",
       lot: saved?.lot?.code ?? "",
       expiresOn: saved?.lot?.expiresOn ?? "",
+      ...invoiceCells(saved),
     });
   }
   for (const saved of receipt.lines.filter((candidate) => !used.has(candidate.id))) {
@@ -117,6 +131,7 @@ function rowsFor(receipt: Receipt, order: PurchaseOrder | null): Row[] {
       st: saved.icmsStCents > 0 ? centsToInput(saved.icmsStCents) : "",
       lot: saved.lot?.code ?? "",
       expiresOn: saved.lot?.expiresOn ?? "",
+      ...invoiceCells(saved),
     });
   }
   return rows;
@@ -143,6 +158,12 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
     other: centsToInput(receipt.header.otherCents),
     discount: centsToInput(receipt.header.discountCents),
   }));
+  const savedInvoice = receipt.lines[0]?.invoiceTax;
+  /** Os dados da nota de papel (crédito de imposto): abertos pela pessoa, quando o servidor diz que a empresa tem crédito. */
+  const [invoice, setInvoice] = useState<{ issuedOn: string; supplierRegime: ReceiptInvoiceSupplier | "" } | null>(() => (
+    savedInvoice ? { issuedOn: savedInvoice.issuedOn, supplierRegime: savedInvoice.supplierRegime } : null));
+  /** A nota emitida antes deste dia pede o PIS e a Cofins (o servidor diz; ausente = o regime não pede). */
+  const [asksPisCofinsBefore, setAsksPisCofinsBefore] = useState<string>();
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<PurchaseErrorInfo | null>(null);
   const [previewOn, setPreviewOn] = useState(false);
@@ -155,7 +176,10 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
   const [dirty, setDirty] = useState(false);
   const save = useSaveReceiptLines();
   const cancel = useCancelReceipt();
-  const preview = useReceiptPreview(receipt.id, receipt.version, previewOn && editable && !dirty, nonce);
+  // Com a nota já salva, a prévia é lida logo ao abrir: é ela que diz se o PIS e a Cofins ainda são perguntados.
+  const preview = useReceiptPreview(receipt.id, receipt.version, (previewOn || savedInvoice !== undefined) && editable && !dirty, nonce);
+  const pisCofinsBefore = preview.data?.acquisitionCredit?.asksPisCofinsBefore ?? asksPisCofinsBefore;
+  const asksPisCofins = invoice !== null && pisCofinsBefore !== undefined && (!invoice.issuedOn || invoice.issuedOn < pisCofinsBefore);
 
   const markDirty = () => {
     setDirty(true);
@@ -172,8 +196,15 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
     setHeader((current) => ({ ...current, [key]: value }));
   };
 
+  const setInvoiceField = (patch: Partial<NonNullable<typeof invoice>>) => {
+    markDirty();
+    setInvoice((current) => (current ? { ...current, ...patch } : current));
+  };
+
   const submitLines = async () => {
     setFailure(null);
+    if (invoice && !invoice.issuedOn) { setProblem("Informe a data da nota."); return; }
+    if (invoice && !invoice.supplierRegime) { setProblem("Escolha o tipo do fornecedor."); return; }
     const lines: ReceiptLineBody[] = [];
     for (const row of rows) {
       if (!row.qty.trim()) continue;
@@ -186,10 +217,16 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
       const ipiCents = cents(row.ipi);
       const icmsStCents = cents(row.st);
       if (price === null || discountCents === null || ipiCents === null || icmsStCents === null) { setProblem(`${label}: use o formato 12,50 nos valores.`); return; }
+      const icmsCents = cents(row.icms);
+      if (invoice && icmsCents === null) { setProblem(`${label}: use o formato 12,50 no ICMS da nota.`); return; }
+      if (invoice && row.destination === "") { setProblem(`${label}: diga se a compra é para revender ou produzir, ou para uso da empresa.`); return; }
+      const ownUse = row.destination === "uso";
+      if (asksPisCofins && !ownUse && row.pisCofins === "") { setProblem(`${label}: diga se o PIS e Cofins do item são os comuns.`); return; }
       lines.push({
         orderLineId: row.orderLineId, productId: row.productId, qtyMilli, purchaseUnit: row.purchaseUnit, conversionFactor4: row.conversionFactor4,
         unitPriceCents: price, discountCents, ipiCents, icmsStCents,
         ...(row.lot.trim() ? { lot: { code: row.lot.trim(), ...(row.expiresOn ? { expiresOn: row.expiresOn } : {}) } } : {}),
+        ...(invoice && icmsCents !== null ? { invoiceTax: { icmsCents, pisCofinsTaxed: asksPisCofins && !ownUse && row.pisCofins === "sim", ownUse } } : {}),
       });
     }
     if (lines.length === 0) { setProblem("Informe a quantidade recebida de ao menos um item."); return; }
@@ -200,7 +237,8 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
     if (freightCents === null || insuranceCents === null || otherCents === null || discountCents === null) { setProblem("Use o formato 12,50 nas despesas."); return; }
     setProblem(null);
     try {
-      await save.mutateAsync({ id: receipt.id, body: { expectedVersion: receipt.version, header: { freightCents, insuranceCents, otherCents, discountCents }, lines } });
+      await save.mutateAsync({ id: receipt.id, body: { expectedVersion: receipt.version, header: { freightCents, insuranceCents, otherCents, discountCents }, lines,
+        ...(invoice?.supplierRegime ? { invoice: { issuedOn: invoice.issuedOn, supplierRegime: invoice.supplierRegime } } : {}) } });
       toast.success("Conferência salva.");
       setDirty(false);
       setPreviewOn(true);
@@ -234,6 +272,31 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
         </div>
       ),
     },
+    ...(invoice ? [{
+      id: "tax",
+      header: "Imposto na nota",
+      cell: (row: Row) => (
+        <div className="space-y-1">
+          <Field label={`ICMS da nota de ${productName(row.productId)}`} labelClassName="sr-only"><Input inputMode="decimal" placeholder="ICMS" value={row.icms} disabled={!editable} onChange={(event) => setRow(row.key, { icms: event.target.value })} /></Field>
+          <Field label={`Para que é a compra de ${productName(row.productId)}`} labelClassName="sr-only">
+            <NativeSelect value={row.destination} disabled={!editable} onChange={(event) => setRow(row.key, { destination: event.target.value as Row["destination"] })}>
+              <option value="">Para que é a compra…</option>
+              <option value="revenda">Revender ou produzir</option>
+              <option value="uso">Uso da empresa</option>
+            </NativeSelect>
+          </Field>
+          {asksPisCofins && row.destination !== "uso" ? (
+            <Field label={`PIS e Cofins de ${productName(row.productId)}`} labelClassName="sr-only">
+              <NativeSelect value={row.pisCofins} disabled={!editable} onChange={(event) => setRow(row.key, { pisCofins: event.target.value as Row["pisCofins"] })}>
+                <option value="">PIS e Cofins…</option>
+                <option value="sim">Comuns</option>
+                <option value="nao">Monofásico, alíquota zero ou isento</option>
+              </NativeSelect>
+            </Field>
+          ) : null}
+        </div>
+      ),
+    }] : []),
   ];
 
   const lineName = (lineId: string) => {
@@ -261,6 +324,24 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
             <Field label="Outras despesas"><Input inputMode="decimal" value={header.other} onChange={(event) => setHeaderField("other", event.target.value)} /></Field>
             <Field label="Desconto"><Input inputMode="decimal" value={header.discount} onChange={(event) => setHeaderField("discount", event.target.value)} /></Field>
           </fieldset>
+          {invoice ? (
+            <fieldset className="space-y-3" disabled={!editable}>
+              <legend className="text-sm font-semibold">Dados da nota para o crédito de imposto</legend>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Data da nota"><Input type="date" value={invoice.issuedOn} onChange={(event) => setInvoiceField({ issuedOn: event.target.value })} /></Field>
+                <Field label="Tipo do fornecedor">
+                  <NativeSelect value={invoice.supplierRegime} onChange={(event) => setInvoiceField({ supplierRegime: event.target.value as ReceiptInvoiceSupplier | "" })}>
+                    <option value="">Escolha</option>
+                    <option value="normal">Regime normal (Presumido ou Real)</option>
+                    <option value="simples">Simples Nacional</option>
+                    <option value="mei">MEI</option>
+                  </NativeSelect>
+                </Field>
+              </div>
+              <p className="text-xs text-muted-foreground">Copie o ICMS de cada item da nota. Se o fornecedor é do Simples, use o valor do crédito de ICMS escrito nas informações complementares, ou deixe em branco se não houver. O DZ23 calcula o resto.</p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => { markDirty(); setInvoice(null); }}>Tirar os dados da nota</Button>
+            </fieldset>
+          ) : null}
           {problem ? <p role="alert" className="text-xs font-medium text-danger">{problem}</p> : null}
           <ActionError info={failure} />
 
@@ -292,6 +373,7 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
                     unitOf={unitOf}
                     lineName={lineName}
                     onConfirm={() => setConfirming(true)}
+                    onInvoice={invoice ? undefined : (before) => { markDirty(); setAsksPisCofinsBefore(before); setInvoice({ issuedOn: "", supplierRegime: "" }); }}
                   />
                 )
           ) : null}
@@ -326,7 +408,7 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
   );
 }
 
-function PreviewSection({ receipt, preview, accepted, onToggle, productName, unitOf, lineName, onConfirm }: {
+function PreviewSection({ receipt, preview, accepted, onToggle, productName, unitOf, lineName, onConfirm, onInvoice }: {
   receipt: Receipt;
   preview: ReceiptPreview;
   accepted: ReadonlySet<string>;
@@ -335,6 +417,7 @@ function PreviewSection({ receipt, preview, accepted, onToggle, productName, uni
   unitOf: (id: string) => string | undefined;
   lineName: (id: string) => string;
   onConfirm: () => void;
+  onInvoice?: (asksPisCofinsBefore: string | undefined) => void;
 }) {
   const pendingAll = preview.pendingDivergenceIds.every((id) => accepted.has(id));
   const columns: DataTableColumn<ReceiptPreview["stockEffects"][number]>[] = [
@@ -352,6 +435,17 @@ function PreviewSection({ receipt, preview, accepted, onToggle, productName, uni
       <h3 className="text-sm font-semibold">O que vai acontecer</h3>
       <DataTable label="Efeito no estoque" columns={columns} rows={preview.stockEffects} getRowId={(effect) => effect.lineId} state="ready" emptyState={<p className="text-sm text-muted-foreground">Nada para dar entrada.</p>} />
       {preview.costVisible ? <p className="text-xs text-muted-foreground">O custo médio é estimado agora e recalculado na confirmação: o valor real aparece no resultado.</p> : <p className="text-xs text-muted-foreground">O seu perfil não vê custos: as quantidades entram normalmente.</p>}
+      {preview.acquisitionCredit ? (
+        <div className={preview.acquisitionCredit.status === "calculado" ? "text-xs text-muted-foreground" : "space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"}>
+          <p>{preview.acquisitionCredit.message}</p>
+          {preview.acquisitionCredit.items ? (
+            <ul aria-label="Itens sem crédito de imposto" className="list-disc space-y-1 pl-5">
+              {preview.acquisitionCredit.items.map((item) => <li key={item.lineId}><span className="font-medium">{`${lineName(item.lineId)}: `}</span>{item.message}</li>)}
+            </ul>
+          ) : null}
+          {preview.acquisitionCredit.status === "nao_informado" && onInvoice ? <Button type="button" size="sm" variant="outline" onClick={() => onInvoice(preview.acquisitionCredit!.asksPisCofinsBefore)}>Informar os dados da nota</Button> : null}
+        </div>
+      ) : null}
       {preview.blindCountActive ? <BlindCountNote /> : null}
       {/* FIX-O14A (R3-B-01): a nota deste fornecedor já entrou por XML antes da abertura — só aviso, o servidor deixa confirmar. */}
       <EnteredNotesBeforeWarning notes={preview.enteredNotesBefore} hidden={preview.hiddenEnteredNotesBefore} />
@@ -483,6 +577,7 @@ function ResultSection({ result, productName }: { result: ReceiptConfirmResult; 
 
 function ConfirmedView({ receipt, productName, unitOf, onReturn }: { receipt: Receipt; productName: (id: string) => string; unitOf: (id: string) => string | undefined; onReturn?: () => void }) {
   const companyZone = useCompanyZone();
+  const creditCents = receipt.lines.reduce((sum, { invoiceTax }) => sum + (invoiceTax ? invoiceTax.credits.icmsCents + invoiceTax.credits.pisCents + invoiceTax.credits.cofinsCents : 0), 0);
   const columns: DataTableColumn<Receipt["lines"][number]>[] = [
     { id: "product", header: "Produto", cell: (line) => productName(line.productId) },
     { id: "qty", header: "Recebido", cell: (line) => `${formatQty(line.qtyMilli)} ${line.purchaseUnit}` },
@@ -493,6 +588,12 @@ function ConfirmedView({ receipt, productName, unitOf, onReturn }: { receipt: Re
     <div className="space-y-4">
       <dl className="divide-y divide-border rounded-md border border-border px-3">
         <DetailRow label="Confirmado em">{formatDateBR(receipt.confirmedAt, companyZone)}</DetailRow>
+        {creditCents > 0 && typeof receipt.totalCostCents === "number" ? (
+          <>
+            <DetailRow label="Valor da compra">{formatCents(receipt.totalCostCents + creditCents)}</DetailRow>
+            <DetailRow label="Créditos de imposto fora do custo">{formatCents(creditCents)}</DetailRow>
+          </>
+        ) : null}
         {typeof receipt.totalCostCents === "number" ? <DetailRow label="Custo total da entrada" strong>{formatCents(receipt.totalCostCents)}</DetailRow> : null}
       </dl>
       <DataTable label="Itens recebidos" columns={columns} rows={receipt.lines} getRowId={(line) => line.id} state="ready" emptyState={null} />

@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { nextUpdatedAt, versionOf } from '../database/row-version.js';
+import { shownPriceTaxMode } from '../sales/sales-prepare.js';
 
 import {
   applyPatch,
@@ -19,6 +21,7 @@ import {
 import { salesContractAdjustments, salesContractBillings, salesContractItems, salesContracts } from './contracts.schema.js';
 import { ContractError } from './contracts.types.js';
 
+import type { RowWindow } from '../core/list-page.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type {
   SalesContractAdjustmentRow,
@@ -45,6 +48,8 @@ import type {
 
 export type ContractsScope = { tenantId: string; companyId: string };
 export type ContractQuery = {
+  /** Sem janela, todos: é o que as rotinas e os relatórios leem. */
+  window?: RowWindow | undefined;
   status?: ContractStatus;
   partyId?: string;
   /** Busca no número, na pessoa (nome e fantasia) e nas observações. */
@@ -99,6 +104,7 @@ export function contractHeaderFromInput(input: ContractInput): ContractHeader {
     status: rest.status ?? 'rascunho',
     discount: rest.discount ?? { type: 'valor', value: 0 },
     adjustment: rest.adjustment ?? null,
+    priceTaxMode: shownPriceTaxMode(rest.priceTaxMode ?? undefined),
     billingsGenerated: rest.billingsGenerated ?? 0,
   }, ['adjustment']);
 }
@@ -121,7 +127,8 @@ export function prepareContractItems(items: readonly ContractItemInput[]): Recur
 /** Aplica o patch ao cabeçalho (`adjustment: null` = sem reajuste). Número, id e itens ficam fora. */
 export function patchContractHeader(header: ContractHeader, patch: ContractPatch): ContractHeader {
   const { items: _items, ...rest } = patch;
-  return applyPatch(header, rest, ['adjustment']);
+  // O padrão não aparece no contrato: voltar a ele é tirar o campo.
+  return applyPatch(header, rest.priceTaxMode === undefined ? rest : { ...rest, priceTaxMode: shownPriceTaxMode(rest.priceTaxMode ?? undefined) ?? null }, ['adjustment']);
 }
 
 export function billingFromInput(input: ContractBillingInput): Omit<ContractBilling, 'createdAt' | 'updatedAt'> {
@@ -208,7 +215,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
     if (query.ownerIds !== undefined && query.ownerIds.length === 0) return [];
     const q = query.q?.trim();
     return this.read(scope, tx, async (t) => {
-      const rows = await t.select({
+      const contracts = t.select({
         contract: CONTRACT_COLUMNS,
         itemCount: sql<number>`(SELECT pg_catalog.count(*)::int FROM public.sales_contract_items AS item WHERE item.tenant_id = "sales_contracts"."tenant_id" AND item.company_id = "sales_contracts"."company_id" AND item.contract_id = "sales_contracts"."id")`,
       }).from(salesContracts)
@@ -222,6 +229,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
           q ? sql`pg_catalog.strpos(${salesContracts.searchText}, dz23_private.search_normalize(${q})) > 0` : undefined,
         ))
         .orderBy(desc(salesContracts.number));
+      const rows = await (query.window ? contracts.limit(query.window.limit).offset(query.window.offset) : contracts);
       return rows.map(({ contract, itemCount }) => {
         const { items: _items, terms: _terms, ...summary } = contractFromRows(contract, []);
         return { ...summary, itemCount: Number(itemCount) };
@@ -478,6 +486,7 @@ function contractColumns(contract: ContractHeader) {
     paymentMethod: billing.paymentMethod,
     generateDaysBefore: billing.generateDaysBefore,
     installmentsPerBilling: billing.installmentsPerBilling,
+    priceTaxMode: contract.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE,
     adjustmentMode: adjustment?.mode ?? null,
     adjustmentIndex: adjustment?.mode === 'indice' ? adjustment.index : null,
     adjustmentPercentBp: adjustment?.mode === 'percentual_fixo' ? adjustment.percentBp : null,
@@ -538,6 +547,7 @@ function contractFromRows(row: SalesContractRow & { version: string }, items: re
       installmentsPerBilling: 1,
     }),
     adjustment,
+    priceTaxMode: shownPriceTaxMode(row.priceTaxMode),
     financeCategoryId: row.financeCategoryId,
     costCenterId: row.costCenterId,
     bankAccountId: row.bankAccountId,

@@ -16,6 +16,7 @@ import {
   autoIssueErrorStatus,
 } from '../fiscal/origins/auto-issue.types.js';
 import { StandingApprovalService } from '../fiscal/origins/standing-approval.service.js';
+import { postgresStoreNoticeReader } from '../fiscal/payment-integration/store-notice.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -27,6 +28,7 @@ import type { FiscalActorNameResolver } from '../fiscal/actor-names.js';
 import type { FiscalScope } from '../fiscal/issuance/fiscal-document.types.js';
 import type { AutoIssueBackend } from '../fiscal/origins/auto-issue.repository.js';
 import type { AutoIssueAuditEvent } from '../fiscal/origins/auto-issue.types.js';
+import type { StoreNoticeReader } from '../fiscal/payment-integration/store-notice.js';
 import type { AutoIssuePendingView } from '../fiscal/origins/auto-issue.pendings.js';
 import type { AutoIssueActorContext, AutoIssueEstablishmentLookup, AutoIssueSettingsView } from '../fiscal/origins/standing-approval.service.js';
 
@@ -52,6 +54,8 @@ export type FiscalAutoIssuePluginDependencies = {
   establishments?: AutoIssueEstablishmentLookup;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
+  /** Aviso do pagamento integrado para a loja. Padrão: Postgres; com `backend` injetado (app de teste) e sem este, nenhum aviso. */
+  paymentNotices?: StoreNoticeReader;
   /** FIX-O8 (item 15): nome de exibição de quem agiu (o mesmo resolvedor da linha do tempo da nota; nunca e-mail). */
   actorNames?: FiscalActorNameResolver;
 };
@@ -117,7 +121,7 @@ const schemas = {
     tags, security, params: establishmentSchema, summary: 'Emissão automática do estabelecimento (configuração e autorização vigente)',
     description: 'Ligada ou não, momento (ao_receber | ao_confirmar_venda), modelos, desde quando, quem ligou, o texto que o dono confirmou e as pendências '
       + 'abertas. Padrão: desligada. Exige configurações fiscais: ver.',
-    response: { 200: ok('{ settings }'), 400: E400, 401: E401, 403: E403, 404: E404 },
+    response: { 200: ok('{ settings, paymentNotices }: o aviso do estado sobre cartão e Pix ligados ao sistema, com a fonte; vazio quando não há'), 400: E400, 401: E401, 403: E403, 404: E404 },
   },
   preview: {
     tags, security, params: establishmentSchema, summary: 'Prévia de ligar a emissão automática (texto para o dono e previewHash)',
@@ -141,8 +145,8 @@ const schemas = {
   pendings: {
     tags, security, summary: 'Pendências da emissão automática ("Nota não emitida automaticamente: <motivo>")',
     description: 'Query status? (aberta | resolvida), establishmentId?, limit? (1–200, padrão 50). Mais nova primeiro. Perfil com notas fiscais só dos seus: '
-      + 'lista vazia com count 0 e restricted: true. count = total com os mesmos filtros (além do limit). Exige notas fiscais: ver.',
-    response: { 200: ok('{ items, count, restricted }'), 400: E400, 401: E401, 403: E403 },
+      + 'lista vazia com count 0 e restricted: true. count = total com os mesmos filtros (além do limit). delayedSince = desde quando a emissão ligada está parada há mais de 30 minutos, ou null. Exige notas fiscais: ver.',
+    response: { 200: ok('{ items, count, restricted, delayedSince }'), 400: E400, 401: E401, 403: E403 },
   },
   resolve: {
     tags, security, params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
@@ -208,6 +212,7 @@ export async function registerFiscalAutoIssueRoutes(app: FastifyInstance, depend
   const backend = dependencies.backend ?? (postgresAutoIssueBackend(app.database) as AutoIssueBackend<unknown>);
   const approvals = new StandingApprovalService({ backend, establishments: dependencies.establishments ?? postgresEstablishmentLookup(app) });
   const pendings = new AutoIssuePendingsService(backend);
+  const paymentNotices = dependencies.paymentNotices ?? (dependencies.backend ? async () => [] : postgresStoreNoticeReader(app.database, { now: () => new Date() }, app.log));
   const sink = dependencies.audit ?? auditSinkOf(app);
   const actorNames: FiscalActorNameResolver = dependencies.actorNames
     ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
@@ -243,11 +248,12 @@ export async function registerFiscalAutoIssueRoutes(app: FastifyInstance, depend
   app.get('/api/fiscal/v2/auto-issue/pendings', { schema: schemas.pendings, preValidation: accessFirst('fiscal', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = pendingsQuery.parse(request.query ?? {});
-    if (await ownOnlyFiscal(request, 'view')) return successResponse({ items: [], count: 0, restricted: true }, request.id);
+    if (await ownOnlyFiscal(request, 'view')) return successResponse({ items: [], count: 0, restricted: true, delayedSince: null }, request.id);
     const filter = { ...(query.status ? { status: query.status } : {}), ...(query.establishmentId ? { establishmentId: query.establishmentId } : {}) };
     const items = await pendings.list(session.scope, { ...filter, ...(query.limit ? { limit: query.limit } : {}) });
     // FIX-O9 (item 8): `count` = total com os mesmos filtros (o sino mostra o total, não o tamanho da página).
-    return successResponse({ items: await pendingsWithNames(items), count: await pendings.count(session.scope, filter), restricted: false }, request.id);
+    return successResponse({ items: await pendingsWithNames(items), count: await pendings.count(session.scope, filter), restricted: false,
+      delayedSince: await pendings.delayedSince(session.scope) }, request.id);
   });
 
   app.post('/api/fiscal/v2/auto-issue/pendings/:id/resolve', { schema: schemas.resolve, preValidation: accessFirst('fiscal', 'edit') }, async (request) => {
@@ -263,7 +269,8 @@ export async function registerFiscalAutoIssueRoutes(app: FastifyInstance, depend
 
   app.get('/api/fiscal/v2/auto-issue/:establishmentId', { schema: schemas.view, preValidation: accessFirst('fiscal_setup', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
-    return successResponse({ settings: await withNames(await approvals.view(session.scope, establishmentOf(request))) }, request.id);
+    const settings = await withNames(await approvals.view(session.scope, establishmentOf(request)));
+    return successResponse({ settings, paymentNotices: await paymentNotices(session.scope, settings.establishmentId) }, request.id);
   });
 
   app.post('/api/fiscal/v2/auto-issue/:establishmentId/preview', { schema: schemas.preview, preValidation: accessFirst('fiscal_setup', 'approve') }, async (request) => {

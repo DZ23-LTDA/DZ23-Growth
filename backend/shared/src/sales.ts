@@ -2,13 +2,14 @@
  * F2-C2: documentos de venda (orçamento, pedido e venda), compartilhados entre o backend e o front.
  *
  * Dinheiro em centavos inteiros (`Cents`), percentuais em pontos-base (`Bp`; 1000 = 10 %),
- * quantidades em texto decimal com até 4 casas ("0.5"), datas em `AAAA-MM-DD`. Sem import: o front
- * importa este arquivo pelo caminho relativo.
+ * quantidades em texto decimal com até 4 casas ("0.5"), datas em `AAAA-MM-DD`. Só import de tipo: o
+ * front importa este arquivo pelo caminho relativo.
  *
  * Os estados e as transições também estão no banco (migração 20261202000700_f2_documentos_de_venda.sql,
  * `dz23_private.sales_transition_allowed` e o CHECK de status); o teste estático confere que são os
  * mesmos.
  */
+import type { CommissionTaxBase, PriceTaxMode } from './price-tax.js';
 
 export const SALES_DOCUMENT_KINDS = ['orcamento', 'pedido', 'venda'] as const;
 export type SalesDocumentKind = (typeof SALES_DOCUMENT_KINDS)[number];
@@ -69,6 +70,13 @@ export const SALES_EDITABLE_STATUSES = {
  * Venda confirmada: só estes campos mudam (o resto é `SALE_LOCKED`). F2-FIX16: o vendedor saiu — a
  * venda já gerou comissão e conta no relatório "por vendedor"; para corrigir, cancele e refaça.
  */
+/**
+ * A venda nasceu de um orçamento do caixa: guardou a origem dele (PEND-278), mas nunca passou pelo caixa. É venda de Vendas, com documento de
+ * origem e sem a marca que o espelho do caixa leva nas observações internas. A mesma regra em SQL é `notPosMirror` (`sales-channel.sql.ts`).
+ */
+export const bornFromPosQuote = (sale: { origin: string; sourceDocumentId?: string | null | undefined; internalNotes?: string | null | undefined }): boolean =>
+  sale.origin === 'pdv' && Boolean(sale.sourceDocumentId) && !(sale.internalNotes ?? '').includes('"pdvSaleId"');
+
 export const SALE_CONFIRMED_EDITABLE_FIELDS = ['notes', 'internalNotes'] as const;
 export type SaleConfirmedEditableField = (typeof SALE_CONFIRMED_EDITABLE_FIELDS)[number];
 
@@ -130,6 +138,8 @@ export interface SalesTotals {
   discountCents: number;
   freightCents: number;
   otherCostsCents: number;
+  /** R27: total menos o combinado (tributos por fora; na NFS-e pode ser até -3 centavos por item). Ausente quando é 0. */
+  taxesOnTopCents?: number;
   totalCents: number;
 }
 
@@ -167,6 +177,8 @@ export interface SalesDocument {
   contractId?: string;
   ownerId: string;
   approvedDiscountBy?: string;
+  /** R27: o preço combinado já tem CBS e IBS (`inclui`) ou eles somam por cima (`sem`). Ausente = `inclui`. */
+  priceTaxMode?: PriceTaxMode;
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
@@ -194,10 +206,17 @@ export interface SalesSettings {
   defaultInstallments: number;
   defaultIntervalDays: number;
   quoteFooter?: string;
+  /** R27: o preço cadastrado já tem CBS e IBS? Ausente = `inclui`. */
+  priceTaxMode?: PriceTaxMode;
+  /** R27: base da comissão. Ausente = `combinado`. */
+  commissionTaxBase?: CommissionTaxBase;
 }
 
 /** R-F6-73: a parte das configurações que o formulário de venda e o PDF do orçamento usam, aberta a quem vê vendas (sem a numeração). */
-export type SalesRules = Pick<SalesSettings, 'maxDiscountBp' | 'defaultValidityDays' | 'quoteFooter'>;
+export type SalesRules = Pick<SalesSettings, 'maxDiscountBp' | 'defaultValidityDays' | 'quoteFooter'> & {
+  /** R27-C6: só vem quando o preço é cadastrado sem CBS e IBS. */
+  priceTaxMode?: 'sem';
+};
 
 export const DEFAULT_SALES_SETTINGS: Readonly<SalesSettings> = Object.freeze({
   maxDiscountBp: 10000,

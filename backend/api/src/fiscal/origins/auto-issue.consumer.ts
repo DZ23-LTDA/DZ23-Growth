@@ -29,11 +29,12 @@
  */
 
 import {
-  EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState, eventErrorCode, eventScopeKey, isTransientDatabaseError, safeEventCursorBound,
+  EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState, eventErrorCode, eventScopeKey, safeEventCursorBound,
 } from '../../accounting-events/event-cursor.js';
+import { isTransientDatabaseError } from '../../database/transient-error.js';
 import { isPendingFiscalStatus, isRetryableFiscalStatus } from '../issuance/state-machine.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
-import { autoIssuePendingId } from './auto-issue.repository.js';
+import { autoIssuePendingId, isUuid } from './auto-issue.repository.js';
 import { AUTO_ISSUE_REVIEW_REASON, AutoIssueReview } from './auto-issue.review.js';
 import {
   AUTO_ISSUE_ACTOR,
@@ -455,6 +456,8 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
       preview = await port.preview(ctx, input.origin, { type: input.type, establishmentId: input.establishmentId });
     } catch (error) {
       if (!isDomainError(error)) throw error;
+      // PEND-226: alguém já disse que esta venda não tem nota por aqui; não há o que avisar.
+      if (error.code === 'FISCAL_SALE_MARKED') return 'done';
       await gap(error.code, error.message);
       return 'done';
     }
@@ -479,6 +482,7 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
       // tentativas, vira a pendência de erro inesperado com o código e a fila segue (antes parava em silêncio, sem teto).
       if (code !== undefined && OPERATION_MOVED_CODES.has(code)) throw error;
       if (!isDomainError(error)) throw error;
+      if (error.code === 'FISCAL_SALE_MARKED') return 'done';
       await gap(error.code, error.message);
       return 'done';
     }
@@ -496,6 +500,22 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
     return 'done';
   }
 
+  /** PEND-393: a venda do evento, também quando o motivo apareceu antes de achar a operação: é por ela que a marcação é conferida. */
+  private async saleOf(scope: FiscalScope, event: AutoIssueEvent): Promise<string | null> {
+    if (!event.financeDocumentId) return null;
+    const { backend } = this.deps;
+    try {
+      const finance = await backend.transaction(scope, (tx) => backend.repository.financeDocument(tx, scope, event.financeDocumentId!));
+      const sale = finance && (finance.origin === 'venda' || finance.origin === 'contrato') ? finance.originRef?.toLowerCase() ?? '' : '';
+      return isUuid(sale) ? sale : null;
+    } catch (error) {
+      // sem a venda, a pendência sai mesmo assim: avisar a mais é melhor que esconder. Só o código vai para o log.
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.pending_sale_unavailable', eventSeq: event.seq, code: capabilityErrorCode(error) },
+        'aviso: a pendência da emissão automática sai sem a venda (não foi possível lê-la agora)');
+      return null;
+    }
+  }
+
   private async pending(scope: FiscalScope, audit: AutoIssueAudit, report: AutoIssueRunReport, input: {
     kind: AutoIssuePendingKind; establishmentId: string | null; event: AutoIssueEvent; dedupeKey: string; reasonCode: string; message: string;
     origin: AutoIssueOrigin | null; salesDocumentId: string | null; fiscalDocumentId: string | null; standingApprovalId: string | null;
@@ -503,10 +523,11 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
     const { backend } = this.deps;
     const id = autoIssuePendingId(scope, input.event.id, input.dedupeKey);
     const reasonCode = /^[A-Z0-9_]{2,80}$/u.test(input.reasonCode) ? input.reasonCode : 'AUTO_ISSUE_NOT_ISSUED';
+    const salesDocumentId = input.salesDocumentId ?? await this.saleOf(scope, input.event);
     await backend.transaction(scope, async (tx) => {
       const inserted = await backend.repository.insertPending(tx, scope, {
         id, establishmentId: input.establishmentId, eventId: input.event.id, eventSeq: input.event.seq, dedupeKey: input.dedupeKey, kind: input.kind, reasonCode,
-        message: clip(input.message), originKind: input.origin?.kind ?? null, originId: input.origin?.id ?? null, salesDocumentId: input.salesDocumentId,
+        message: clip(input.message), originKind: input.origin?.kind ?? null, originId: input.origin?.id ?? null, salesDocumentId,
         fiscalDocumentId: input.fiscalDocumentId, standingApprovalId: input.standingApprovalId, createdBy: AUTO_ISSUE_ACTOR,
       });
       if (!inserted) return;

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { postgresStoreNoticeReader } from '../fiscal/payment-integration/store-notice.js';
 import { PosSettingsService, inMemoryPosSettingsBackend, postgresPosSettingsBackend } from '../pos/settings/pos-settings.service.js';
 import { POS_SETTINGS_ERROR_CODES, posSettingsErrorStatus } from '../pos/settings/pos-settings.types.js';
 import { TERMINAL_ERROR_CODES, TerminalService, postgresTerminalBackend, terminalErrorStatus } from '../pos/terminals/index.js';
@@ -12,6 +13,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { StoreNoticeReader } from '../fiscal/payment-integration/store-notice.js';
 import type { PosSettingsBackend } from '../pos/settings/pos-settings.service.js';
 import type { PosSettingsActorContext } from '../pos/settings/pos-settings.types.js';
 import type { TerminalActorContext, TerminalBackend, TerminalScope } from '../pos/terminals/index.js';
@@ -42,6 +44,8 @@ export type PosTerminalPluginDependencies = {
    * chega ao banco por esta rota.
    */
   settingsBackend?: PosSettingsBackend<unknown>;
+  /** Aviso do pagamento integrado para a loja. Padrão: Postgres; com `backend` injetado (app de teste) e sem este, nenhum aviso. */
+  paymentNotices?: StoreNoticeReader;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
   /** Módulo PDV ligado na empresa e na licença. Padrão: `requirePosModule`. */
@@ -181,6 +185,7 @@ export async function registerPosTerminalRoutes(app: FastifyInstance, dependenci
   const service = new TerminalService(backend);
   const settings = new PosSettingsService(dependencies.settingsBackend
     ?? (dependencies.backend ? inMemoryPosSettingsBackend() : (postgresPosSettingsBackend(app.database) as PosSettingsBackend<unknown>)));
+  const paymentNotices = dependencies.paymentNotices ?? (dependencies.backend ? async () => [] : postgresStoreNoticeReader(app.database, { now: () => new Date() }, app.log));
   const sink = dependencies.audit ?? auditSinkOf(app);
   const requireModule = dependencies.requireModule ?? requirePosModule;
 
@@ -226,7 +231,7 @@ export async function registerPosTerminalRoutes(app: FastifyInstance, dependenci
   // saber se a venda offline está ligada); gravar: caixa: aprovar da empresa inteira ("só os seus" → 403 ACCESS_OWN_ONLY).
   app.get('/api/pos/v2/settings', { schema: schemas.settings, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
-    return successResponse({ settings: await settings.get(session.scope) }, request.id);
+    return successResponse({ settings: await settings.get(session.scope), paymentNotices: await paymentNotices(session.scope) }, request.id);
   });
 
   app.put('/api/pos/v2/settings', { schema: schemas.updateSettings, preValidation: accessFirst('approve') }, async (request) => {

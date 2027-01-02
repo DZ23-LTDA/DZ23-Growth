@@ -8,6 +8,8 @@ export type DatabasePoolConfig = {
   idleTimeoutMillis: number;
   connectionTimeoutMillis: number;
   statementTimeoutMillis: number;
+  idleInTransactionTimeoutMillis: number;
+  lockTimeoutMillis: number;
   ssl: false | { rejectUnauthorized: boolean };
 };
 
@@ -19,6 +21,8 @@ export function createDatabasePoolConfig(env: AppEnv): DatabasePoolConfig {
     idleTimeoutMillis: env.DATABASE_IDLE_TIMEOUT,
     connectionTimeoutMillis: env.DATABASE_CONNECTION_TIMEOUT,
     statementTimeoutMillis: env.DATABASE_STATEMENT_TIMEOUT,
+    idleInTransactionTimeoutMillis: env.DATABASE_IDLE_IN_TRANSACTION_TIMEOUT,
+    lockTimeoutMillis: env.DATABASE_LOCK_TIMEOUT,
     ssl: env.DATABASE_SSL ? { rejectUnauthorized: true } : false,
   };
 }
@@ -31,6 +35,8 @@ export function toPgPoolConfig(config: DatabasePoolConfig): PoolConfig {
     idleTimeoutMillis: config.idleTimeoutMillis,
     connectionTimeoutMillis: config.connectionTimeoutMillis,
     statement_timeout: config.statementTimeoutMillis,
+    idle_in_transaction_session_timeout: config.idleInTransactionTimeoutMillis,
+    lock_timeout: config.lockTimeoutMillis,
     ssl: config.ssl,
   };
 }

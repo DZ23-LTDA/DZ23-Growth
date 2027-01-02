@@ -28,6 +28,8 @@ export type UpdateUserProfileInput = UserLookupById & {
 
 export interface UserRepository {
   getUserById(input: UserLookupById): Promise<User | undefined>;
+  /** As pessoas pedidas que existem, pelo id, numa leitura só (listas e nomes nunca consultam pessoa por pessoa). */
+  getUsersByIds(userIds: readonly string[]): Promise<Map<string, User>>;
   getUserByEmail(input: UserLookupByEmail): Promise<User | undefined>;
   createUser(input: CreateUserInput): Promise<User>;
   updateUserStatus(input: UpdateUserStatusInput): Promise<User | undefined>;

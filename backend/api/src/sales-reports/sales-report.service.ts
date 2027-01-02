@@ -1,5 +1,7 @@
+import { agreedCentsOf } from '../../../shared/src/price-installments.js';
 import { divideRoundHalfEven } from '../../../shared/src/rounding.js';
 import { decideAccess } from '../access-control/access-policy.js';
+import { statusForSales } from '../sales/sales.ports.js';
 
 import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { SalesDocument } from '../../../shared/src/sales.js';
@@ -14,10 +16,12 @@ import type { SalesDocumentSummary, SalesListQuery, SalesListResult, SalesScope 
  * - Só venda `confirmada` entra; cancelada sai. Orçamento e pedido não são venda.
  * - Bruto = líquido + desconto do cabeçalho (itens já com o desconto da linha, + frete + outros);
  *   descontos = desconto do cabeçalho; líquido = total da venda. Assim bruto − descontos = líquido.
+ * - R27-B6: venda é o preço combinado. O que soma por fora (CBS, IBS, IPI, ICMS-ST) é cobrado e repassado: não entra no bruto, no líquido, no
+ *   ticket nem nos grupos; vem à parte em `taxesOnTopCents` (só quando há) e entra na conferência, porque o cliente deve o total com ele.
  * - Ticket médio = líquido ÷ quantidade, meio para cima (centavo inteiro).
  * - Recebíveis: soma das parcelas não canceladas das vendas do relatório (`statusForSale`). Em aberto
- *   = aberta/vencida, valor − recebido; recebido = o que já entrou. `differenceCents` = líquido −
- *   recebíveis e deve ser 0; diferente de 0 vai na resposta (a tela mostra o alerta), nunca some.
+ *   = aberta/vencida, valor − recebido; recebido = o que já entrou. `differenceCents` = líquido (com o
+ *   imposto por fora) − recebíveis e deve ser 0; diferente de 0 vai na resposta (a tela mostra o alerta), nunca some.
  * - "Só os seus" (vendedor): totais E grupos só com as vendas dele (`ownerIds`, filtrado no
  *   repositório, antes de somar). `groupBy=vendedor` mostra só a linha dele.
  * - Colunas de recebíveis só para quem vê TODOS os títulos a receber (`canSeeAllReceivables`); senão
@@ -35,7 +39,7 @@ export const SALES_REPORT_MAX_DAYS = 366;
 export const SALES_REPORT_MAX_SALES = 10_000;
 export const SALES_REPORT_SOURCE = 'vendas confirmadas + contas a receber vinculadas';
 /** Leituras do financeiro em paralelo (uma por venda). */
-const RECEIVABLE_READS_IN_PARALLEL = 8;
+const READS_IN_PARALLEL = 8;
 const PAGE_SIZE = 200;
 const NO_SALESPERSON_KEY = 'sem-vendedor';
 
@@ -79,6 +83,8 @@ export interface SalesReportTotals {
   discountCents: number;
   netCents: number;
   averageTicketCents: number;
+  /** Imposto somado por fora e cobrado do cliente nestas vendas; ausente quando não há. */
+  taxesOnTopCents?: number;
   receivableOpenCents: number | null;
   receivedCents: number | null;
 }
@@ -109,10 +115,18 @@ export interface SalesReportReaders {
   sales: {
     list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult>;
     get(scope: SalesScope, id: string): Promise<SalesDocument | null>;
+    /** As leituras em lote existem em todo repositório do app; sem elas (leitor de um relatório só), um registro por vez. */
+    getMany?(scope: SalesScope, ids: readonly string[]): Promise<ReadonlyMap<string, SalesDocument>>;
   };
-  receivables: Pick<ReceivablesPort<unknown>, 'statusForSale'>;
-  parties: { get(scope: SalesScope, id: string): Promise<{ name: string } | null> };
-  salespeople: { getSalesperson(scope: SalesScope, id: string): Promise<{ name: string } | null> };
+  receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'statusForSales'>;
+  parties: {
+    get(scope: SalesScope, id: string): Promise<{ name: string } | null>;
+    namesOf?(scope: SalesScope, ids: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  };
+  salespeople: {
+    getSalesperson(scope: SalesScope, id: string): Promise<{ name: string } | null>;
+    salespersonNames?(scope: SalesScope, ids: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  };
   now?: () => Date;
 }
 
@@ -216,17 +230,20 @@ export class SalesReportService {
     let grossCents = 0;
     let discountCents = 0;
     let netCents = 0;
+    let taxesOnTopCents = 0;
     for (const sale of sales) {
-      netCents += sale.totals.totalCents;
+      const agreed = agreedCentsOf(sale.totals);
+      netCents += agreed;
+      taxesOnTopCents += sale.totals.totalCents - agreed;
       discountCents += sale.totals.discountCents;
-      grossCents += sale.totals.totalCents + sale.totals.discountCents;
+      grossCents += agreed + sale.totals.discountCents;
     }
 
     let receivableOpenCents: number | null = null;
     let receivedCents: number | null = null;
     let receivablesCents: number | null = null;
     if (viewer.canSeeReceivables) {
-      const statuses = await mapInBatches(sales, RECEIVABLE_READS_IN_PARALLEL, (sale) => this.readers.receivables.statusForSale(scope, sale.id));
+      const statuses = [...(await statusForSales(this.readers.receivables, scope, sales.map((sale) => sale.id))).values()];
       receivableOpenCents = 0;
       receivedCents = 0;
       receivablesCents = 0;
@@ -249,14 +266,15 @@ export class SalesReportService {
         discountCents,
         netCents,
         averageTicketCents: divideCentsNbr5891(netCents, sales.length),
+        ...(taxesOnTopCents === 0 ? {} : { taxesOnTopCents }),
         receivableOpenCents,
         receivedCents,
       },
       groups: await this.groups(scope, query.groupBy, sales),
       reconciliation: {
-        salesNetCents: netCents,
+        salesNetCents: netCents + taxesOnTopCents,
         receivablesCents,
-        differenceCents: receivablesCents === null ? null : netCents - receivablesCents,
+        differenceCents: receivablesCents === null ? null : netCents + taxesOnTopCents - receivablesCents,
       },
       restricted: !viewer.canSeeReceivables,
       generatedAt: this.now().toISOString(),
@@ -296,7 +314,9 @@ export class SalesReportService {
     };
 
     if (groupBy === 'item') {
-      const documents = await mapInBatches(sales, RECEIVABLE_READS_IN_PARALLEL, (sale) => this.readers.sales.get(scope, sale.id));
+      const reader = this.readers.sales;
+      const documents = reader.getMany ? (await reader.getMany(scope, sales.map((sale) => sale.id))).values()
+        : await mapInBatches(sales, READS_IN_PARALLEL, (sale) => reader.get(scope, sale.id));
       for (const doc of documents) {
         if (!doc) continue;
         const lines = new Map<string, { netCents: number; label: string }>();
@@ -309,17 +329,20 @@ export class SalesReportService {
       }
     } else {
       for (const sale of sales) {
-        if (groupBy === 'dia') add(sale.issueDate, sale.totals.totalCents, sale.issueDate, dayLabel(sale.issueDate));
-        else if (groupBy === 'mes') add(sale.issueDate.slice(0, 7), sale.totals.totalCents, sale.issueDate.slice(0, 7), monthLabel(sale.issueDate.slice(0, 7)));
-        else if (groupBy === 'vendedor') add(sale.salespersonId ?? NO_SALESPERSON_KEY, sale.totals.totalCents, '');
-        else add(sale.partyId, sale.totals.totalCents, '');
+        const agreed = agreedCentsOf(sale.totals);
+        if (groupBy === 'dia') add(sale.issueDate, agreed, sale.issueDate, dayLabel(sale.issueDate));
+        else if (groupBy === 'mes') add(sale.issueDate.slice(0, 7), agreed, sale.issueDate.slice(0, 7), monthLabel(sale.issueDate.slice(0, 7)));
+        else if (groupBy === 'vendedor') add(sale.salespersonId ?? NO_SALESPERSON_KEY, agreed, '');
+        else add(sale.partyId, agreed, '');
       }
     }
 
     if (groupBy === 'vendedor' || groupBy === 'cliente') {
-      await mapInBatches([...buckets.values()], RECEIVABLE_READS_IN_PARALLEL, async (bucket) => {
-        bucket.label = await this.labelFor(scope, groupBy, bucket.key);
-      });
+      const names = await this.namesOf(scope, groupBy, [...buckets.keys()].filter((key) => key !== NO_SALESPERSON_KEY));
+      for (const bucket of buckets.values()) {
+        bucket.label = groupBy === 'vendedor' && bucket.key === NO_SALESPERSON_KEY ? 'Sem vendedor'
+          : names.get(bucket.key) ?? (groupBy === 'vendedor' ? 'Vendedor removido' : 'Cliente removido');
+      }
     }
 
     const chronological = groupBy === 'dia' || groupBy === 'mes';
@@ -330,12 +353,13 @@ export class SalesReportService {
       .map((bucket) => ({ key: bucket.key, label: bucket.label ?? bucket.key, count: bucket.count, netCents: bucket.netCents }));
   }
 
-  private async labelFor(scope: SalesScope, groupBy: 'vendedor' | 'cliente', key: string): Promise<string> {
-    if (groupBy === 'vendedor') {
-      if (key === NO_SALESPERSON_KEY) return 'Sem vendedor';
-      return (await this.readers.salespeople.getSalesperson(scope, key))?.name ?? 'Vendedor removido';
-    }
-    return (await this.readers.parties.get(scope, key))?.name ?? 'Cliente removido';
+  private async namesOf(scope: SalesScope, groupBy: 'vendedor' | 'cliente', ids: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const { salespeople, parties } = this.readers;
+    if (groupBy === 'vendedor' && salespeople.salespersonNames) return salespeople.salespersonNames(scope, ids);
+    if (groupBy === 'cliente' && parties.namesOf) return parties.namesOf(scope, ids);
+    const found = await mapInBatches(ids, READS_IN_PARALLEL, async (id) => [
+      id, (groupBy === 'vendedor' ? await salespeople.getSalesperson(scope, id) : await parties.get(scope, id))?.name] as const);
+    return new Map(found.filter((row): row is readonly [string, string] => row[1] !== undefined));
   }
 }
 

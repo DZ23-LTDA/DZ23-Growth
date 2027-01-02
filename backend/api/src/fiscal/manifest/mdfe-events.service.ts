@@ -114,8 +114,8 @@ export interface MdfeEventResult {
 }
 
 /** FIX-CODEX-O6 (C8): porta do arquivo fiscal da G1 (`FiscalArchiveService.store`) para o XML do evento. */
-export interface MdfeEventArchivePort<Tx = unknown> {
-  store(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
+export interface MdfeEventArchivePort {
+  storeNow(ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
 }
 
 export interface MdfeEventsDeps<Tx = unknown> {
@@ -127,7 +127,7 @@ export interface MdfeEventsDeps<Tx = unknown> {
    * FIX-CODEX-O6 (C8): guarda o XML do evento que o emissor só entrega na resposta do pedido (Focus: condutor, DF-e e
    * encerramento), ligado à nota e ao evento, na primeira leitura. Sem a porta, nada é guardado aqui.
    */
-  archive?: MdfeEventArchivePort<Tx>;
+  archive?: MdfeEventArchivePort;
   logger?: { error(context: Record<string, unknown>, message: string): void };
 }
 
@@ -677,7 +677,7 @@ export class MdfeEventsService<Tx = unknown> {
     if (!archive) return;
     const ctx: FiscalArchiveContext = { ...scope, actorId: actor.actorId, actorKind: actor.actorKind, ownOnly: false, audit: (event, tx) => actor.audit(event as FiscalAuditEventInput, tx) };
     try {
-      await this.deps.backend.transaction(scope, (tx) => archive.store(tx, ctx, { documentId: row.id, kind: 'xml_evento', eventId, body, source: row.providerId }));
+      await archive.storeNow(ctx, { documentId: row.id, kind: 'xml_evento', eventId, body, source: row.providerId });
     } catch (error) {
       this.deps.logger?.error({ event: 'fiscal.mdfe_event.archive_failed', documentId: row.id, eventId, code: (error as { code?: string }).code ?? null },
         'XML do evento do MDF-e não guardado agora');

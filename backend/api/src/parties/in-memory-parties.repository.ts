@@ -107,6 +107,13 @@ export class InMemoryPartiesRepository implements PartiesRepository<unknown> {
     return row ? structuredClone(row.party) : null;
   }
 
+  async namesOf(scope: PartyScope, ids: readonly string[]): Promise<Map<string, string>> {
+    return new Map(ids.flatMap((id) => {
+      const row = this.alive(scope, id);
+      return row ? [[row.party.id, row.party.name] as const] : [];
+    }));
+  }
+
   async findByDocument(scope: PartyScope, document: PartyDocument): Promise<Party | null> {
     let canonical: PartyDocument;
     try {
@@ -201,6 +208,7 @@ function toParty(id: string, party: NormalizedParty, createdAt: string, updatedA
     municipalRegistration: party.municipalRegistration ?? undefined,
     foreignTaxId: party.foreignTaxId ?? undefined,
     foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason ?? undefined,
+    buyerType: party.buyerType ?? undefined,
     taxpayerIndicator: party.taxpayerIndicator,
     email: party.email ?? undefined,
     phone: party.phone ?? undefined,

@@ -6,7 +6,11 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit-trail/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
+import { postgresPurchaseCredits } from '../api/src/reports/library/purchase-credits.reader.js';
+import { boughtCredits } from '../api/src/reports/reconciliation/raw-sale-taxes.js';
+import { postgresPurchaseReceiptEffects } from '../api/src/purchases/payables/index.js';
 import { PurchaseXmlEntryService, postgresXmlEntryBackend } from '../api/src/purchases/xml-entry/index.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -28,7 +32,7 @@ import type { PurchaseActorContext, PurchaseScope } from '../api/src/purchases/p
  * gravado (linha do recebimento, movimento e saldo do razão) é o líquido; a trilha guarda o regime e o crédito.
  *
  * Nota de crédito SINTETICA (a mesma do teste de unidade): Simples 105750 + 35083 = 140833 (= vNF); Presumido 87750 + 31083;
- * Real 78500 + 28000.
+ * Real 80096 + 28347 (PIS e COFINS sem o ICMS na base).
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -77,7 +81,8 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
   let noteNumber = 0;
 
   const config = () => ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: '4', DATABASE_CONNECTION_TIMEOUT: '15000', DATABASE_STATEMENT_TIMEOUT: '20000' }));
-  const service = () => new PurchaseXmlEntryService({ backend: postgresXmlEntryBackend(database, { storage, ledger, now }) });
+  /** `payable`: a nota também gera a conta a pagar. */
+  const service = (payable = false) => new PurchaseXmlEntryService({ backend: postgresXmlEntryBackend(database, { storage, ledger, now, ...(payable ? { payable: postgresPurchaseReceiptEffects({ now }) } : {}) }) });
   const ctx = (actorId: string): PurchaseActorContext => ({
     scope: A, actorId, access: STOCKKEEPER, businessUnitIds: [],
     audit: async (event, transaction) => auditService.recordInTransaction(auditRequest, { ...(event as AuditEvent), actorId }, transaction!),
@@ -121,11 +126,11 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
     return { id, accessKey };
   }
 
-  async function enter(establishmentId: string, issuedAt = '2026-12-08T12:00:00Z') {
+  async function enter(establishmentId: string, issuedAt = '2026-12-08T12:00:00Z', payable = false) {
     const note = await received(establishmentId, issuedAt);
     const input = { receivedDocumentId: note.id, locationId: ids.location };
-    const preview = await service().preview(ctx('estoquista-p78'), input);
-    const result = await service().confirm(ctx('estoquista-p78'), { ...input, previewHash: preview.previewHash, idempotencyKey: `p78-${randomUUID()}`,
+    const preview = await service(payable).preview(ctx('estoquista-p78'), input);
+    const result = await service(payable).confirm(ctx('estoquista-p78'), { ...input, previewHash: preview.previewHash, idempotencyKey: `p78-${randomUUID()}`,
       ...(preview.reform && preview.reform.pendingReviewIds.length > 0 ? { acceptedReviewIds: preview.reform.pendingReviewIds } : {}) });
     const lines = await sql<{ item: number; cost: string }>(`SELECT l.xml_item_number AS item, l.cost_cents::text AS cost FROM public.purchase_receipt_lines AS l
       WHERE l.receipt_id = $1 ORDER BY l.line_no`, [result.receiptId]);
@@ -230,31 +235,56 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
     expect(before.lines).toEqual([[1, 87_750], [2, 31_083]]);
     const after = await enter(est.presumidoDepoisReal, '2027-01-01T03:30:00Z');
     expect(after.preview.acquisitionCredit.regime).toBe('lucro_real');
-    // FIX-CUSTO-2027 (R-F6-35): esta nota é de 01/01/2027. PIS e COFINS acabaram nessa data, então o Real abate só o ICMS (antes, 78500 e
-    // 28000 com PIS e COFINS); como a nota ainda os destaca, a pessoa confere.
-    expect(after.preview.reform?.pendingReviewIds).toEqual(['PIS_COFINS_EM_2027:1', 'PIS_COFINS_EM_2027:2']);
-    expect(after.lines).toEqual([[1, 87_750], [2, 31_083]]);
+    // PIS e COFINS valem até 28/02/2027: em 01/01/2027 o Real ainda se credita deles, sem nada a conferir.
+    expect(after.preview.reform).toBeUndefined();
+    expect(after.lines).toEqual([[1, 80_096], [2, 28_347]]);
   });
 
-  it('Lucro Real não cumulativo: abate ICMS, PIS e COFINS — 78500 e 28000 (Σ 106500 = 140833 − 34333); trilha com o regime e o crédito', async () => {
+  it('fim de PIS e COFINS: 28/02/2027 às 23h30 em São Paulo ainda abate; em 01/03 o Real abate só o ICMS e a pessoa confere o destaque', async () => {
+    const last = await enter(est.real, '2027-03-01T02:30:00Z');
+    expect(last.preview.reform).toBeUndefined();
+    expect(last.lines).toEqual([[1, 80_096], [2, 28_347]]);
+    const first = await enter(est.real, '2027-03-01T03:30:00Z');
+    expect(first.preview.acquisitionCredit).toMatchObject({ regime: 'lucro_real', reason: 'real_abate_icms_2027' });
+    expect(first.preview.reform?.pendingReviewIds).toEqual(['PIS_COFINS_EM_2027:1', 'PIS_COFINS_EM_2027:2']);
+    expect(first.lines).toEqual([[1, 87_750], [2, 31_083]]);
+  });
+
+  it('Lucro Real não cumulativo: abate ICMS, PIS e COFINS — 80096 e 28347 (Σ 108443 = 140833 − 32390); trilha com o regime e o crédito', async () => {
     const { preview, lines, movements, result } = await enter(est.real);
     expect(preview.acquisitionCredit).toMatchObject({ regime: 'lucro_real', reason: 'real_abate_icms_pis_cofins' });
-    expect(preview.totals).toEqual({ goodsCents: 133_333, totalCostCents: 106_500, recoverableCreditCents: 34_333 });
-    expect(lines).toEqual([[1, 78_500], [2, 28_000]]);
-    expect(movements).toEqual([[ids.paraf, 78_500], [ids.porca, 28_000]]);
-    expect(await sql<{ cost: string }>('SELECT total_cost_cents::text AS cost FROM public.purchase_receipts WHERE id = $1', [result.receiptId])).toEqual([{ cost: '106500' }]);
+    expect(preview.totals).toEqual({ goodsCents: 133_333, totalCostCents: 108_443, recoverableCreditCents: 32_390 });
+    expect(lines).toEqual([[1, 80_096], [2, 28_347]]);
+    expect(movements).toEqual([[ids.paraf, 80_096], [ids.porca, 28_347]]);
+    expect(await sql<{ cost: string }>('SELECT total_cost_cents::text AS cost FROM public.purchase_receipts WHERE id = $1', [result.receiptId])).toEqual([{ cost: '108443' }]);
     // A trilha guarda `changes` como { campo: [antes, depois] }.
     const audit = await sql<{ credit: Record<string, unknown> }>(`SELECT changes -> 'acquisitionCredit' -> 1 AS credit FROM public.audit_trail
       WHERE tenant_id = $1 AND action = 'purchases.xml_entry.confirm' AND changes -> 'receiptId' ->> 1 = $2`, [tenantId, result.receiptId]);
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.credit).toEqual({ regime: 'lucro_real', reason: 'real_abate_icms_pis_cofins', recoverableCreditCents: 34_333,
+    expect(audit[0]!.credit).toEqual({ regime: 'lucro_real', reason: 'real_abate_icms_pis_cofins', recoverableCreditCents: 32_390,
       abates: { icms: true, pisCofins: true, ipi: false, icmsSt: false } });
+  });
+
+  it('nota de janeiro de 2027 no Lucro Real: a DRE abate o crédito no mês da conta, igual à conferência diária; no Simples, nada', async () => {
+    const period = { from: '2027-01-01', to: '2027-01-31' };
+    const credits = async () => [await database.withTenantScope(A, (tx: DatabaseTransaction) => postgresPurchaseCredits(tx, A, period)),
+      await database.withTenantScope(A, (tx: DatabaseTransaction) => boughtCredits(tx, { ...A, timeZone: 'America/Sao_Paulo', today: '2027-01-15', ...period }))];
+    expect(await credits()).toEqual([[], 0n]);
+    await database.withTenantScope(A, (tx: DatabaseTransaction) => provisionFinanceDefaults(tx, A));
+    await enter(est.simples, '2027-01-11T12:00:00Z', true);
+    expect(await credits()).toEqual([[], 0n]);
+    const { preview } = await enter(est.real, '2027-01-11T12:00:00Z', true);
+    // Compra sem conta a pagar não tem despesa na DRE, e por isso também não tem crédito.
+    await enter(est.real, '2027-01-12T12:00:00Z');
+    const cents = preview.totals!.recoverableCreditCents!;
+    expect(cents).toBeGreaterThan(18_000);
+    expect(await credits()).toEqual([[{ month: '2027-01', cents }], BigInt(cents)]);
   });
 
   it('versão corrigida (fechada) não vale: o estabelecimento corrigido de Presumido para Real abate como Real', async () => {
     const { preview, lines } = await enter(est.corrigido);
     expect(preview.acquisitionCredit.regime).toBe('lucro_real');
-    expect(lines).toEqual([[1, 78_500], [2, 28_000]]);
+    expect(lines).toEqual([[1, 80_096], [2, 28_347]]);
   });
 
   it('estabelecimento sem perfil fiscal na data: nada abatido (comportamento anterior) e a prévia diz como resolver', async () => {
@@ -264,8 +294,9 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
   });
 
   it('o saldo da empresa soma os custos líquidos de todas as entradas (razão sem divergência)', async () => {
-    // paraf: Simples 105750 + Presumido 87750 ×2 + Real 78500 ×2 (Real e corrigido) + Real de 01/01/2027 87750 (sem PIS/COFINS) + sem perfil 105750
-    const expected = 105_750 + 87_750 * 2 + 78_500 * 2 + 87_750 + 105_750;
+    // paraf no Real: 1000,00 + frete 7,50 + IPI 50,00 − ICMS 180,00 − PIS 13,65 − COFINS 62,89 (1,65 % e 7,6 % de 1000,00 + 7,50 − 180,00) = 800,96
+    // Simples 105750 ×2 + Presumido 87750 ×2 + Real 80096 ×6 (Real, corrigido, 01/01, 28/02 e os dois de janeiro de 2027) + Real de 01/03/2027 87750 (sem PIS e COFINS) + sem perfil 105750
+    const expected = 105_750 * 2 + 87_750 * 2 + 80_096 * 6 + 87_750 + 105_750;
     expect(await sql<{ value: string }>(`SELECT s.stock_value_cents::text AS value FROM public.inventory_item_stock AS s
       WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.product_id = $3`, [A.tenantId, A.companyId, ids.paraf])).toEqual([{ value: String(expected) }]);
   });

@@ -175,11 +175,11 @@ describe('F3-FIX7b item 14: lista de lotes com escopo de centro avisa quando par
         const items = Array.from({ length: Math.max(0, Math.min(filter.pageSize, totalBatches - start)) }, (_, offset) => batch(start + offset + 1));
         return { items, total: totalBatches };
       },
-      listItems: async () => [],
+      listItemsOf: async () => [],
       // F3-FIX11: a lista traz `approvalsCount` de cada lote da página.
-      listApprovals: async () => [],
+      listApprovalsOf: async () => [],
     };
-    const backend = { repository, ledger: { readInstallments: async () => [], findDocument: async () => null }, transaction: async (_scope: FinanceScope, work: (tx: unknown) => Promise<unknown>) => work(undefined) };
+    const backend = { repository, ledger: { readInstallments: async () => [], findDocuments: async () => new Map() }, transaction: async (_scope: FinanceScope, work: (tx: unknown) => Promise<unknown>) => work(undefined) };
     return new PaymentBatchesService<unknown>({ backend: backend as never, partner: { resolve: async () => null } as never, systemAudit: async () => undefined });
   }
 

@@ -94,7 +94,29 @@ export interface TaxRule {
   notes?: string | null;
 }
 
-export type ResolveFailureCode = 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';
+/** Etiqueta (`scenarios`) da regra do catálogo que diz que o tributo acabou (LC 214, arts. 502, 509 e 542). */
+export const ENDED_TAX_TAG = 'efeito:tributo-extinto';
+/** Só destaque na nota: nada a cobrar nem a recolher. */
+export const INFORMATIVE_TAX_TAG = 'efeito:destaque-sem-recolhimento';
+
+/**
+ * Critério reservado (`operationId`) da regra de ICMS que responde se a CBS e o IBS entram na base do imposto. A regra da empresa diz o
+ * estado em `ufOrigin`: na pergunta, ele é o estado cuja legislação se consulta (o de destino, no DIFAL).
+ */
+export const ICMS_BASE_DECISION_CRITERION = 'base-do-icms:cbs-ibs';
+export const ICMS_BASE_TAGS = {
+  included: 'efeito:cbs-ibs-na-base-do-icms',
+  excluded: 'efeito:cbs-ibs-fora-da-base-do-icms',
+} as const;
+/** Etiqueta da regra que é orientação publicada pela Receita do estado, sem citar lei nem decreto: responde a venda nova e avisa, mas não barra nota. */
+export const STATE_GUIDANCE_TAG = 'fonte:orientacao-do-estado';
+/** Escolha da empresa que vence a orientação do estado (nunca a lei nem o decreto), na vigência dela. */
+export const GUIDANCE_EXCEPTION_TAG = 'excecao:orientacao-do-estado';
+/** Exceção desfeita antes de começar: fica guardada e não responde nada. */
+export const VOID_EXCEPTION_TAG = 'excecao:desfeita';
+
+/** `TAX_RULE_NOT_APPLICABLE`: há regra da empresa, mas o tributo está extinto na data do fato. */
+export type ResolveFailureCode = 'TAX_RULE_NOT_APPLICABLE' | 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';
 export type ResolveOutcome = { ok: true; rule: TaxRule } | { ok: false; code: ResolveFailureCode; taxKind: TaxKind; missing: string;
   /** Ids@versão das regras envolvidas (a pendente ou as empatadas). */
   ruleIds?: string[] };

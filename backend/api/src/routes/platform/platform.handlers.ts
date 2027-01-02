@@ -4,11 +4,13 @@ import { sql } from 'drizzle-orm';
 
 import { hasPendingAccessReview } from '../../auth/session-audit/email-proof-review.js';
 import { listDuplicateSubscriptions, listPaidTimeLeft, listPendingBillingNotices, listUnreleasedPayments, readPaymentCheckDelay } from '../../billing/webhooks/pending-billing-notices.js';
+import { listUnknownRefunds } from '../../payments/webhooks/unknown-refunds.js';
 import { databaseRecovery } from '../../privacy/retention/recovery-state.js';
 import { successResponse } from '../../core/responses.js';
 import { createTenantContextFromRequest } from '../../composition/index.js';
 import { AuthPluginError, requirePermission, requireRecentStrongAuthentication } from '../../security/index.js';
 import { collectProviderEgressFor, collectProviderEgressHealth } from './provider-egress.health.js';
+import { StoppedWorkNotFoundError } from './stopped-work.service.js';
 import { createSecretRotationPlan } from '../../../../scripts/secret-rotation-plan.js';
 import { secretRotationScopeRules } from '../../../../scripts/secret-rotation-check.js';
 import type { EmailHealth } from '../../auth/second-factor-policy/second-factor-policy.service.js';
@@ -225,6 +227,16 @@ async function unreleasedPayments(request: FastifyRequest, app: FastifyInstance)
   }
 }
 
+/** Quantos estornos são de cobrança que o DZ23 não conhece e ninguém encerrou. null: a consulta falhou. */
+async function unknownRefunds(request: FastifyRequest, app: FastifyInstance): Promise<number | null> {
+  try {
+    return (await listUnknownRefunds(app.database, requirePlatformActorId(request), 1)).total;
+  } catch (error) {
+    request.log.error({ event: 'platform_unknown_refunds_check_failed', err: error }, 'estornos de cobrança desconhecida não consultados');
+    return null;
+  }
+}
+
 /** Empresas com mais de uma assinatura cobrando. null: a consulta falhou. */
 async function duplicateSubscriptions(request: FastifyRequest, app: FastifyInstance): Promise<DuplicateSubscriptions[] | null> {
   try {
@@ -260,7 +272,7 @@ export async function handlePlatformOverview(
   app: FastifyInstance,
 ): Promise<SuccessResponse<Record<string, unknown>>> {
   requirePlatformRead(request);
-  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices, duplicates, paidTime, unreleased, checkDelay, recovery] = await Promise.all([
+  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices, duplicates, paidTime, unreleased, refunds, checkDelay, recovery] = await Promise.all([
     platformServices(app),
     platformWebhooks(app),
     platformBillingSummary(app),
@@ -271,6 +283,7 @@ export async function handlePlatformOverview(
     duplicateSubscriptions(request, app),
     paidTimeLeft(request, app),
     unreleasedPayments(request, app),
+    unknownRefunds(request, app),
     paymentCheckDelay(request, app),
     databaseRecovery(app.database),
   ]);
@@ -282,6 +295,7 @@ export async function handlePlatformOverview(
     duplicateSubscriptions: duplicates,
     paidTimeLeft: paidTime,
     unreleasedPayments: unreleased,
+    unknownRefunds: refunds,
     paymentCheckDelay: checkDelay,
     activeTenants: request.membershipContext ? 1 : 0,
     activeCompanies: companies.length,
@@ -604,7 +618,7 @@ function rotationScopeForIntegration(id: string): SecretRotationScope | null {
   return scopes[id] ?? null;
 }
 
-/** Aviso da Stripe (evt_…): libera de novo o checkout pago cujo acesso falhou. Os outros avisos são reenviados no provedor. */
+/** Aviso da Stripe (evt_…): libera de novo o checkout pago cujo acesso falhou. Os outros avisos parados se repetem em /api/platform/stopped. */
 export async function handlePlatformWebhookRetry(
   request: FastifyRequest,
   app: FastifyInstance,
@@ -615,12 +629,8 @@ export async function handlePlatformWebhookRetry(
     const { released, reasonCode } = await app.billing.webhooks.releaseCheckout(id, { requestId: request.id, actorId: requirePlatformActorId(request) });
     return successResponse({ id, ok: released, retried: true, ...(reasonCode ? { reason: reasonCode } : {}) }, request.id);
   }
-  return successResponse({
-    id,
-    ok: false,
-    retried: false,
-    reason: 'Webhook replay requires persisted event selection.',
-  }, request.id);
+  // Canal não é aviso: nada a repetir, e a resposta nunca finge que repetiu.
+  throw new StoppedWorkNotFoundError();
 }
 
 function requirePlatformRead(request: FastifyRequest): void {
@@ -672,19 +682,16 @@ async function listVisibleUsers(
   const tenantContext = createTenantContextFromRequest(request);
   const membershipContext = request.membershipContext;
   const companyIds = membershipContext?.allowedCompanyIds ?? [];
-  const users = await Promise.all(companyIds.map(async (companyId) => {
-    const memberships = await app.membership.listCompanyMembers(tenantContext, {
-      tenantId: tenantContext.identity.tenantId,
-      companyId,
-    });
+  const memberships = (await Promise.all(companyIds.map((companyId) => app.membership.listCompanyMembers(tenantContext, {
+    tenantId: tenantContext.identity.tenantId,
+    companyId,
+  })))).flat();
+  const users = await app.users.getUsersByIds(memberships.map((membership) => membership.actorId));
 
-    return Promise.all(memberships.map(async (membership) => ({
-      membership,
-      user: await app.users.getUserById(membership.actorId),
-    })));
-  }));
-
-  return users.flat().filter((entry): entry is { membership: CompanyMembership; user: User } => !!entry.user);
+  return memberships.flatMap((membership) => {
+    const user = users.get(membership.actorId);
+    return user ? [{ membership, user }] : [];
+  });
 }
 
 function toPlatformCompany(company: Company): PlatformCompany {

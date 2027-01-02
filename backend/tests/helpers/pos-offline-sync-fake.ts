@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { posSaleDayOf } from '../../api/src/pos/pos-sale-day.js';
 import { OfflineSyncService } from '../../api/src/pos/offline-sync/index.js';
 import { PRODUTO, fakeSaleV2Backend, shiftId, terminalId } from './pos-sale-v2-fake.js';
 
@@ -9,6 +10,7 @@ import type {
   OfflineSaleRow,
   OfflineSyncBackend,
   OfflineSyncRepository,
+  OfflineSyncServiceOptions,
   OfflineUnusualReason,
   PosDeviceRow,
 } from '../../api/src/pos/offline-sync/index.js';
@@ -23,7 +25,7 @@ export const OPENED_AT = '2026-12-14T11:00:00.000Z';
 export const NOW = '2026-12-14T13:00:00.000Z';
 
 export function fakeOfflineSync(options: {
-  enabled?: boolean; stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; closedAt?: string | null; maxDiscountBp?: number;
+  enabled?: boolean; stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; now?: string; openedAt?: string; closedAt?: string | null; maxDiscountBp?: number; buyerRefusal?: NonNullable<OfflineSyncServiceOptions['buyerRefusal']>;
 } = {}) {
   const saleOptions: { stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; maxDiscountBp?: number } = {
     ...(options.maxDiscountBp === undefined ? {} : { maxDiscountBp: options.maxDiscountBp }),
@@ -41,7 +43,8 @@ export function fakeOfflineSync(options: {
   const stocked: string[] = [];
   /** O costume da empresa nas vendas de antes de hoje. */
   const usual = { recentSales: 0, averageCents: 0 };
-  const window = { openedAt: OPENED_AT, closedAt: options.closedAt ?? null };
+  const clock = () => new Date(options.now ?? NOW);
+  const window = { openedAt: options.openedAt ?? OPENED_AT, closedAt: options.closedAt ?? null };
 
   const repository: OfflineSyncRepository<unknown> = {
     settings: async () => ({ ...settings }),
@@ -123,6 +126,7 @@ export function fakeOfflineSync(options: {
       .sort((left, right) => (left.receivedAt === right.receivedAt ? (left.id < right.id ? 1 : -1) : left.receivedAt < right.receivedAt ? 1 : -1))
       .slice(0, query.limit),
     shiftWindow: async () => ({ ...window }),
+    saleDay: async (_tx, _scope, { soldOfflineAt }) => posSaleDayOf({ soldOfflineAt, recordedAt: clock(), shiftOpenedAt: new Date(window.openedAt), shiftClosedAt: window.closedAt === null ? null : new Date(window.closedAt), timeZone: 'America/Sao_Paulo' }),
     countReceivedSince: async (_tx, _scope, deviceId, since) => [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since).length,
     habits: async (_tx, _scope, deviceId, since) => {
       const own = [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since);
@@ -165,7 +169,7 @@ export function fakeOfflineSync(options: {
     auditTransaction: () => undefined,
   };
   const audits: string[] = [];
-  const service = new OfflineSyncService(backend, { now: () => new Date(NOW) });
+  const service = new OfflineSyncService(backend, { now: clock, ...(options.buyerRefusal ? { buyerRefusal: options.buyerRefusal } : {}) });
   const ctx = (extra: Partial<SaleV2ActorContext> = {}): SaleV2ActorContext => ({
     scope: { tenantId: 'tenant_1', companyId: 'company-1', businessUnitIds: [] }, actorId: 'caixa-1', ownerOnly: false, foreignShift: 'not_found',
     audit: async (event) => { audits.push(event.action); }, ...extra,

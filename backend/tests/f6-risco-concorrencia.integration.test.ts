@@ -14,6 +14,7 @@ import { ContractsService, postgresContractLookups, postgresContractsStore, post
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { businessToday } from '../shared/src/finance.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { cleanupTenant } from './helpers/f6-risco-limpeza.js';
@@ -24,6 +25,8 @@ import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { FinanceActor } from '../api/src/finance/ledger/ledger.service.js';
 import type { PurchaseActorContext } from '../api/src/purchases/purchases.types.js';
 import type { SalesContext } from '../api/src/sales/sales.service.js';
+
+await awayFromMidnight();
 
 /*
  * FIX-F6-RISCO (item a) no Postgres real, como dz23_app: conta feita ANTES da trava. Cada caso usa duas transações de

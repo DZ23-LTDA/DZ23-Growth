@@ -112,7 +112,7 @@ export const UNAPPLIED_REASON_LABEL: Record<string, string> = {
   titulo_renegociado: "A parcela foi renegociada",
   valor_maior: "O valor pago passou do que era devido",
   cobranca_encerrada: "A cobrança já estava encerrada",
-  estorno_no_provedor: "O pagamento foi estornado no banco",
+  estorno_no_provedor: "O provedor devolveu este valor ao cliente",
 };
 
 export const RESOLUTION_OPTIONS: ReadonlyArray<{ value: UnappliedResolution; title: string; help: string }> = [

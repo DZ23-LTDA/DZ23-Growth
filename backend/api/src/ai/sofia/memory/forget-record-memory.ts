@@ -1,5 +1,7 @@
+import { withoutLock } from '../../../database/index.js';
 import { aiMemoryPolicies } from '../../memory/index.js';
 
+import type { WhileLocked } from '../../../database/index.js';
 import type { QdrantMemoryService } from '../../memory/index.js';
 import type { WorkspaceRecordData } from '../../../workspace-records/index.js';
 
@@ -22,13 +24,16 @@ export function messageOfMemoryId(id: string): string | null {
 /** Apaga o que a Sofia guardou destas mensagens, em qualquer módulo, inclusive os itens antigos sem etiqueta de empresa. */
 export async function forgetMessageMemory(
   memory: QdrantMemoryService, tenantId: string, messageIds: readonly string[], providers: readonly string[] = CHANNEL_PROVIDERS,
+  whileLocked: WhileLocked = withoutLock,
 ): Promise<void> {
   if (!memory.getConfig().enabled) return;
   const ids = messageIds.flatMap((id) => providers.flatMap((provider) => (['in', 'out', 'learning'] as const).map((part) => conversationMemoryId(provider, id, part))));
-  // Um módulo não espera o outro; em cada um, um lote por vez.
-  await Promise.all(MEMORY_MODULES.map(async (module) => {
-    for (let start = 0; start < ids.length; start += DELETE_BATCH) await memory.deleteDocuments(tenantId, module, ids.slice(start, start + DELETE_BATCH));
+  // Um módulo não espera o outro; em cada um, um lote por vez. Com erro em um, espera os demais: quem chama solta a trava quando isto termina.
+  const results = await Promise.allSettled(MEMORY_MODULES.map(async (module) => {
+    for (let start = 0; start < ids.length; start += DELETE_BATCH) await whileLocked(() => memory.deleteDocuments(tenantId, module, ids.slice(start, start + DELETE_BATCH)));
   }));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 /**

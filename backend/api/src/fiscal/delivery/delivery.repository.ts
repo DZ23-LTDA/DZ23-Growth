@@ -56,8 +56,6 @@ export interface FiscalDeliveryRepository<Tx = unknown> {
   getSettings(tx: Tx, scope: FiscalScope, establishmentId: string): Promise<FiscalDeliverySettings | null>;
   putSettings(tx: Tx, scope: FiscalScope, settings: FiscalDeliverySettings): Promise<FiscalDeliverySettings>;
 
-  /** Trava curta (até o fim da transação) por chave: dois pedidos iguais em paralelo esperam o primeiro. */
-  lock(tx: Tx, scope: FiscalScope, key: string): Promise<void>;
   findDelivery(tx: Tx, scope: FiscalScope, key: { documentId: string; kind: FiscalDeliveryKind; idempotencyKey: string }): Promise<FiscalDeliveryRow | null>;
   /** FIX-DS-B (B-03): o primeiro envio que SAIU (enviado ou incerto) desta nota a este destinatário, manual ou automático. */
   findSentDelivery(tx: Tx, scope: FiscalScope, key: { documentId: string; kind: FiscalDeliveryKind }): Promise<FiscalDeliveryRow | null>;
@@ -84,12 +82,16 @@ export interface FiscalDeliveryRepository<Tx = unknown> {
 export interface FiscalDeliveryBackend<Tx = unknown> {
   readonly repository: FiscalDeliveryRepository<Tx>;
   transaction<T>(scope: FiscalScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** Decide numa transação e age depois dela; `queue` segura quem pedir o mesmo envio até a ação acabar. */
+  transactionThen<C, T>(scope: FiscalScope, decide: (tx: Tx, queue: (key: string) => Promise<void>) => Promise<C>, act: (decision: C) => Promise<T>): Promise<T>;
 }
 
 export function postgresFiscalDeliveryBackend(database: DatabaseService): FiscalDeliveryBackend<DatabaseTransaction> {
   return {
     repository: new PostgresFiscalDeliveryRepository(),
     transaction: (scope, work) => database.withTenantScope(scope, work),
+    transactionThen: (scope, decide, act) => database.withTenantScopeThen(scope,
+      (tx, hold) => decide(tx, (key) => hold(`fiscal-delivery-envio:${scope.tenantId}:${scope.companyId}:${key}`, 'exclusive')), act),
   };
 }
 
@@ -192,9 +194,9 @@ export class PostgresFiscalDeliveryRepository implements FiscalDeliveryRepositor
 
   async establishment(tx: DatabaseTransaction, scope: FiscalScope, establishmentId: string): Promise<FiscalDeliveryEstablishment | null> {
     if (!UUID.test(establishmentId)) return null;
-    const [row] = await this.rows<{ name: string; cnpj: string }>(tx, sql`SELECT e.name, e.cnpj FROM public.company_establishments AS e
+    const [row] = await this.rows<{ name: string; cnpj: string; time_zone: string }>(tx, sql`SELECT e.name, e.cnpj, e.time_zone FROM public.company_establishments AS e
       WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.id = ${establishmentId}::uuid`);
-    return row ? { name: row.name, cnpj: row.cnpj.toUpperCase().replace(/[^0-9A-Z]/gu, '') } : null;
+    return row ? { name: row.name, cnpj: row.cnpj.toUpperCase().replace(/[^0-9A-Z]/gu, ''), timeZone: row.time_zone } : null;
   }
 
   async storedFiles(tx: DatabaseTransaction, scope: FiscalScope, documentId: string): Promise<FiscalDeliveryFiles> {
@@ -269,10 +271,6 @@ export class PostgresFiscalDeliveryRepository implements FiscalDeliveryRepositor
       RETURNING establishment_id::text AS establishment_id, auto_send_customer, auto_send_accountant, accountant_email, ${iso('auto_customer_since')} AS auto_customer_since,
         ${iso('auto_accountant_since')} AS auto_accountant_since, updated_by, ${iso('updated_at')} AS updated_at`);
     return settingsFrom(row!);
-  }
-
-  async lock(tx: DatabaseTransaction, scope: FiscalScope, key: string): Promise<void> {
-    await this.rows(tx, sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`fiscal-delivery:${scope.tenantId}:${scope.companyId}:${key}`}, 0))`);
   }
 
   async findDelivery(tx: DatabaseTransaction, scope: FiscalScope, key: { documentId: string; kind: FiscalDeliveryKind; idempotencyKey: string }): Promise<FiscalDeliveryRow | null> {

@@ -185,6 +185,23 @@ describe('subir de plano', () => {
     expect(chamada!.params).not.toHaveProperty('metadata');
     expect(chamada!.options!.timeout).toBeLessThanOrEqual(10_000);
   });
+
+  it('o pedido sem resposta que chega à Stripe junto com a repetição leva a mesma chave: cobra uma vez', async () => {
+    const t = await abrir();
+    const { data } = await t.ver('business');
+    const { update } = stripe.client.subscriptions;
+    let atrasado: (() => Promise<unknown>) | undefined;
+    stripe.client.subscriptions.update = (async (...args: Parameters<typeof update>) => {
+      if (!atrasado) { atrasado = () => update(...args); throw Object.assign(new Error('tempo esgotado'), { type: 'StripeConnectionError' }); }
+      await atrasado();
+      return update(...args);
+    }) as typeof update;
+    expect((await t.confirmar('business', 'monthly', data)).status).toBe(503);
+    expect((await t.confirmar('business', 'monthly', data)).data.outcome).toBe('applied');
+    const chaves = stripe.de('subscriptions.update').map(({ options }) => options?.idempotencyKey);
+    expect(chaves).toEqual([chaves[0], chaves[0]]);
+    expect(stripe.pagas().filter(({ motivo }) => motivo === 'subscription_update')).toHaveLength(1);
+  });
 });
 
 describe('descer de plano', () => {

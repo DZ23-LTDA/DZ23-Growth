@@ -14,6 +14,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { fiscalErrorInfo } from "../api";
+import { PaymentNoticeStrip } from "../PaymentNoticeStrip";
 import { dateTimeBr, originSummary } from "../detail/labels";
 import { fiscalDocumentPath, fiscalSetupLink } from "../paths";
 
@@ -77,6 +78,9 @@ export function AutoIssueSection({ establishment, headOffice = null }: { establi
       {state.data ? (
         <>
           <AutoIssueState settings={state.data} />
+          <PaymentNoticeStrip notices={state.data.paymentNotices}>
+            <p>Na emissão automática ninguém vê a prévia: a nota da venda com pagamento digitado sai assim, sem parar e sem avisar de novo.</p>
+          </PaymentNoticeStrip>
           <div className="flex flex-wrap gap-2">
             {canApprove && !branch ? (
               <Button type="button" onClick={() => { setDone(null); setDialog("enable"); }}>

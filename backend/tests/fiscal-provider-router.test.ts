@@ -143,7 +143,7 @@ describe('F4-D5 roteador de provedores (DEC-69)', () => {
     expect(error.statusCode).toBe(409);
     expect(error.message).toContain(type);
     expect(error.message).toContain('Focus NFe (ponte)');
-    expect(error.message).toContain('só sai pelo emissor fiscal (open_notas_br)');
+    expect(error.message).toContain('só sai pelo emissor fiscal');
     expect(credentialCalls).toEqual([]);
   });
 

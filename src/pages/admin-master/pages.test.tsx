@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { AiMemoryPage, ApiKeysPage, BillingPage, HealthPage, IntegrationsPage, OverviewPage, WebhooksPage } from "./pages";
@@ -14,6 +15,8 @@ const repoMock = vi.hoisted(() => ({
   retryWebhook: vi.fn(),
   listUnreleasedPayments: vi.fn(),
   closeUnreleasedPayment: vi.fn(),
+  listUnknownRefunds: vi.fn(),
+  closeUnknownRefund: vi.fn(),
   rotateIntegrationSecret: vi.fn(),
   testIntegration: vi.fn(),
   listServices: vi.fn(),
@@ -48,7 +51,7 @@ function renderWithQuery(ui: ReactElement) {
 
   return render(
     <QueryClientProvider client={client}>
-      {ui}
+      <MemoryRouter>{ui}</MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -102,7 +105,7 @@ describe("Admin Master pages", () => {
     const first = renderWithQuery(<OverviewPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/Estorno.*Não foi possível ligar a uma assinatura.*evt_1.*Contestação.*não terminou.*evt_2/u);
     expect(screen.getByRole("alert")).toHaveTextContent(/a Stripe não envia de novo sozinha.*evt_1/u);
-    expect(screen.getByRole("alert")).toHaveTextContent(/painel da Stripe.*reenviar.*Se for de outro produto, não há o que fazer.*Se continuar na lista/u);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Repita cada um em O que parou.*Se for de outro produto, não há o que fazer.*Se continuar na lista/u);
     first.unmount();
     repoMock.getOverview.mockResolvedValueOnce(overview([]));
     const second = renderWithQuery(<OverviewPage />);
@@ -136,6 +139,15 @@ describe("Admin Master pages", () => {
       await waitFor(() => expect(repoMock.retryWebhook).toHaveBeenCalledWith("evt_p2"));
     });
 
+    it("pagamento de uma página substituída: diz que já foi devolvido, e só dá para encerrar", async () => {
+      repoMock.getOverview.mockResolvedValue(overview({ unreleasedPayments: 1 }));
+      repoMock.listUnreleasedPayments.mockResolvedValue({ items: [{ ...pagamento("evt_1"), reason: "BILLING_CHECKOUT_NOT_CURRENT" }], total: 1, page: 1, pageSize: 20 });
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText(/o dinheiro devolvido ao cliente/u)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Liberar de novo" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Encerrar" })).toBeEnabled();
+    });
+
     it("encerra só com desfecho e motivo escrito", async () => {
       repoMock.getOverview.mockResolvedValue(overview({ unreleasedPayments: 1 }));
       repoMock.listUnreleasedPayments.mockResolvedValue({ items: [pagamento("evt_1")], total: 1, page: 1, pageSize: 20 });
@@ -161,6 +173,44 @@ describe("Admin Master pages", () => {
       repoMock.getOverview.mockResolvedValueOnce(overview({ unreleasedPayments: null }));
       renderWithQuery(<OverviewPage />);
       expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há pagamentos sem acesso liberado");
+    });
+  });
+
+  describe("estornos de cobrança desconhecida", () => {
+    const overview = (unknownRefunds: number | null) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false,
+      pendingBillingNotices: [], duplicateSubscriptions: [], unreleasedPayments: 0, unknownRefunds,
+    });
+
+    it("mostra o código da cobrança, o valor e quantos faltam; encerra só com o que foi feito escrito", async () => {
+      repoMock.getOverview.mockResolvedValue(overview(3));
+      const item = { provider: "parceiro_asaas", eventId: "evt_1", receivedAt: "2026-10-01T10:00:00.000Z" };
+      repoMock.listUnknownRefunds.mockResolvedValue({ total: 3, items: [{ ...item, id: "r1", providerChargeId: "pay_1", refundTotalCents: 5_000 }, { ...item, id: "r2", providerChargeId: "pay_2", refundTotalCents: null }] });
+      repoMock.closeUnknownRefund.mockResolvedValue({ id: "r1" });
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText("Estornos de cobrança desconhecida: 3")).toBeInTheDocument();
+      expect((await screen.findByText("pay_1")).closest("li")).toHaveTextContent(/Asaas, R\$\s*50,00, avisado em/u);
+      expect(screen.getByText("pay_2").closest("li")).toHaveTextContent("valor não informado");
+      expect(screen.getByText("Mais 1 aparece quando estes forem encerrados.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Encerrar o estorno da cobrança pay_1" }));
+      const confirmar = await screen.findByRole("button", { name: "Encerrar estorno" });
+      expect(confirmar).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("O que foi feito"), { target: { value: " empresa avisada " } });
+      fireEvent.click(confirmar);
+      await waitFor(() => expect(repoMock.closeUnknownRefund).toHaveBeenCalledExactlyOnceWith("r1", "empresa avisada"));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Encerrar estorno" })).toBeNull());
+    });
+
+    it("nenhum: nada aparece; sem resposta: avisa", async () => {
+      repoMock.getOverview.mockResolvedValueOnce(overview(0));
+      const first = renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText("Visão geral da plataforma")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      first.unmount();
+      repoMock.getOverview.mockResolvedValueOnce(overview(null));
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há estornos de cobrança desconhecida");
     });
   });
 

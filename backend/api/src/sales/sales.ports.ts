@@ -32,6 +32,11 @@ export interface ReceivablesPort<Tx = DatabaseTransaction> {
   /** Estado das parcelas; com `tx` lê na transação de quem chama (F2-FIX1: o pagamento de comissão). */
   statusForSale(scope: Scope, saleId: string, tx?: Tx): Promise<SaleReceivableStatus[]>;
   /**
+   * O mesmo para várias vendas, com o número de consultas de uma só (listas, resumos e relatórios). Venda sem parcela: lista vazia.
+   * Opcional só para os dublês de teste: as leituras passam por `statusForSales`.
+   */
+  statusForSales?(scope: Scope, saleIds: readonly string[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>>;
+  /**
    * Valor em aberto do cliente (centavos), para o limite de crédito da venda. Com `tx` lê na
    * transação de quem chama (F2-FIX6: a venda confere o limite com a pessoa travada).
    */
@@ -51,6 +56,17 @@ export interface ReceivablesPort<Tx = DatabaseTransaction> {
    * apagados ficam com o dono antigo. `moved` = quantos mudaram (repetir com o mesmo dono → 0).
    */
   transferOwner(tx: Tx, input: { saleId: string; ownerId: string }): Promise<{ moved: number }>;
+}
+
+/** Situação das parcelas de cada venda: pela leitura em lote da porta ou, sem ela, uma venda por vez. */
+export async function statusForSales<Tx>(port: Pick<ReceivablesPort<Tx>, 'statusForSale' | 'statusForSales'>, scope: Scope, saleIds: readonly string[],
+  tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>> {
+  const ids = [...new Set(saleIds)];
+  if (ids.length === 0) return new Map();
+  if (port.statusForSales) return port.statusForSales(scope, ids, tx);
+  const found = new Map<string, SaleReceivableStatus[]>();
+  for (const id of ids) found.set(id, await port.statusForSale(scope, id, tx));
+  return found;
 }
 
 export interface CommissionsPort<Tx = DatabaseTransaction> {
@@ -83,4 +99,6 @@ export interface SaleFiscalDocumentSummary {
 
 export interface SaleFiscalView<Tx = DatabaseTransaction> {
   documentsForSale(scope: Scope, saleId: string, tx?: Tx): Promise<SaleFiscalDocumentSummary[]>;
+  /** R-27-37: devolução com nota viva de qualquer nota da venda, inclusive de nota já cancelada. Ausente = não há devoluções. */
+  liveReturnForSale?(scope: Scope, saleId: string, tx?: Tx): Promise<SaleFiscalDocumentSummary | null>;
 }

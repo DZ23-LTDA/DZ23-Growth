@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 import { passkeyErrorMessage, serverCodeOf } from "@/services/auth/passkey-errors";
 import { deviceWord, suggestPasskeyName } from "@/services/auth/passkey-names";
+import { refreshSecondFactor } from "@/services/auth/second-factor-state";
 
 /**
  * Último passo do cadastro da conta: convite para criar a chave de acesso e, depois da primeira, a de outro
@@ -33,6 +34,7 @@ export function PasskeyInvite({ onDone, email = "", needsEmailProof = false }: {
       let chosen = "";
       const { recoveryCodes } = await PasskeyApiClient.register((saved) => (chosen = suggestPasskeyName(saved, names)));
       if (recoveryCodes?.length) setCodes(recoveryCodes);
+      void refreshSecondFactor().catch(() => undefined);
       toast.success("Chave de acesso criada.");
       setNames((current) => [...current, chosen]);
     } catch (failure) {

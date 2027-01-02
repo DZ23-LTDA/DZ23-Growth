@@ -4,13 +4,15 @@ import { sql } from 'drizzle-orm';
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../shared/src/finance.js';
 import { businessTimeZoneOf } from '../companies/business-time-zone.js';
-import { toCents } from '../../../shared/src/money.js';
+import { allocateProportionally, toCents } from '../../../shared/src/money.js';
+import { competenceOf, linesFromLedgerEntries } from '../accounting-events/index.js';
 import { AuditTrailService } from '../audit-trail/audit-trail.service.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { PosError } from '../pos/pos.errors.js';
 import { DrizzleFinanceLedgerRepository } from './ledger/ledger.repository.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from './ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from './setup/setup.repository.js';
+import { SALE_TAX_CATEGORIES } from './setup/system-categories.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { FinancePaymentMethod } from '../../../shared/src/finance.js';
@@ -19,6 +21,8 @@ import type { DatabaseClient, DatabaseTransaction } from '../database/connection
 import type { PosPaymentMethod, PosSalePayment, PosScope } from '../pos/pos.types.js';
 import type { FinanceLedgerRepository } from './ledger/ledger.repository.js';
 import type { FinanceActor, FinanceLedgerAuditWriter } from './ledger/ledger.service.js';
+import type { NewAllocation, NewLedgerEntry } from './ledger/ledger.types.js';
+import type { SaleTaxesOnTop } from '../sales/sale-price.port.js';
 import type { FinanceScope, FinanceSetupRepository } from './setup/setup.repository.js';
 
 /**
@@ -54,6 +58,8 @@ type FinanceEffectInput<Tx> = PosScope & {
   total: number;
   actorId: string;
   clientId?: string | undefined;
+  /** R27: tributo dentro do preço que o cliente pagou. Sem ele, tudo entra em vendas (e `splitSaleTaxes` acerta depois). */
+  taxes?: SaleTaxesOnTop | null;
 };
 
 export type PosFinanceEntryStatus = 'paid' | 'receivable' | 'reversed';
@@ -115,9 +121,12 @@ const ID_INFO = {
   document: 'dz23:f3:pos-finance-document:v1',
   entry: 'dz23:f3:pos-finance-entry:v1',
   reversal: 'dz23:f3:pos-finance-reversal:v1',
+  split: 'dz23:r27:pos-finance-split:v1',
 } as const;
 
 const SALES_CATEGORY_KEY = 'vendas_produtos';
+
+type Allocation = { categoryId: string; amountCents: number };
 
 export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
   private readonly deps: PosFinanceDeps<Tx>;
@@ -138,6 +147,7 @@ export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
     const customer = await this.deps.store.resolveCustomer(tx, scope, input.clientId);
     const targets = await this.targets(tx, scope);
     const actor = this.actor(input.actorId);
+    const allocations = await this.allocations(tx, scope, targets.salesCategoryId, input.payments.map((payment) => toCents(payment.amount)), input.taxes ?? null);
 
     for (const [paymentIndex, payment] of input.payments.entries()) {
       const amountCents = toCents(payment.amount);
@@ -153,7 +163,7 @@ export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
         origin: 'pdv',
         originRef,
         ownerId: input.actorId,
-        allocations: [{ categoryId: targets.salesCategoryId, amountCents }],
+        allocations: allocations[paymentIndex]!,
         installments: [{ dueDate: today, amountCents }],
         paymentMethod: method,
         ...(receivable ? {} : { expectedBankAccountId: accountId }),
@@ -200,6 +210,88 @@ export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
         createdBy: input.actorId,
       }, now);
     }
+  }
+
+  /**
+   * R27: a conta do preço ficou pronta depois da venda (demorou, caiu ou veio de aparelho sem internet): tira o tributo de vendas nos títulos desta
+   * venda, por competência e no que já foi recebido, no dia de cada um. Valor, vencimento e baixa não mudam. Repetir não faz nada; venda estornada
+   * ou título que já mudou de mãos (renegociado, cancelado) fica como está.
+   */
+  async splitSaleTaxes(input: PosScope & { db: Tx; saleId: string; effectKey: string; actorId: string; taxes: SaleTaxesOnTop }): Promise<void> {
+    const tx = input.db;
+    const scope = { tenantId: input.tenantId, companyId: input.companyId };
+    const entries = await this.deps.store.lockSaleEntries(tx, scope, input.saleId, input.effectKey);
+    if (entries.length === 0) return;
+    const sales = await this.deps.setup.categoryBySystemKey(tx, scope, SALES_CATEGORY_KEY);
+    const wanted = await this.allocations(tx, scope, sales.id, entries.map((entry) => toCents(entry.amount)), input.taxes);
+    for (const [index, entry] of entries.entries()) {
+      if (entry.status === 'reversed' || !entry.finInstallmentId) continue;
+      await this.splitTitle(tx, scope, entry.finInstallmentId, sales.id, wanted[index]!, input.actorId);
+    }
+  }
+
+  private async splitTitle(tx: Tx, scope: FinanceScope, installmentId: string, salesCategoryId: string, wanted: Allocation[], actorId: string): Promise<void> {
+    const { repository, ledger } = this.deps;
+    const [installment] = await repository.lockInstallments(tx, scope, [installmentId]);
+    if (!installment || installment.status === 'cancelada' || installment.status === 'renegociada') return;
+    await repository.lockDocuments(tx, scope, [installment.documentId]);
+    const aggregate = await repository.findDocument(tx, scope, installment.documentId);
+    const only = aggregate?.allocations.length === 1 ? aggregate.allocations[0]! : null;
+    // Só o título que ainda está inteiro em vendas: já separado, ou reclassificado por uma pessoa, não muda.
+    if (!aggregate || aggregate.document.status !== 'ativo' || only?.categoryId !== salesCategoryId || wanted.length < 2) return;
+    const { document } = aggregate;
+    const allocations: NewAllocation[] = wanted.map((row, index) => ({ line: index + 1, ...row, costCenterId: only.costCenterId }));
+    const reversed = new Set(aggregate.settlements.map((row) => row.reversalOf));
+    const paid = aggregate.settlements.filter((row) => row.kind === 'baixa' && !reversed.has(row.id));
+    const rows: NewLedgerEntry[] = [];
+    const move = (parts: readonly number[], amountCents: number, base: Pick<NewLedgerEntry, 'basis' | 'entryDate' | 'bankAccountId' | 'installmentId' | 'settlementId' | 'sourceKind'>) => {
+      for (const [index, row] of allocations.entries()) {
+        const delta = parts[index]! - (row.categoryId === salesCategoryId ? amountCents : 0);
+        if (delta === 0) continue;
+        rows.push({ ...base, id: deterministicUuid(ID_INFO.split, [scope.tenantId, scope.companyId, document.id, base.settlementId ?? base.basis, String(index)]),
+          amountCents: delta, categoryId: row.categoryId, costCenterId: row.costCenterId, partyId: document.partyId, documentId: document.id, transferId: null, reversalOf: null,
+          description: `Tributo separado do preço: ${document.description}`.slice(0, 300), createdBy: actorId });
+      }
+    };
+    const weights = allocations.map((row) => row.amountCents);
+    move(weights, document.totalCents, { basis: 'competencia', entryDate: document.competenceDate, bankAccountId: null, installmentId: null, settlementId: null, sourceKind: 'documento' });
+    // Cada baixa fica com a sua parte, e a soma delas é a parte do que já entrou (a mesma conta da próxima baixa).
+    let before = weights.map(() => 0);
+    let total = 0;
+    for (const settlement of paid) {
+      total += settlement.principalCents;
+      const upTo = allocateProportionally(total, weights);
+      move(upTo.map((value, index) => value - before[index]!), settlement.principalCents, { basis: 'caixa', entryDate: settlement.paidOn, bankAccountId: settlement.bankAccountId,
+        installmentId: settlement.installmentId, settlementId: settlement.id, sourceKind: 'baixa_principal' });
+      before = upTo;
+    }
+    await repository.updateDocument(tx, scope, document.id, { allocations, updatedBy: actorId });
+    await repository.insertEntries(tx, scope, rows);
+    await ledger.recordAccountingEvent(tx, scope, {
+      type: 'finance.document.amended', occurredOn: document.competenceDate, competence: competenceOf(document.competenceDate),
+      source: { domain: 'finance', entity: 'fin_documents', entityId: document.id, eventId: `${document.id}:tributo-separado` }, direction: document.direction,
+      lines: linesFromLedgerEntries(rows, document.direction), refs: { documentId: document.id, partyId: document.partyId, origin: document.origin },
+      actor: this.actor(actorId), auditAction: 'finance.document.update',
+    });
+  }
+
+  /** O rateio de cada pagamento: o tributo da venda dividido pelas formas na proporção do valor, e o resto em vendas. */
+  private async allocations(tx: Tx, scope: FinanceScope, salesCategoryId: string, amounts: readonly number[], taxes: SaleTaxesOnTop | null): Promise<Allocation[][]> {
+    const rows: Allocation[][] = amounts.map((amountCents) => [{ categoryId: salesCategoryId, amountCents }]);
+    if (!taxes) return rows;
+    const { collected, paid, otherCollected, otherPaid } = SALE_TAX_CATEGORIES;
+    for (const [key, paidKey, cents] of [[collected.key, paid.key, taxes.cbsCents + taxes.ibsCents], [otherCollected.key, otherPaid.key, taxes.otherOnTopCents]] as const) {
+      if (cents === 0) continue;
+      const category = await this.deps.setup.ensureSystemCategory(tx, scope, key);
+      // A categoria da guia nasce junto: sem ela o recolhimento cairia numa despesa.
+      await this.deps.setup.ensureSystemCategory(tx, scope, paidKey);
+      for (const [index, share] of allocateProportionally(cents, amounts).entries()) {
+        if (share === 0) continue;
+        rows[index]![0]!.amountCents -= share;
+        rows[index]!.push({ categoryId: category.id, amountCents: share });
+      }
+    }
+    return rows.map((list) => list.filter((row) => row.amountCents > 0));
   }
 
   /** Estorna as baixas ativas da parcela (mais nova primeiro) e cancela a parcela. */

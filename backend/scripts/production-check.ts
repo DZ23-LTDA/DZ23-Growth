@@ -252,8 +252,8 @@ async function validateDockerfile(cwd: string, issues: ProductionCheckIssue[]): 
     issues.push(issue('DOCKERFILE_PROD_DEPS', 'Dockerfile', 'API runtime must exclude development and optional verifier-only dependencies.'));
   }
 
-  if (!dockerfile.includes('node dist/api/src/database/migration/runner.js && DATABASE_URL=$DATABASE_MIGRATION_URL node dist/scripts/billing-plans-seed.js && unset DATABASE_MIGRATION_URL && exec node dist/api/src/main.js')) {
-    issues.push(issue('DOCKERFILE_START_TARGET', 'Dockerfile', 'Dockerfile must apply migrations, seed billing through the migrator, and remove the migrator credential before starting Fastify.'));
+  if (!dockerfile.includes('node dist/api/src/database/migration/runner.js && DATABASE_URL=$DATABASE_MIGRATION_URL node dist/scripts/billing-plans-seed.js && node dist/scripts/importar-regras-fiscais.js && unset DATABASE_MIGRATION_URL && exec node dist/api/src/main.js')) {
+    issues.push(issue('DOCKERFILE_START_TARGET', 'Dockerfile', 'Dockerfile must apply migrations, seed billing and load the tax rules through the migrator, and remove the migrator credential before starting Fastify.'));
   }
 
   const verifierStage = dockerfile.match(

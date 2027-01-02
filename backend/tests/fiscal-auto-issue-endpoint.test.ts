@@ -15,6 +15,7 @@ import {
 } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 
+import type { StoreNoticeReader } from '../api/src/fiscal/payment-integration/store-notice.js';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { AuditEvent, AuditSink } from '../api/src/audit-trail/index.js';
 import type { AccessTestMember, HttpMethod } from './helpers/access-members.js';
@@ -44,14 +45,14 @@ afterEach(async () => {
   while (fixtures.length) await fixtures.pop()!.close();
 });
 
-async function buildFixture(options: { empty?: boolean; failingAccess?: Error } = {}) {
+async function buildFixture(options: { empty?: boolean; failingAccess?: Error; paymentNotices?: StoreNoticeReader } = {}) {
   const backend = inMemoryAutoIssueBackend(() => new Date('2026-12-11T12:00:00.000Z'));
   const events: AuditEvent[] = [];
   const audit: AuditSink = { record: async (_request, event) => { events.push(event); } };
   const context = await buildTestApp({}, {
     ...accessTestMemberData(),
     fiscalAutoIssue: {
-      backend, audit,
+      backend, audit, ...(options.paymentNotices ? { paymentNotices: options.paymentNotices } : {}),
       establishments: async (scope, id) => (scope.companyId !== SCOPE.companyId ? null
         : id === MATRIZ ? { id: MATRIZ, name: 'Matriz SINTETICO', cnpj: '12345678000195', active: true, headOffice: true }
           : id === FILIAL ? { id: FILIAL, name: 'Filial SINTETICO', cnpj: '12345678000276', active: true, headOffice: false } : null),
@@ -111,6 +112,18 @@ describe('F4-H2: inventário e acesso da emissão automática', () => {
 });
 
 describe('F4-H2: ligar, mudar escopo e desligar pela API', () => {
+  it('a configuração traz o aviso do estado sobre cartão e Pix do próprio estabelecimento, sem mudar o texto que o dono confirma', async () => {
+    const aviso = { uf: 'GO', day: '2027-01-02', message: 'Aviso SINTETICO', source: { label: 'Norma SINTETICA', url: 'https://exemplo.invalid/norma' } };
+    const asked: unknown[] = [];
+    const com = await buildFixture({ paymentNotices: async (scope, id) => { asked.push([scope.companyId, id]); return [aviso]; } });
+    const sem = await buildFixture();
+    expect(data(await com.send('contador-1', 'GET', BASE)).paymentNotices).toEqual([aviso]);
+    expect(asked).toEqual([[SCOPE.companyId, MATRIZ]]);
+    expect(data(await sem.send('contador-1', 'GET', BASE)).paymentNotices).toEqual([]);
+    const hashes = await Promise.all([com, sem].map(async (fixture) => data(await fixture.send('dono-1', 'POST', `${BASE}/preview`, SCOPE_BODY)).preview.previewHash));
+    expect(hashes[0]).toBe(hashes[1]);
+  });
+
   it('prévia → confirmação com o previewHash liga (201); a mesma chave devolve 200; sem confirm 422; prévia velha 409', async () => {
     const { send, events } = await buildFixture();
     const initial = await send('dono-1', 'GET', BASE);
@@ -158,7 +171,7 @@ describe('FIX-O8 (item 12): erro ao ler o perfil no "só os seus" não vira 403 
     const noCompany = await buildFixture({ failingAccess: new AccessContextError() });
     const list = await noCompany.send('financeiro-1', 'GET', '/api/fiscal/v2/auto-issue/pendings');
     expect(list.statusCode).toBe(200);
-    expect(JSON.parse(list.body).data).toEqual({ items: [], count: 0, restricted: true });
+    expect(JSON.parse(list.body).data).toEqual({ items: [], count: 0, restricted: true, delayedSince: null });
     expect(errorCode((await noCompany.send('financeiro-1', 'POST', `/api/fiscal/v2/auto-issue/pendings/${UNKNOWN}/resolve`, { resolution: 'feito SINTETICO' })).body)).toBe('ACCESS_OWN_ONLY');
   });
 });
@@ -198,7 +211,7 @@ describe('F4-H2: pendências da emissão automática', () => {
     expect(data(list).items[0]).not.toHaveProperty('dedupeKey');
 
     const seller = await send('vendedor-1', 'GET', '/api/fiscal/v2/auto-issue/pendings');
-    expect(data(seller)).toEqual({ items: [], count: 0, restricted: true });
+    expect(data(seller)).toEqual({ items: [], count: 0, restricted: true, delayedSince: null });
     expect((await send('vendedor-1', 'POST', '/api/fiscal/v2/auto-issue/pendings/0c5a0000-0000-4000-8000-0000000000c1/resolve', { resolution: 'emiti à mão' })).statusCode).toBe(403);
     expect((await send('atendente-1', 'GET', '/api/fiscal/v2/auto-issue/pendings')).statusCode).toBe(403);
 
@@ -230,7 +243,7 @@ describe('FIX-O9 (item 8): count das pendências (o sino usa o total, não o tam
     expect(page.items).toHaveLength(1);
     expect(data(await send('financeiro-1', 'GET', '/api/fiscal/v2/auto-issue/pendings')).count).toBe(3);
     expect(data(await send('financeiro-1', 'GET', `/api/fiscal/v2/auto-issue/pendings?status=aberta&establishmentId=${FILIAL}`)).count).toBe(0);
-    expect(data(await send('vendedor-1', 'GET', '/api/fiscal/v2/auto-issue/pendings'))).toEqual({ items: [], count: 0, restricted: true });
+    expect(data(await send('vendedor-1', 'GET', '/api/fiscal/v2/auto-issue/pendings'))).toEqual({ items: [], count: 0, restricted: true, delayedSince: null });
   });
 });
 

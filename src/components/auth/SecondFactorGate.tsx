@@ -118,7 +118,7 @@ export function SecondFactorGate({ status }: { status: BlockedStatus }) {
             ) : null}
             {status === "setup" && usesApp ? (
               <div className="space-y-3">
-                <SecurityTotpCard onEnabled={() => void proceed()} />
+                <SecurityTotpCard gate onEnabled={() => void proceed()} />
                 <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={() => setUsesApp(false)}>Voltar para a chave de acesso</Button>
               </div>
             ) : null}

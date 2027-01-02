@@ -11,16 +11,17 @@ import { isConcurrencyFailure } from '../purchases.errors.js';
 import { NO_BLIND_SCOPE, purchaseBlindScope } from '../purchase-blind-count.js';
 import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js';
 import { readNfeItems } from './xml-items.js';
-import { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlItemReforms, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
-import { NO_ACQUISITION_CREDIT, acquisitionCreditRules } from '../../../../shared/src/acquisition-credits.js';
-import { issuedMonthOfAccessKey, reformCostRules, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlItemReforms, xmlItemWithheldCredits, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
+import { CREDIT_WITHHELD_MESSAGES, NO_ACQUISITION_CREDIT, acquisitionCreditRules } from '../../../../shared/src/acquisition-credits.js';
+import { issuedMonthOfAccessKey, reformCostRules } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { noteAmountDue } from '../../fiscal/received/reform-xml.js';
 import { buildReformReviews } from './reform-review.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 import { XmlEntryConflict } from './xml-entry.repository.js';
+import { reformCharges } from '../../fiscal/tax-rules/index.js';
 
-import type { AcquisitionCreditPolicy, AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
+import type { AcquisitionCreditPolicy, AcquisitionCreditRules, CreditWithheldReason, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import type { NoteAmountDueSource, ReformCostRules } from '../../../../shared/src/acquisition-reform.js';
 import type { NfeReformFacts } from '../../fiscal/received/reform-xml.js';
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -58,7 +59,7 @@ import type { XmlHeader, XmlItem } from './xml-items.js';
  * inexistente; pedido ou depósito fora do alcance → as respostas da C2 (404 / 422), iguais às do inexistente.
  * Acesso (A1): prévia e confirmação = `purchases.create` ("create … entrada por XML"); aceitar divergência = `approve`;
  * consultar a situação da nota = `view`. Custo só para quem vê custo (R-F5-08).
- * FIX-CUSTO-2027 (R-F6-35): a nota emitida de 01/01/2027 em diante (data escrita pelo emitente no `dhEmi`; sem ela, a gravada na nota e,
+ * FIX-CUSTO-2027 (R-F6-35): a nota emitida desde o início da cobrança da CBS (data escrita pelo emitente no `dhEmi`; sem ela, a gravada na nota e,
  * por último, o mês da chave de acesso)
  * traz CBS, IBS e Imposto Seletivo por fora: o custo segue o regime (`acquisition-reform.ts`), o crédito fica guardado "a confirmar",
  * a conta a pagar é o `vNFTot` (ou o calculado, avisado) e o que não dá para afirmar vai para a conferência da pessoa
@@ -84,6 +85,8 @@ export interface XmlEntryChoiceInput {
   saveLink?: boolean;
   /** Lote do item quando o produto controla lote e o XML não traz `rastro`. */
   newLot?: { code: string; expiresOn?: string; manufacturedOn?: string };
+  /** A compra deste item é para uso da empresa, e não para revender ou produzir: nenhum crédito sai do custo. */
+  ownUse?: boolean;
 }
 
 export interface XmlEntryPreviewInput {
@@ -147,6 +150,8 @@ export interface XmlEntryPreviewLine {
    * item com lotes repete o valor do item em cada linha (o custo de cada lote já vem repartido). Só para quem vê custo.
    */
   recoverableCredits?: RecoverableCredits;
+  /** Por que o item ficou sem um crédito que a compra comum daria, com o que conferir. */
+  creditNote?: { reason: CreditWithheldReason; message: string };
   /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha (nota de 2027 em diante). Só para quem vê custo. */
   reform?: ReceiptLineReform;
   /**
@@ -252,6 +257,7 @@ type Prepared = {
   /** FIX-PEND-78: as regras do regime e o crédito recuperável de cada item (centavos do XML). */
   creditRules: AcquisitionCreditRules;
   credits: Map<number, RecoverableCredits>;
+  withheldCredits: Map<number, CreditWithheldReason>;
   /** FIX-CUSTO-2027: null = nota de 2026. */
   reform: PreparedReform | null;
 };
@@ -268,7 +274,7 @@ type PreparedReform = {
 function prepareReform(document: ReceivedDocumentSnapshot, items: readonly XmlItem[], header: XmlHeader, facts: NfeReformFacts, now: Date): PreparedReform | null {
   const issuedOn = facts.issuedOn ?? document.issuedOn ?? (document.issuedAt ? businessDateOf(new Date(document.issuedAt), DEFAULT_BUSINESS_TIME_ZONE) : null)
     ?? issuedMonthOfAccessKey(document.accessKey) ?? businessDateOf(now, DEFAULT_BUSINESS_TIME_ZONE);
-  if (!usesReformCost(issuedOn)) return null;
+  if (!reformCharges(issuedOn)) return null;
   if (facts.invalidField !== null) throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: `${facts.invalidField}_fora_do_formato` });
   const due = noteAmountDue(facts, issuedOn);
   if (due === null || due.source === 'vnf') throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: 'vNF_ausente' });
@@ -312,7 +318,7 @@ function isValidDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-type NormalizedChoice = { xmlItem: number; productId: string; orderLineId: string | null | undefined; conversionFactor4: number; saveLink: boolean; newLot: ReceiptLot | null };
+type NormalizedChoice = { xmlItem: number; productId: string; orderLineId: string | null | undefined; conversionFactor4: number; saveLink: boolean; newLot: ReceiptLot | null; ownUse?: true };
 
 function normalizeChoices(choices: XmlEntryChoiceInput[] | undefined): NormalizedChoice[] {
   if (choices === undefined) return [];
@@ -341,6 +347,8 @@ function normalizeChoices(choices: XmlEntryChoiceInput[] | undefined): Normalize
       conversionFactor4: choice.conversionFactor4,
       saveLink: choice.saveLink === true,
       newLot,
+      // Só aparece quando marcado: o pedido sem uso próprio tem o mesmo código de repetição de antes.
+      ...(choice.ownUse === true ? { ownUse: true as const } : {}),
     };
   }).sort((left, right) => left.xmlItem - right.xmlItem);
 }
@@ -367,7 +375,7 @@ function assertEnterable(document: ReceivedDocumentSnapshot): void {
 
 const scopeOf = (scope: PurchaseScope): PurchaseScope => ({ tenantId: scope.tenantId, companyId: scope.companyId });
 const COST_FIELDS = ['productCents', 'discountCents', 'freightCents', 'insuranceCents', 'otherCents', 'ipiCents', 'icmsStCents', 'costCents', 'estimatedAverageCost',
-  'recoverableCredits', 'reform'] as const;
+  'recoverableCredits', 'creditNote', 'reform'] as const;
 
 export class PurchaseXmlEntryService<Tx = unknown> {
   private readonly newId: () => string;
@@ -484,6 +492,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       const choice = prepared.choices.get(item.itemNumber);
       const itemLines = prepared.lines.filter((line) => line.xmlItemNumber === item.itemNumber);
       const shown = itemLines.length > 0 ? itemLines : [null];
+      const withheld = prepared.withheldCredits.get(item.itemNumber);
       for (const line of shown) {
         const key = line ? `${line.xmlItemNumber}|${line.lotIndex}` : `${item.itemNumber}|0`;
         const row: XmlEntryPreviewLine = {
@@ -496,6 +505,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
           ipiCents: line?.ipiCents ?? item.ipiCents, icmsStCents: line?.icmsStCents ?? item.icmsStCents,
           ...(line ? { costCents: line.costCents, estimatedAverageCost: estimates.get(line.id) ?? '0.0000' } : {}),
           recoverableCredits: { ...prepared.credits.get(item.itemNumber)! },
+          ...(withheld ? { creditNote: { reason: withheld, message: CREDIT_WITHHELD_MESSAGES[withheld] } } : {}),
           ...(prepared.reform ? { reform: { ...(line?.reform ?? prepared.reform.items.get(item.itemNumber)!) } } : {}),
         };
         if (!costVisible) for (const field of COST_FIELDS) delete row[field];
@@ -584,8 +594,12 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     // FIX-CUSTO-2027: na nota de 2027 em diante, CBS, IBS e Imposto Seletivo por fora (null = nota de 2026).
     const reform = prepareReform(document, parsed.items, parsed.header, parsed.reform, this.backend.now?.() ?? new Date());
     const creditRules = acquisitionCreditRules(document.acquisitionCredit ?? NO_ACQUISITION_CREDIT, { reform2027: reform !== null });
-    const credits = xmlItemCredits(parsed.items, creditRules);
-    const costs = xmlItemCosts(parsed.items, parsed.header, creditRules, reform ? new Map([...reform.items].map(([itemNumber, item]) => [itemNumber, item.addedToCostCents])) : undefined);
+    const costHeader = { ...parsed.header, emitterCrt: parsed.reform.emitterCrt };
+    const ownUseItems = choicesIn.filter((choice) => choice.ownUse).map((choice) => choice.xmlItem);
+    const costItems = parsed.items.map((item) => ({ ...item, ownUse: ownUseItems.includes(item.itemNumber) }));
+    const credits = xmlItemCredits(costItems, creditRules, costHeader);
+    const withheldCredits = xmlItemWithheldCredits(costItems, creditRules, costHeader);
+    const costs = xmlItemCosts(costItems, costHeader, creditRules, reform ? new Map([...reform.items].map(([itemNumber, item]) => [itemNumber, item.addedToCostCents])) : undefined);
 
     /* leitura 2: pedido, fornecedor, depósito, vínculos, catálogo, regras de lote e posição do estoque */
     const receipts = this.backend.receipts;
@@ -666,7 +680,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       }
       const previewHash = xmlPreviewHash({
         receivedDocumentId: document.id, accessKey: document.accessKey, xmlSha256: document.xmlFile!.sha256, purchaseOrderId: order?.id ?? null,
-        supplierPartyId: supplier.partyId, locationId: location.id, header: parsed.header, lines, unmatchedItems: unmatched, divergences,
+        supplierPartyId: supplier.partyId, locationId: location.id, header: parsed.header, lines, unmatchedItems: unmatched, divergences, ownUseItems,
         ...(reform ? { reform: { treatment: reform.rules.treatment, amountDueCents: reform.amountDue.cents, amountDueSource: reform.amountDue.source, reviews: reform.reviews } } : {}),
       });
       const inReview = mode === 'preview' ? await this.manualReceiptsInReview(tx, ctx, document.id, order?.id ?? null) : { visible: [], hidden: 0 };
@@ -674,7 +688,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       const blind = mode === 'preview' ? await purchaseBlindScope(tx, ctx, receipts.backend.blindCounts) : NO_BLIND_SCOPE;
       return {
         document, xmlSha256: document.xmlFile!.sha256, items: parsed.items, header: parsed.header, supplier, order, location, receiptId, suggestions, choices, lines,
-        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind, creditRules, credits, reform,
+        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind, creditRules, credits, withheldCredits, reform,
       };
     });
   }
@@ -771,7 +785,8 @@ export class PurchaseXmlEntryService<Tx = unknown> {
             supplierPartyId: prepared.supplier.partyId, lines: prepared.lines.length, payableDocumentId: confirmed.receipt.payableDocumentId, savedLinks,
             // FIX-PEND-78 (CPC 16): o regime usado e o crédito abatido do custo ficam na trilha (o custo gravado já vem líquido).
             acquisitionCredit: { regime: prepared.creditRules.regime, reason: prepared.creditRules.reason, abates: { ...prepared.creditRules.abates },
-              recoverableCreditCents: enteringCreditCents(prepared) },
+              recoverableCreditCents: enteringCreditCents(prepared),
+              ...(prepared.withheldCredits.size > 0 ? { withheld: [...prepared.withheldCredits].map(([xmlItem, reason]) => ({ xmlItem, reason })) } : {}) },
             // FIX-CUSTO-2027: o que a nota de 2027 cobrou, o que entrou no custo, o crédito a confirmar e o que a pessoa conferiu.
             ...(prepared.reform ? { reform: { treatment: prepared.reform.rules.treatment, reason: prepared.reform.rules.reason, issuedOn: prepared.reform.issuedOn,
               amountDueCents: prepared.reform.amountDue.cents, amountDueSource: prepared.reform.amountDue.source, ...reformTotals(prepared.reform), acceptedReviews } } : {}) } }, auditTx);

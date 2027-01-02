@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ProviderError, isLegallyValid } from '../api/src/fiscal/providers/index.js';
-import { OpenNotasV2Adapter, OpenNotasV2Error } from '../api/src/fiscal/providers/open-notas/index.js';
+import { OpenNotasV2Adapter, OpenNotasV2Error, toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/index.js';
 import { OPEN_NOTAS_V2_MODELS } from '../api/src/fiscal/providers/open-notas/v2/models/index.js';
 import { buildDceDocument } from '../api/src/fiscal/dce/dce-document.builder.js';
 import { FISCAL_MODEL_INFO } from '../shared/src/fiscal-document-models.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
 import { MODELOS_SIMULADOS } from '../scripts/simuladores/open-notas/modelos/index.js';
-import { DCE_ISSUER_CNPJ, documentInput } from './helpers/dce-fixtures.js';
+import { DCE_ISSUER_CNPJ, documentInput, resolved } from './helpers/dce-fixtures.js';
+import { corpoPublico } from './helpers/open-notas-contrato.js';
 
 import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
 
@@ -17,6 +18,8 @@ import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
  * nenhuma rede real. Dados SINTETICOS.
  */
 const API_KEY = 'onb-SINTETICO-chave-dce-m4-0001';
+/** R27-B0: o contrato publicado exige o NCM em todo item (a fixture tem um item sem ele, que é recusado: teste próprio). */
+const comNcm = () => buildDceDocument(documentInput({ items: resolved().items.map((item) => ({ ...item, ncm: item.ncm ?? '69120000' })) }));
 let seq = 0;
 const ref = (suffix = ''): string => {
   seq += 1;
@@ -44,7 +47,7 @@ describe('F4-M4: contrato v2 da DC-e (modelo 99) contra o simulador 4680', () =>
 
   it('DC-e autorizada tem chave modelo 99 e DACE com a faixa de simulação', async () => {
     const reference = ref();
-    const outcome = await adapter().issue(ctx(), { type: 'dce', reference, document: buildDceDocument(documentInput()) });
+    const outcome = await adapter().issue(ctx(), { type: 'dce', reference, document: comNcm() });
     expect(outcome.status).toBe('autorizada');
     expect(outcome.environment).toBe('simulacao');
     expect(outcome.authority).toBe('simulador');
@@ -67,15 +70,22 @@ describe('F4-M4: contrato v2 da DC-e (modelo 99) contra o simulador 4680', () =>
   });
 
   it('o corpo enviado ao /v2/dce/documentos não tem grupo de tributo e leva centavos inteiros', async () => {
-    await adapter().issue(ctx(), { type: 'dce', reference: ref(), document: buildDceDocument(documentInput()) });
+    await adapter().issue(ctx(), { type: 'dce', reference: ref(), document: comNcm() });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- corpo do provedor: forma livre, conferida campo a campo
-    const body = lastPost()!.body as { documento: Record<string, any>; calculo: Record<string, unknown>; emitente: Record<string, unknown> };
+    const body = lastPost()!.body as { documento: Record<string, any>; calculo: Record<string, unknown>; emissor: Record<string, unknown> };
     expect(body.calculo).toMatchObject({ motor: 'fiscal-engine:v1', arredondamento: 'nbr5891-half-even-v1' });
-    expect(body.emitente).toMatchObject({ CNPJ: DCE_ISSUER_CNPJ });
+    expect(body.emissor).toMatchObject({ tipo: 'marketplace', CNPJ: DCE_ISSUER_CNPJ });
     expect(body.documento.total).toEqual({ vDC_cents: 7666 });
-    expect(body.documento.det[1].prod).toMatchObject({ qCom_dec: '0.5000', vUnCom_cents: 3333, vProd_cents: 1666 });
+    expect(body.documento.det[1].prod).toMatchObject({ qCom_dec: '0.5000', vUnCom_dec: '33.33', vProd_cents: 1666 });
     expect(JSON.stringify(body)).not.toMatch(/"(imposto|ICMS|PIS|COFINS|vTotTrib)"/u);
     expect(JSON.stringify(body)).not.toMatch(/"(vProd|vUnCom|vDC|qCom)":/u);
+  });
+
+  it('R27-B0: item sem NCM → recusado antes de sair, dizendo qual item (o contrato do emissor exige)', async () => {
+    const before = simulator.requests.length;
+    await expect(adapter().issue(ctx(), { type: 'dce', reference: ref(), document: buildDceDocument(documentInput()) }))
+      .rejects.toMatchObject({ providerCode: 'PEDIDO_INVALIDO', details: [expect.objectContaining({ campo: 'documento.det[1].prod.NCM' })] });
+    expect(simulator.requests.length).toBe(before);
   });
 
   it('total diferente da soma dos itens → TOTAL_DIVERGENTE antes de sair (W16-20), e o simulador também recusa (422) sem transmitir', async () => {
@@ -88,13 +98,11 @@ describe('F4-M4: contrato v2 da DC-e (modelo 99) contra o simulador 4680', () =>
 
     const before = simulator.transmissions;
     const direct = ref();
+    const corpo = corpoPublico(toOpenNotasV2(comNcm(), 'dce', { reference: direct, replaces: null, environment: 'simulacao' }), 'dce');
+    corpo.documento.total.vDC_cents = 7667;
     const response = await fetch(`${simulator.url}/v2/dce/documentos`, {
       method: 'POST', headers: { 'x-api-key': API_KEY, 'content-type': 'application/json', 'idempotency-key': direct },
-      body: JSON.stringify({
-        referencia: direct, substitui_referencia: null, ambiente: 'simulacao', dhEmi: '2026-12-10T14:30:00-03:00',
-        calculo: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', motor: 'fiscal-engine:v1', arredondamento: 'nbr5891-half-even-v1' },
-        emitente: { CNPJ: DCE_ISSUER_CNPJ }, documento: wrong.documento,
-      }),
+      body: JSON.stringify(corpo),
     });
     expect(response.status).toBe(422);
     expect(((await response.json()) as { codigo?: string }).codigo).toBe('TOTAL_DIVERGENTE');
@@ -158,8 +166,8 @@ describe('F4-M4: contrato v2 da DC-e (modelo 99) contra o simulador 4680', () =>
 
   it('o simulador declara a DC-e como o contrato: chave 44 modelo 99, protocolo de 16 dígitos, DACE, sem inutilização, contingência offline', () => {
     const dce = MODELOS_SIMULADOS.find((item) => item.tipo === 'dce')!;
-    expect(dce).toMatchObject({ mod: '99', digitosProtocolo: 16, cStatAutorizado: '100', representacao: 'DACE', inutilizacao: false, contingencia: ['offline'] });
-    expect(dce.conferencias.somas).toContainEqual(['total.vDC_cents', 'prod.vProd_cents']);
+    expect(dce).toMatchObject({ mod: '99', digitosProtocolo: 16, cStatAutorizado: '100', representacao: 'DACE', servicosDeNumero: false });
+    expect(dce.conferencias).toMatchObject({ itens: 'documento.det', somas: [['documento.total.vDC_cents', 'prod.vProd_cents']] });
     expect(OPEN_NOTAS_V2_MODELS.dce.spec.sums).toContainEqual({ total: 'total.vDC_cents', item: 'prod.vProd_cents' });
   });
 });

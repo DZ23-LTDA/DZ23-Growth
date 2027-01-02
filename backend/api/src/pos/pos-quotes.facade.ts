@@ -176,14 +176,12 @@ export class PosQuotesFacade<Tx = unknown> {
     const { items } = await this.service.list(scope, {
       kind: 'orcamento', origin: 'pdv', ...(filter.ownerIds ? { ownerIds: filter.ownerIds } : {}), pageSize: LIST_LIMIT,
     });
-    const names = this.nameReader(scope);
+    const names = this.nameReader(scope, await this.partyNames(scope, items.map((summary) => summary.partyId)));
     const today = await this.todayOf(scope);
+    // Itens só dos abertos (os que o caixa pode converter), lidos juntos; os fechados vêm com `items: []`.
+    const open = await this.service.getMany(scope, items.filter((summary) => OPEN_STATUSES.has(summary.status)).map((summary) => summary.id));
     const quotes: PosQuote[] = [];
-    for (const summary of items) {
-      // Itens só dos abertos (os que o caixa pode converter); os fechados vêm com `items: []`.
-      const full = OPEN_STATUSES.has(summary.status) ? await this.service.get(scope, summary.id) : null;
-      quotes.push(await this.toQuote(full ?? summary, names, today));
-    }
+    for (const summary of items) quotes.push(await this.toQuote(open.get(summary.id) ?? summary, names, today));
     return quotes;
   }
 
@@ -344,9 +342,17 @@ export class PosQuotesFacade<Tx = unknown> {
     return { id: consumerId, consumer: true };
   }
 
+  /** Nome dos clientes de uma lista, lidos juntos. Falha na leitura não derruba a lista: o cliente sai sem nome. */
+  private async partyNames(scope: Scope, partyIds: readonly string[]): Promise<Map<string, Promise<string | undefined>>> {
+    const { namesOf } = this.options.lookups.parties;
+    if (!namesOf) return new Map();
+    const ids = [...new Set(partyIds)];
+    const names = await namesOf.call(this.options.lookups.parties, scope, ids).catch(() => new Map<string, string>());
+    return new Map(ids.map((id) => [id, Promise.resolve(names.get(id))]));
+  }
+
   /** Nomes de cliente e vendedor da empresa, lidos uma vez por lista. */
-  private nameReader(scope: Scope): NameReader & { consumerId: string } {
-    const parties = new Map<string, Promise<string | undefined>>();
+  private nameReader(scope: Scope, parties = new Map<string, Promise<string | undefined>>()): NameReader & { consumerId: string } {
     let salespeople: Promise<Map<string, string>> | null = null;
     return {
       consumerId: posConsumerPartyId(scope),

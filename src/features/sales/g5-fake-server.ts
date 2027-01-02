@@ -15,6 +15,7 @@ export interface FakeSalesServer {
   contracts: ContractDetail[];
   adjustments: Record<string, ContractAdjustmentRecord[]>;
   preview: ContractPreviewEntry[];
+  previewCharge?: ContractDetail["nextCharge"];
   /** F4-I3: notas fiscais das operações; `GET .../fiscal-documents` devolve só as da origem do caminho, como o servidor. */
   fiscalDocuments: IssuedDocument[];
   calls: Array<{ method: string; path: string; body?: unknown; query?: Record<string, unknown> }>;
@@ -82,6 +83,7 @@ export function salesRoutes(server: FakeSalesServer): ApiRoutes {
         const documents = server.fiscalDocuments.filter((doc) => doc.origin.kind === origin.kind && doc.origin.id === origin.id);
         return ok({ documents, live: documents.filter((doc) => LIVE_STATUSES.has(doc.status)) });
       }
+      if (path === "/api/fiscal/v2/sale-note-marks") return ok({ marks: [] });
       if (path === "/api/sales/documents") {
         const items = server.docs.filter((doc) => doc.kind === query?.kind).map(listedDoc);
         return ok({ items, total: items.length, page: 1, pageSize: 50 });
@@ -102,7 +104,7 @@ export function salesRoutes(server: FakeSalesServer): ApiRoutes {
       const contractMatch = /^\/api\/sales\/contracts\/([^/]+)(\/preview|\/adjustments)?$/u.exec(path);
       if (contractMatch) {
         const id = decodeURIComponent(contractMatch[1]!);
-        if (contractMatch[2] === "/preview") return ok({ items: server.preview });
+        if (contractMatch[2] === "/preview") return ok({ items: server.preview, ...(server.previewCharge ? { nextCharge: server.previewCharge } : {}) });
         if (contractMatch[2] === "/adjustments") return ok({ items: server.adjustments[id] ?? [] });
         const contract = server.contracts.find((entry) => entry.id === id);
         if (!contract) throw apiError(404, "CONTRACT_NOT_FOUND", "Contrato não encontrado.");

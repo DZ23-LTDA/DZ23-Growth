@@ -49,6 +49,8 @@ export type PosSale = {
   total: number;
   payments: PosSalePayment[];
   createdAt: string;
+  /** Hora do aparelho, só na venda sem internet que ainda vai ser gravada; na gravada, ela está em `pos_sales.sold_at`. */
+  soldOfflineAt?: string;
   /** Dia da venda gravado no banco (AAAA-MM-DD, no fuso que a empresa tinha). Ausente só em memória. */
   businessDate?: string;
   status: PosSaleStatus;

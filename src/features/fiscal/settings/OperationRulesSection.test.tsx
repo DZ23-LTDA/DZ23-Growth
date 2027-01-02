@@ -307,13 +307,34 @@ describe("OperationRulesSection — regras por operação (F4-I5)", () => {
       expect(ruleWrites()[0]!.body).toMatchObject({ documentType: "nfse", pisCofins: { cst: "01" }, iss: { lc116: "0107", ratePpm: 50000 } });
     });
 
+    it("REQ-F4-026: o item da LC 116 aparece como no cadastro do serviço (01.07) e aceita as duas escritas; o servidor recebe os 4 dígitos", async () => {
+      fake.rules = [makeRule({ id: "regra-s", name: "Prestação de serviço", documentType: "nfse", cfopInternal: null, cfopInterstate: null, pisCofins: { cst: "01" },
+        iss: { lc116: "0107", ratePpm: 50000, retained: null, municipalTaxCode: null } })];
+      const user = userEvent.setup();
+      renderSection();
+      await user.click(await screen.findByRole("button", { name: "Editar a regra Prestação de serviço" }));
+      const dialog = await screen.findByRole("dialog", { name: "Editar a regra Prestação de serviço" });
+      const field = within(dialog).getByLabelText("Item da LC 116");
+      expect(field).toHaveValue("01.07");
+      await user.clear(field);
+      await user.type(field, "1.7");
+      await user.click(within(dialog).getByRole("button", { name: "Salvar nova versão" }));
+      expect(await within(dialog).findByText("Use o item da lista de serviços no formato 01.07.")).toBeInTheDocument();
+      expect(ruleWrites()).toHaveLength(0);
+      await user.clear(field);
+      await user.type(field, "17.01");
+      await user.click(within(dialog).getByRole("button", { name: "Salvar nova versão" }));
+      await waitFor(() => expect(ruleWrites()).toHaveLength(1));
+      expect(ruleWrites()[0]!.body).toMatchObject({ iss: { lc116: "1701" } });
+    });
+
     it("FIX-O13 (2): regra de serviço diz se o ISS é retido pelo tomador (sim, não ou o padrão do perfil) e o servidor recebe a escolha", async () => {
       fake.rules = [makeRule({ id: "regra-s", name: "Prestação de serviço", documentType: "nfse", cfopInternal: null, cfopInterstate: null, pisCofins: { cst: "01" },
         iss: { lc116: "0107", ratePpm: 50000, retained: null, municipalTaxCode: null } })];
       const user = userEvent.setup();
       renderSection();
       // A lista mostra quando a regra retém.
-      expect(await screen.findByText(/LC 116 0107 · ISS 5%/u)).toBeInTheDocument();
+      expect(await screen.findByText(/LC 116 01\.07 · ISS 5%/u)).toBeInTheDocument();
       await user.click(await screen.findByRole("button", { name: "Editar a regra Prestação de serviço" }));
       const dialog = await screen.findByRole("dialog", { name: "Editar a regra Prestação de serviço" });
       const retained = within(dialog).getByLabelText("ISS retido pelo tomador");

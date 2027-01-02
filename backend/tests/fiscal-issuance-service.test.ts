@@ -393,12 +393,28 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
     expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
   });
 
+  it('a devolução conclui uma venda que já existe: a cota sabe disso já na primeira nota dela', async () => {
+    const env = setup();
+    const consumir = vi.spyOn(env.quota, 'consume');
+    const conferir = vi.spyOn(env.quota, 'assertAvailable');
+    await env.service.issue(env.actor(), { ...issueInput(env), origin: { kind: 'devolucao', id: ORIGIN } });
+    expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
+  });
+
   it('o cálculo gravado leva o desconto de cada linha, que o resultado do motor não traz', () => {
     const preview = {
       input: { items: [{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }] },
       result: { items: ['a', 'b'].map((itemId) => ({ itemId, grossCents: 1_000, taxes: [] })) },
     } as unknown as Parameters<typeof calculationSnapshotOf>[0];
     expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }]);
+  });
+
+  it('no preço com CBS e IBS dentro, o desconto gravado é o da nota, na mesma base do valor do item', () => {
+    const preview = {
+      input: { items: [{ itemId: 'a', discountCents: 150, composedPrice: { productCents: 900, discountCents: 135 } }] },
+      result: { items: [{ itemId: 'a', grossCents: 900, taxes: [] }] },
+    } as unknown as Parameters<typeof calculationSnapshotOf>[0];
+    expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', grossCents: 900, discountCents: 135 }]);
   });
 
   it('sem assinatura, a nova tentativa só reenvia o mesmo documento: mudar cliente, item ou valor é nota nova', async () => {

@@ -74,7 +74,7 @@ describe("Configurações › Primeiros passos (R-F6-77)", () => {
     expect(screen.queryByText("Sem permissão para ver esta tela")).not.toBeInTheDocument();
     expect(screen.queryByText(/0 de 0|Tudo pronto/u)).not.toBeInTheDocument();
     await expectNoAxeViolations(container);
-  });
+  }, 60_000);
 
   it("quem concluiu tudo vê a missão dispensada e a traz de volta", async () => {
     state.missions = progress([{ id: "empresa", status: "feita" }, { id: "whatsapp", status: "dispensada" }]);

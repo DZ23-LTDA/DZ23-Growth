@@ -120,6 +120,11 @@ function PreviewBody({ declarationId, establishmentId, nonce, issued, onClose, o
           ))}
         </ul>
         <p className="font-semibold tabular-nums">Total declarado: {brl(data.totalCents)}</p>
+        {(data.warnings ?? []).length > 0 ? (
+          <ul aria-label="Avisos" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
+            {(data.warnings ?? []).map((warning) => <li key={warning}>{warning}</li>)}
+          </ul>
+        ) : null}
         {data.issues.length > 0 ? (
           <ul aria-label="Pontos da regra" className="space-y-2">
             {data.issues.map((issueItem, index) => (

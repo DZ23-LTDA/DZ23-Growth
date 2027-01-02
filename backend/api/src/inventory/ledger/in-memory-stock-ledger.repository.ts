@@ -326,8 +326,9 @@ export class InMemoryStockLedgerRepository implements StockLedgerRepository<unkn
 
   async returnedTotals(_tx: unknown, scope: InventoryScope, originalIds: readonly string[]): Promise<Map<string, ReturnedTotals>> {
     const result = new Map<string, ReturnedTotals>();
+    const mine = this.state.movements.filter((row) => same(row, scope));
     for (const id of originalIds) {
-      const parts = this.state.movements.filter((row) => same(row, scope) && (row.returnedMovementId === id || row.reversesMovementId === id));
+      const parts = mine.filter((row) => (row.returnedMovementId === id || row.reversesMovementId === id) && !mine.some((undone) => undone.reversesMovementId === row.id));
       if (parts.length === 0) continue;
       result.set(id, {
         qtyMilli: parts.reduce((sum, row) => sum + Math.abs(row.qtyMilli), 0),

@@ -86,7 +86,8 @@ export {
   UnconfiguredStripeBillingGateway,
   type StripeBillingGateway,
 } from './stripe.gateway.js';
-export { STRIPE_API_VERSION, StripeNodeBillingGateway, StripeNodeGatewayError } from './stripe-node.gateway.js';
+export { STRIPE_API_VERSION } from './stripe-api-version.js';
+export { StripeNodeBillingGateway, StripeNodeGatewayError } from './stripe-node.gateway.js';
 export { stripeSubscriptionSnapshot, type StripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 export * from './provisioning/index.js';
 export {

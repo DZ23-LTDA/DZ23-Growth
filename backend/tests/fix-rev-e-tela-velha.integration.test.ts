@@ -21,6 +21,7 @@ import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { DrizzleQuoteShareLinks } from '../api/src/sales/quote-share.repository.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { businessToday } from '../shared/src/finance.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { cleanupTenant } from './helpers/f6-risco-limpeza.js';
@@ -31,6 +32,8 @@ import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { FinanceActor } from '../api/src/finance/ledger/ledger.service.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+
+await awayFromMidnight();
 
 /*
  * FIX-REV-E no Postgres real (como dz23_app, com RLS): a tela aberta há tempo não salva por cima do que mudou no meio, em orçamento,

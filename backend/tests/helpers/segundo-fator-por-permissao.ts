@@ -40,10 +40,11 @@ export const SECOND_FACTOR_RULES: Readonly<Record<string, Rule>> = {
   products: { free: 'catálogo' },
   sales: { free: 'venda do dia a dia; receber e estornar são do financeiro' },
   pos: { free: 'caixa do dia a dia, com turno conferido' },
-  purchases: { free: 'pedido de compra; pagar é do financeiro' },
+  purchases: { kind: 'dinheiro', requires: ['approve'], free: { create: 'montar o pedido não compromete dinheiro; aprovar, sim', edit: 'o mesmo', delete: 'o mesmo' } },
   inventory: { free: 'estoque' },
   service_orders: { free: 'execução do serviço; receber é do financeiro' },
-  credit_checks: { free: 'consulta paga, com custo confirmado a cada vez' },
+  // Cada consulta é paga e abre dado pessoal. Ver o histórico (view) só consulta.
+  credit_checks: { kind: 'dado pessoal', requires: CHANGES },
   data_imports: { free: 'só importa no que o perfil já pode criar' },
   reports: { free: 'cada relatório ainda exige o acesso da fonte' },
   inbox: { free: 'atendimento do dia a dia' },

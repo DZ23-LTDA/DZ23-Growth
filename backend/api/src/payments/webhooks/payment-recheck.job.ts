@@ -36,17 +36,17 @@ import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { PaymentRouterEnv } from '../payment-router.js';
+import type { PaymentWebhookProviders } from './payment-webhook.service.js';
 
 export const PAYMENT_RECHECK_JOB = 'cobranca-reconsulta-pagamento';
 export const PAYMENT_RECHECK_EVERY_MS = 15 * 60 * 1000;
 
 export interface PaymentRecheckRuntime {
-  service: Pick<PaymentWebhookService<unknown>, 'recheckPending'>;
+  service: Pick<PaymentWebhookService<unknown>, 'recheckPending' | 'reapplyRefundNotices'>;
 }
 
-/** Monta a rotina com o ambiente do processo; `null` quando nenhum provedor de cobrança está ligado. */
-export function defaultPaymentRecheckRuntime(ctx: FinanceJobContext): PaymentRecheckRuntime | null {
-  const config = ConfigService.fromEnv();
+/** Os provedores de cobrança das rotinas, pelo ambiente do processo; `null` quando nenhum está ligado. */
+export function workerPaymentProviders(ctx: Pick<FinanceJobContext, 'database'>, config: ConfigService): PaymentWebhookProviders | null {
   const partnerWebhookSecret = config.get('PARTNER_WEBHOOK_SECRET');
   const env: PaymentRouterEnv = {
     NODE_ENV: config.get('NODE_ENV'),
@@ -70,6 +70,14 @@ export function defaultPaymentRecheckRuntime(ctx: FinanceJobContext): PaymentRec
     crypto: new IntegrationCredentialCrypto({ secret: config.get('JWT_SECRET'), keyId: 'integration-v1' }),
     providers: new IntegrationProviderRegistry(),
   }));
+  return routerWebhookProviders(env, createPaymentProviderRouter({ env, connections }));
+}
+
+/** Monta a rotina com o ambiente do processo; `null` quando nenhum provedor de cobrança está ligado. */
+export function defaultPaymentRecheckRuntime(ctx: FinanceJobContext): PaymentRecheckRuntime | null {
+  const config = ConfigService.fromEnv();
+  const providers = workerPaymentProviders(ctx, config);
+  if (!providers) return null;
   const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(ctx.database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
   // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
   const systemRequest = { id: `worker:${PAYMENT_RECHECK_JOB}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
@@ -89,7 +97,7 @@ export function defaultPaymentRecheckRuntime(ctx: FinanceJobContext): PaymentRec
     transaction: (scope: FinanceScope, work) => ctx.database.withTenantScope(scope, work),
     events: new DrizzleWebhookEventsRepository(ctx.database),
     ledger,
-    providers: routerWebhookProviders(env, createPaymentProviderRouter({ env, connections })),
+    providers,
     audit: (event, tx) => record(event, tx),
     now: () => ctx.now,
     logger: ctx.logger,
@@ -117,7 +125,13 @@ export function createPaymentRecheckJob(build: (ctx: FinanceJobContext) => Payme
         ctx.logger.info({ job: PAYMENT_RECHECK_JOB, checked: report.checked, settled: report.settled, failed: report.failed, codes: [...new Set(report.errors)] },
           'reconsulta de pagamento');
       }
-      return { processed: report.checked, failed: report.failed };
+      // REQ-F3-020: na mesma rodada, os estornos avisados que ainda não foram registrados.
+      const refunds = await runtime.service.reapplyRefundNotices(ctx.scope, { checkpoint: ctx.checkpoint });
+      if (refunds.checked > 0 || refunds.failed > 0) {
+        ctx.logger.info({ job: PAYMENT_RECHECK_JOB, checked: refunds.checked, applied: refunds.applied, failed: refunds.failed, codes: [...new Set(refunds.errors)] },
+          'aviso de estorno');
+      }
+      return { processed: report.checked + refunds.checked, failed: report.failed + refunds.failed };
     },
   };
 }

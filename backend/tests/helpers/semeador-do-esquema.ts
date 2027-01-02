@@ -55,6 +55,7 @@ const VALUES: Readonly<Record<string, (scope: SeedScope, make: Make, given: Seed
   },
   card_reconciliation_matches: async (_scope, make) => ({ sale_id: await make('pos_sales') }),
   fin_bank_transactions: async (_scope, make) => ({ dedupe_key: `fitid:${randomUUID()}`, import_id: await make('fin_statement_imports') }),
+  fin_refund_notices: async (_scope, make) => ({ id: randomUUID(), charge_id: await make('fin_charges'), provider: 'stripe', provider_charge_id: `SINTETICO-${randomUUID()}`, event_id: randomUUID(), payload_sha256: '0'.repeat(64) }),
   fiscal_document_files: async (_scope, make, given) => ({
     retention_class: 'nota_fiscal', retention_policy_version: 1, kind: 'xml_recebido', content_type: 'application/xml', source: 'open_notas_br', document_id: null, event_id: null, number_void_id: null,
     received_id: given.received_id ?? await make('fiscal_received_documents'),
@@ -88,11 +89,14 @@ const VALUES: Readonly<Record<string, (scope: SeedScope, make: Make, given: Seed
   catalog_item_variants: () => ({ attributes: { cor: `azul ${randomUUID().slice(0, 8)}` } }),
   company_establishments: () => ({ time_zone: 'America/Sao_Paulo', cnpj: withDigits(sample('^[0-9]{12}$'), [[5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2], [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]]) }),
   fin_recurrences: async (_scope, make) => ({ next_date: '2027-02-15', template: { allocations: [{ categoryId: await make('fin_categories'), costCenterId: null, amountCents: 100 }] } }),
+  fin_late_facts: () => ({ direction: 'receber', posted_on: '2027-02-15' }),
   fin_settlements: async (_scope, make) => ({ bank_account_id: await make('fin_bank_accounts') }),
   fin_statement_imports: () => ({ total_lines: 1, new_lines: 1, duplicate_lines: 0 }),
   fin_transfers: async (_scope, make) => ({ from_account_id: await make('fin_bank_accounts'), to_account_id: await make('fin_bank_accounts') }),
   fiscal_auto_issue_pendings: () => ({ kind: 'nao_emitida', message: 'Nota não emitida automaticamente: motivo sintético.' }),
   fiscal_documents: async (_scope, make) => ({ environment: 'simulacao', authority: 'simulador', document_cents: 100, withheld_cents: 0, expected_net_cents: 100, model_version: 2, origin_kind: 'venda', origin_id: await make('sales_documents', { kind: 'venda', status: 'confirmada' }), calculation_id: await make('fiscal_tax_calculations') }),
+  fiscal_return_requests: async (_scope, make) => ({ kind: 'devolucao', source: 'emitida', original_document_id: await make('fiscal_documents'), original_received_id: null, lines: [{ itemId: '1', quantity: '1' }], complement: null }),
+  fiscal_sale_note_marks: async (_scope, make) => ({ sales_document_id: await make('sales_documents', { kind: 'venda', status: 'confirmada' }), pos_sale_id: null, reason: 'Motivo sintético do teste' }),
   inventory_transfers: async (_scope, make) => ({ from_location_id: await make('inventory_locations'), to_location_id: await make('inventory_locations') }),
   privacy_legal_holds: async (_scope, make) => ({ party_id: await make('parties'), source: null, source_id: null }),
   privacy_subject_requests: () => ({ opened_at: '2027-01-02T12:00:00.000Z', due_at: '2027-01-17T12:00:00.000Z' }),
@@ -108,6 +112,7 @@ const VALUES: Readonly<Record<string, (scope: SeedScope, make: Make, given: Seed
 const WHOLE: Readonly<Record<string, readonly [string, string]>> = {
   fin_allocations: ['fin_documents', 'document_id'], fin_installments: ['fin_documents', 'document_id'],
   fiscal_content_declaration_items: ['fiscal_content_declarations', 'declaration_id'], sales_document_items: ['sales_documents', 'document_id'],
+  fiscal_return_holds: ['fiscal_return_requests', 'request_id'],
 };
 const PARTS: Readonly<Record<string, (whole: SeedRow, make: Make) => Promise<ReadonlyArray<readonly [string, SeedRow]>>>> = {
   fin_documents: async (whole, make) => [
@@ -116,6 +121,8 @@ const PARTS: Readonly<Record<string, (whole: SeedRow, make: Make) => Promise<Rea
   ],
   fiscal_content_declarations: async () => [['fiscal_content_declaration_items', { item_number: 1 }]],
   sales_documents: async () => [['sales_document_items', { position: 1 }]],
+  // Devolução à espera da nota: é a que as rotas de ver, emitir e desistir abrem.
+  fiscal_return_requests: async () => [['fiscal_return_holds', { event: 'guardada', same_key: randomUUID().replaceAll('-', '').repeat(2), sequence: 0, amount_cents: 100, environment: 'simulacao', task_id: randomUUID() }]],
 };
 
 /** Completa um CPF ou CNPJ sorteado com os dígitos verificadores. */
@@ -197,7 +204,8 @@ export class SchemaSeeder {
         const values = names.map((column) => {
           const meta = table.columns.get(column);
           if (!meta) throw new Error(`coluna ${name}.${column} não existe`);
-          return /^jsonb?$/u.test(meta.type) && !meta.array ? JSON.stringify(row[column]) : row[column];
+          // Vazio é vazio também em coluna JSON: o texto `null` não passa por `IS NULL`.
+          return /^jsonb?$/u.test(meta.type) && !meta.array && row[column] !== null ? JSON.stringify(row[column]) : row[column];
         });
         const saved = await this.client.query<SeedRow>(
           `INSERT INTO public."${name}" (${names.map((column) => `"${column}"`).join(', ')}) VALUES (${names.map((_, index) => `$${index + 1}`).join(', ')}) RETURNING *`, values);

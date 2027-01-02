@@ -28,6 +28,7 @@ import { runDownAutocommitEachStatement, runDownStatementByStatement } from './h
 import { operationFor } from './helpers/fiscal-cenarios.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { FiscalActorContext, FiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
@@ -378,6 +379,9 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     }));
     expect(await rows(A, `SELECT product_id::text AS product, quantity::text AS qty FROM public.inventory_stock_movements WHERE origin_kind = 'pdv_venda' AND origin_id = $1`, [kit.id]))
       .toEqual([{ product: products.parte, qty: '-2.000' }]);
+    // PEND-330: a composição do kit fica gravada na venda, e mudar o cadastro depois não a muda.
+    const composition = (id: string) => rows(A, 'SELECT kit_components AS kit FROM public.pos_sale_items WHERE sale_id = $1', [id]);
+    expect(await composition(kit.id)).toEqual([{ kit: [{ productId: products.parte, factor4: 20_000 }] }]);
     const fefo = await sales.finalize(ctx(A), input(terminals.a, shiftId, {
       items: [{ productId: products.lote, qtyMilli: 3000, unitPriceCents: 500, discountCents: 0 }], payments: [{ method: 'pix', amountCents: 1500 }], changeCents: 0,
     }));
@@ -385,6 +389,7 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
       WHERE origin_kind = 'pdv_venda' AND origin_id = $1 ORDER BY effect_key`, [fefo.id]);
     expect(split.map((movement) => [movement.lot, movement.qty, movement.key.slice(-2)])).toEqual([[lots.cedo, '-2.000', '#1'], [lots.tarde, '-1.000', '#2']]);
     expect(fefo.items[0]!.lotId).toBeNull();
+    expect(await composition(fefo.id)).toEqual([{ kit: null }]);
     const chosen = await sales.finalize(ctx(A), input(terminals.a, shiftId, {
       items: [{ productId: products.lote, qtyMilli: 1000, unitPriceCents: 500, discountCents: 0, lotId: lots.tarde }], payments: [{ method: 'pix', amountCents: 500 }], changeCents: 0,
     }));
@@ -519,8 +524,8 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     const drafts = { ...postgresOriginDraftDependencies(database, clock), operationRules: async () => [operationFor({ id: '0c5a0000-0000-4000-8000-00000000d301', documentType: 'nfce', name: 'Venda PDV SINTETICO' })] };
     const composer = fakeComposer();
     const provider = new FakeFiscalProvider();
-    const issuance = new FiscalIssuanceService({ backend, origins, composer: withOriginDrafts(composer, drafts), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock });
-    const fiscal = new OriginFiscalService({ backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia fora deste teste'); } }, issuance,
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform, backend, origins, composer: withOriginDrafts(composer, drafts), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock });
+    const fiscal = new OriginFiscalService({ backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia fora deste teste'); } }, issuance, clock,
       links: new PostgresFiscalOriginLinkRepository() as unknown as FiscalOriginLinkRepository<unknown> });
     const fiscalCtx: FiscalActorContext = { tenantId: A.tenantId, companyId: A.companyId, actorId: 'caixa-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
     // Emissor fora do ar: a emissão falha e a venda continua concluída, com o estoque baixado uma vez (a nota não desfaz a venda).

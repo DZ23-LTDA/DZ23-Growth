@@ -6,7 +6,10 @@ import {
   WorkspaceModuleAccessService,
   workspaceModuleFeatureKeys,
 } from '../api/src/workspace-records/index.js';
+import { companyModuleGate } from '../api/src/reports/engine/index.js';
 import { buildTestApp } from './helpers/app.js';
+
+import type { FastifyInstance } from 'fastify';
 
 describe('native module access boundary', () => {
   it('decorates the shared module gate before the application becomes ready', async () => {
@@ -59,6 +62,42 @@ describe('native module access boundary', () => {
     const reportScope = { tenantId: 'tenant-a', companyId: 'company-b', actorId: 'dono-1', businessUnitIds: 'all', timeZone: 'America/Rio_Branco' };
     await expect(access.assertEnabled(reportScope, 'inventory', { requireExternalReadiness: false })).resolves.toBeUndefined();
     expect(listAll.mock.calls).toEqual([[{ tenantId: 'tenant-a', companyId: 'company-b', resource: 'modules' }]]);
+  });
+
+  it('os módulos de um pedido dividem uma leitura dos registros e do plano, e respondem o mesmo que a conferência de um por um', async () => {
+    const desligados = new Set(['pos']);
+    const semPlano = new Set(['modules.premium']);
+    const requireFeature = async (featureKey: string) => { if (semPlano.has(featureKey)) throw Object.assign(new Error('fora do plano'), { code: 'FORA', statusCode: 403 }); };
+    const forRequest = vi.fn(() => requireFeature);
+    const listAll = vi.fn(async () => [...desligados].map((moduleId) => ({ id: moduleId, recordType: 'module_state', moduleId, enabled: false })));
+    const access = new WorkspaceModuleAccessService({ list: vi.fn(), listAll }, { requireFeature: (input) => requireFeature(input.featureKey), forRequest });
+    const app = { workspaceModuleAccess: access } as unknown as FastifyInstance;
+    const escopo = () => ({ tenantId: 'tenant-a', companyId: 'company-b' });
+    const modulos = [...Object.keys(workspaceModuleFeatureKeys), 'modulo-que-nao-existe'];
+    const sozinho: boolean[] = [];
+    for (const modulo of modulos) sozinho.push(await access.assertEnabled(escopo(), modulo, { requireExternalReadiness: false }).then(() => true, () => false));
+    expect(new Set(sozinho).size).toBe(2);
+
+    listAll.mockClear();
+    const ligado = companyModuleGate(app);
+    const pedido = escopo();
+    const juntos: boolean[] = [];
+    for (const modulo of modulos) juntos.push(await ligado(pedido, modulo));
+    expect(juntos).toEqual(sozinho);
+    // Ao mesmo tempo também: a dependência em comum não vira ciclo.
+    expect(await Promise.all(modulos.map((modulo) => ligado(pedido, modulo)))).toEqual(sozinho);
+    expect(listAll).toHaveBeenCalledTimes(1);
+    expect(forRequest).toHaveBeenCalledTimes(1);
+
+    desligados.clear();
+    expect(await ligado(pedido, 'pos')).toBe(false);
+    expect(await ligado(escopo(), 'pos')).toBe(true);
+    expect(listAll).toHaveBeenCalledTimes(2);
+  });
+
+  it('falha do banco ao conferir o módulo sobe; não vira módulo desligado', async () => {
+    const access = new WorkspaceModuleAccessService({ list: vi.fn(), listAll: async () => { throw Object.assign(new Error('banco fora SINTETICO'), { statusCode: 503 }); } });
+    await expect(companyModuleGate({ workspaceModuleAccess: access } as unknown as FastifyInstance)({ tenantId: 't', companyId: 'c' }, 'pos')).rejects.toMatchObject({ statusCode: 503 });
   });
 
   it('does not invent a premium feature for an installed free module', async () => {

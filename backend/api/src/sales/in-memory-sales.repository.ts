@@ -68,6 +68,9 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
   private transactionCount = 0;
   private clock = 0;
 
+  /** `now`: o relógio do servidor; sem ele, um instante fixo que só cresce. */
+  constructor(private readonly options: { now?: () => Date } = {}) {}
+
   transaction<T>(work: (tx: InMemorySalesTransaction) => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
       this.transactionCount += 1;
@@ -115,6 +118,15 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
   async get(scope: SalesScope, id: string): Promise<SalesDocument | null> {
     const row = this.alive(scope, id);
     return row ? structuredClone(row.doc) : null;
+  }
+
+  async getMany(scope: SalesScope, ids: readonly string[]): Promise<Map<string, SalesDocument>> {
+    const found = new Map<string, SalesDocument>();
+    for (const id of ids) {
+      const row = this.alive(scope, id);
+      if (row) found.set(row.doc.id, structuredClone(row.doc));
+    }
+    return found;
   }
 
   async lock(_tx: InMemorySalesTransaction, scope: SalesScope, id: string): Promise<SalesDocument | null> {
@@ -226,7 +238,7 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
 
   private tick(): string {
     this.clock += 1;
-    return new Date(Date.UTC(2026, 11, 2, 12, 0, 0) + this.clock).toISOString();
+    return new Date((this.options.now?.().getTime() ?? Date.UTC(2026, 11, 2, 12, 0, 0)) + this.clock).toISOString();
   }
 }
 
@@ -242,7 +254,7 @@ function materialize(prepared: PreparedSalesDocument, id: string, createdAt: str
   return {
     ...rest,
     id,
-    items: prepared.items.map((item, index) => ({ ...item, id: keepLineIds?.[index] ?? randomUUID() })),
+    items: prepared.items.map((item, index) => ({ ...item, id: item.id ?? keepLineIds?.[index] ?? randomUUID() })),
     createdAt,
     updatedAt,
     version: versionAt(updatedAt),

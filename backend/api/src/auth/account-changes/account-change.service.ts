@@ -493,7 +493,7 @@ export class AccountChangeService {
       if ('sessionId' in input) await assertSessionActive(ports, input);
       else if (!await ports.isReviewOpen(userId, input.ticketId)) throw new AccountChangeRejected('review_unavailable');
       const saved = await save(ports.database);
-      await cancelRequest(ports, userId);
+      await cancelAfterProof(ports, userId);
       await ports.audit.record({ action: 'passkey_registered', status: 'success', userId, reasonCode: 'PASSKEY_REACTIVATED', ...('sessionId' in input ? { sessionId: input.sessionId } : {}) });
       await ports.notify(userId, noticeFrom('passkey_reactivated', input.device));
       return saved;
@@ -584,7 +584,8 @@ export class AccountChangeService {
    * Quem não reconhece ou perdeu o segundo fator, os códigos ou a chave de acesso: registra o pedido (um aberto por
    * pessoa) e avisa a pessoa e todos os donos. Não libera nada. Depois de uma recusa há um intervalo até o próximo. Com `wait` (quem chama
    * já conferiu o link do e-mail e a senha atual), a própria pessoa conclui depois da espera; a resposta é a hora em que ela acaba. Com
-   * todas as chaves suspensas, a senha nasceu de um link do mesmo e-mail e não prova mais nada: o pedido fica para quem decide.
+   * todas as chaves suspensas, a senha nasceu de um link do mesmo e-mail e não prova mais nada: o pedido fica para quem decide. Também fica
+   * depois de uma recusa "não é a pessoa da conta", até ela provar o segundo fator ou alguém liberar.
    */
   async requestSecondFactorReview(input: NewSecondFactorRequest): Promise<Date | undefined> {
     const { userId } = input;
@@ -613,7 +614,7 @@ export class AccountChangeService {
 
   /** A pessoa usou a chave de acesso ou um código: o pedido aberto deixa de valer. */
   async cancelSecondFactorRequest(userId: string): Promise<boolean> {
-    return this.run(userId, (ports) => cancelRequest(ports, userId));
+    return this.run(userId, (ports) => cancelAfterProof(ports, userId));
   }
 
   /**
@@ -932,9 +933,15 @@ async function cancelRequest(ports: AccountPorts, userId: string, before?: Date)
   return true;
 }
 
+/** A pessoa provou o segundo fator: além de cancelar, uma recusa "não é a pessoa da conta" deixa de segurar os pedidos seguintes. */
+async function cancelAfterProof(ports: AccountPorts, userId: string): Promise<boolean> {
+  await ports.requests.trust(userId);
+  return cancelRequest(ports, userId);
+}
+
 /** Encerra a recuperação aberta, se houve prova do segundo fator; sem prova, tira só a conclusão automática. */
 async function endRecovery(ports: AccountPorts, userId: string, proven: boolean): Promise<'cancelled' | 'awaiting_decision' | 'unchanged'> {
-  if (proven) return await cancelRequest(ports, userId) ? 'cancelled' : 'unchanged';
+  if (proven) return await cancelAfterProof(ports, userId) ? 'cancelled' : 'unchanged';
   if (!await ports.requests.contestWait(userId)) return 'unchanged';
   await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_CONTESTED' });
   await ports.notify(userId, { event: 'recovery_contested' });

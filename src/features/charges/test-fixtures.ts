@@ -7,7 +7,7 @@
  */
 import { apiError, ok, type ApiRoutes } from "@/test/parties";
 
-import type { ChargeListItem, ChargeView, MandateView, UnappliedPayment } from "./api";
+import type { ChargeListItem, ChargeView, MandateView, RefundNotice, StoppedNotice, UnappliedPayment } from "./api";
 
 export const TODAY = "2026-12-09";
 export const TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE";
@@ -128,9 +128,21 @@ export function makeUnapplied(overrides: Partial<UnappliedPayment> = {}): Unappl
   };
 }
 
+export function makeStoppedNotice(overrides: Partial<StoppedNotice> = {}): StoppedNotice {
+  return { chargeId: CH_PAGA, state: "parado", reason: "sem_resposta", amountCents: 25_000, payerName: "Padaria Sol Ltda", description: "Aluguel do espaço",
+    firstNoticeAt: "2026-12-08T14:00:00.000Z", attempts: 120, nextCheckAt: null, ...overrides };
+}
+
+export function makeRefundNotice(overrides: Partial<RefundNotice> = {}): RefundNotice {
+  return { id: "99999999-0000-4000-8000-000000000001", chargeId: CH_PAGA, reason: "falha", amountCents: 7_500, chargeAmountCents: 25_000, payerName: "Padaria Sol Ltda",
+    description: "Aluguel do espaço", receivedAt: "2026-12-08T14:00:00.000Z", attempts: 1, overdue: false, ...overrides };
+}
+
 export interface FakeCharges {
   charges: ChargeListItem[];
   unapplied: UnappliedPayment[];
+  stoppedNotices: StoppedNotice[];
+  refundNotices: RefundNotice[];
   mandate: MandateView | null;
   dunning: { paused: boolean; status: string; messages: Array<Record<string, unknown>> };
   /** Parcelas abertas para o seletor do "Nova cobrança". */
@@ -147,6 +159,8 @@ export function newFake(partial: Partial<FakeCharges> = {}): FakeCharges {
   return {
     charges: (partial.charges ?? [CHARGE_ATIVA, CHARGE_PAGA, CHARGE_CRIANDO]).map((charge) => ({ ...charge })),
     unapplied: (partial.unapplied ?? []).map((item) => ({ ...item })),
+    stoppedNotices: (partial.stoppedNotices ?? []).map((item) => ({ ...item })),
+    refundNotices: (partial.refundNotices ?? []).map((item) => ({ ...item })),
     mandate: partial.mandate ?? null,
     dunning: partial.dunning ?? { paused: false, status: "aberta", messages: [] },
     openTitles: partial.openTitles ?? [
@@ -155,7 +169,7 @@ export function newFake(partial: Partial<FakeCharges> = {}): FakeCharges {
     ],
     availability: partial.availability ?? { boleto_pix: true, pix: true, cartao_link: true },
     calls: [],
-    overrides: new Map(),
+    overrides: partial.overrides ?? new Map(),
     refreshTo: new Map(),
   };
 }
@@ -187,6 +201,9 @@ export function chargesRoutes(server: FakeCharges): ApiRoutes {
         const found = server.charges.find((item) => item.id === one[1]);
         if (!found) throw apiError(404, "CHARGE_NOT_FOUND", "Cobrança não encontrada nesta empresa.");
         return ok({ charge: { ...found } });
+      }
+      if (path === "/api/finance/payment-notices/stopped") {
+        return ok({ items: server.stoppedNotices.map((item) => ({ ...item })), refunds: server.refundNotices.map((item) => ({ ...item })) });
       }
       if (path === "/api/finance/unapplied-payments") return ok(page(server.unapplied.filter((item) => !query?.status || item.status === query.status).map((item) => ({ ...item }))));
       if (/\/dunning$/u.test(path)) return ok({ installmentId: PARC_A, ...server.dunning });
@@ -232,6 +249,16 @@ export function chargesRoutes(server: FakeCharges): ApiRoutes {
         const found = server.unapplied.find((item) => item.id === match![1])!;
         Object.assign(found, { status: "resolvido", resolution: (arg as { resolution: UnappliedPayment["resolution"] }).resolution });
         return ok({ unappliedPayment: found });
+      }
+      match = /^\/api\/finance\/payment-notices\/([^/]+)\/retry$/u.exec(path);
+      if (match) {
+        server.stoppedNotices = server.stoppedNotices.filter((item) => item.chargeId !== match![1]);
+        return ok({ state: "pago", reason: null });
+      }
+      match = /^\/api\/finance\/refund-notices\/([^/]+)\/retry$/u.exec(path);
+      if (match) {
+        server.refundNotices = server.refundNotices.filter((item) => item.id !== match![1]);
+        return ok({ state: "registrado", reason: null });
       }
       if (/\/pix-mandate$/u.test(path)) {
         server.mandate = makeMandate({ maxAmountCents: (arg as { maxAmountCents?: number }).maxAmountCents ?? null });

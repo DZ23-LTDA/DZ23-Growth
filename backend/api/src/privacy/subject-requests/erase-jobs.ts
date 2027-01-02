@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { underLegalHold } from './legal-hold-guard.js';
 import { eraseDoubtCounts } from './erase-doubts.store.js';
-import { lockPeopleForErase } from './legal-hold-reach.js';
+import { keepLegalHolds, lockLegalHolds, lockPeopleForErase } from './legal-hold-reach.js';
 import { eraseMustWait } from './legal-holds.js';
 import { ERASE_MESSAGE_BATCH, eraseMessageBatch, erasePlaces, stillStored } from './party-conversations.eraser.js';
 import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
@@ -10,7 +10,7 @@ import { SOFIA_MEMORY_UNCHECKED_TEXT } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { AuditEvent } from '../../audit-trail/index.js';
-import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseService, DatabaseTransaction, WhileLocked } from '../../database/index.js';
 import type { PendingErases, SubjectScope } from './subject-requests.types.js';
 
 /*
@@ -26,9 +26,9 @@ export interface ConversationErasePorts {
    * Apaga da memória da Sofia o que veio destas mensagens e deste cliente. Lança se o índice não confirmar. Devolve false
    * quando a memória está desligada neste servidor. Aceita repetição.
    */
-  forgetMemory(input: { scope: SubjectScope; messageIds: readonly string[]; customerId?: string }): Promise<boolean>;
+  forgetMemory(input: { scope: SubjectScope; messageIds: readonly string[]; customerId?: string; whileLocked: WhileLocked }): Promise<boolean>;
   /** Apaga o arquivo e o nome dele. Lança se o armazenamento não confirmar. Aceita repetição. */
-  removeFile(input: { scope: SubjectScope; assetId: string; actorId: string; requestId: string }): Promise<void>;
+  removeFile(input: { scope: SubjectScope; assetId: string; actorId: string; requestId: string; whileLocked: WhileLocked }): Promise<void>;
 }
 
 export interface EraseJobInput {
@@ -209,16 +209,29 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     if (job === null) return 'done';
     const reload = async (): Promise<void> => { job = (await this.database.withTenantScope(scope, (tx) => this.load(tx, scope, id))) ?? null; };
     /** `true`: a etapa foi feita. */
-    const attempt = async (code: string, work: (tx: DatabaseTransaction, current: Pending) => Promise<void>): Promise<boolean> => {
+    const attempt = async (code: string, step: { inside: (tx: DatabaseTransaction, current: Pending) => Promise<void> } | { outside: (current: Pending, whileLocked: WhileLocked) => Promise<void> }): Promise<boolean> => {
       if (outcome !== null || job === null) return false;
       if (limits.until !== undefined && Date.now() >= limits.until) { outcome = 'running'; return false; }
       await limits.checkpoint?.();
       const current: Pending = job;
       try {
-        await this.database.withTenantScope(scope, async (tx) => {
-          if (await this.mustWait(tx, scope, current)) outcome = 'held';
-          else await work(tx, current);
-        });
+        if ('inside' in step) {
+          await this.database.withTenantScope(scope, async (tx) => {
+            if (await this.mustWait(tx, scope, current)) outcome = 'held';
+            else await step.inside(tx, current);
+          });
+        } else {
+          // A memória e o armazenamento são de terceiros: a conferência termina antes, e a trava do processo fica até a etapa acabar.
+          await this.database.withTenantScopeThen(scope, async (tx, hold) => {
+            if (await this.mustWait(tx, scope, current)) return true;
+            await lockLegalHolds(tx, scope);
+            await keepLegalHolds(hold, scope);
+            return false;
+          }, async (wait, whileLocked) => {
+            if (wait) outcome = 'held';
+            else await step.outside(current, whileLocked);
+          });
+        }
         return outcome === null;
       } catch (error) {
         failure ??= code;
@@ -230,7 +243,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     // 1. As mensagens que faltam no banco, um lote por transação.
     let more = job.conversationIds.length > 0;
     while (more) {
-      const done = await attempt('MESSAGES_UNAVAILABLE', async (tx, current) => {
+      const done = await attempt('MESSAGES_UNAVAILABLE', { inside: async (tx, current) => {
         const batch = await eraseMessageBatch(tx, scope, current.conversationIds);
         more = batch.count === ERASE_MESSAGE_BATCH;
         const known = new Set(current.messageIds);
@@ -242,21 +255,21 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
               memory_checked = memory_checked AND ${enabled || late.length === 0}, file_ids = file_ids || ${JSON.stringify(batch.fileIds)}::jsonb, updated_at = pg_catalog.now()
              WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto'`);
         }
-      });
+      } });
       if (!done) break;
       await reload();
     }
 
     // 2. A memória, por partes; o cadastro fica na tarefa até o fim: é por ele que as próximas etapas conferem se há processo.
     while (failure === null && job?.memoryPending === true) {
-      const done = await attempt('MEMORY_UNAVAILABLE', async (_tx, current) => {
+      const done = await attempt('MEMORY_UNAVAILABLE', { outside: async (current, whileLocked) => {
         const messageIds = [...new Set(current.messageIds)].slice(0, MEMORY_BATCH);
         const last = new Set(current.messageIds).size <= MEMORY_BATCH;
-        const confirmed = await this.ports.forgetMemory({ scope, messageIds, ...(last && current.customerId !== null ? { customerId: current.customerId } : {}) });
+        const confirmed = await this.ports.forgetMemory({ scope, messageIds, whileLocked, ...(last && current.customerId !== null ? { customerId: current.customerId } : {}) });
         if (!confirmed) throw new Error('PRIVACY_ERASE_MEMORY_OFF');
         await this.update(scope, id, sql`message_ids = message_ids - ${`{${messageIds.map((message) => JSON.stringify(message)).join(',')}}`}::text[],
           memory_pending = (message_ids - ${`{${messageIds.map((message) => JSON.stringify(message)).join(',')}}`}::text[]) <> '[]'::jsonb`);
-      });
+      } });
       if (!done) break;
       await reload();
     }
@@ -264,10 +277,10 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     // 3. Os arquivos, depois que nenhuma mensagem aponta mais para eles.
     if (!more) {
       for (const assetId of job?.fileIds ?? []) {
-        await attempt('FILE_UNAVAILABLE', async (_tx, current) => {
-          await this.ports.removeFile({ scope, assetId, actorId: current.createdBy, requestId: current.requestId ?? id });
+        await attempt('FILE_UNAVAILABLE', { outside: async (current, whileLocked) => {
+          await this.ports.removeFile({ scope, assetId, actorId: current.createdBy, requestId: current.requestId ?? id, whileLocked });
           await this.update(scope, id, sql`file_ids = file_ids - ${assetId}::text`);
-        });
+        } });
       }
     }
 
@@ -276,7 +289,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
       await reload();
       if (job === null) return 'done';
       let waiting = false;
-      if (await attempt('COMPLETION_UNAVAILABLE', async () => { waiting = await this.complete(scope, id) === 'waiting'; })) return waiting ? 'waiting' : 'done';
+      if (await attempt('COMPLETION_UNAVAILABLE', { inside: async () => { waiting = await this.complete(scope, id) === 'waiting'; } })) return waiting ? 'waiting' : 'done';
     }
     const postponed = async (code: string | null, seconds: number): Promise<void> => {
       await this.update(scope, id, sql`last_error_code = ${code}, next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${seconds})`).catch((error: unknown) => this.options.onError?.(eraseFailure('POSTPONE_UNAVAILABLE', error)));

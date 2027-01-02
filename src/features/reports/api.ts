@@ -43,6 +43,8 @@ export interface ReportResult {
   /** Contagem cega em alguma linha do relatório inteiro, não só desta página. Ausente = nenhuma. */
   blindCount?: boolean;
   limitations: string[];
+  /** Avisos do período pedido, mostrados antes dos números. Ausente = nenhum. */
+  notices?: string[];
   generatedAt: string;
   dataAsOf: string;
   timeZone: string;
@@ -139,6 +141,7 @@ export function isReportResult(value: unknown): value is ReportResult {
     && Array.isArray(value.reconciliation) && value.reconciliation.every((line) => isRecord(line) && isText(line.label) && typeof line.differenceCents === "number")
     && Array.isArray(value.metrics) && isRecord(value.metricBases)
     && typeof value.partial === "boolean" && Array.isArray(value.restricted) && Array.isArray(value.limitations)
+    && (value.notices === undefined || (Array.isArray(value.notices) && value.notices.every(isText)))
     && isText(value.generatedAt) && isText(value.dataAsOf) && isText(value.timeZone);
 }
 

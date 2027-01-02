@@ -655,9 +655,10 @@ function ScopeEditor(props: {
 
 function MembersSection({ profiles, onNotice }: { profiles: AccessProfileDto[]; onNotice: (message: string) => void }) {
   const { tenant } = useTenant();
-  // F1-FIX7 item 8: só o dono dá o perfil Dono (o servidor já nega aos outros); a opção some.
+  // F1-FIX7 item 8 e PEND-331: só o dono dá os perfis Dono e Contador (o servidor já nega aos outros); a opção some.
   const { access } = useAccess();
-  const assignableProfiles = profiles.filter((profile) => profile.presetKey !== "dono" || access?.isOwner === true);
+  const assignableProfiles = profiles.filter((profile) => access?.isOwner === true || (profile.presetKey !== "dono" && profile.presetKey !== "contador"));
+  const hidesAccountant = access?.isOwner !== true && profiles.some((profile) => profile.presetKey === "contador");
   const companyId = tenant?.company?.id ?? "";
   const queryClient = useQueryClient();
   const membersQuery = useQuery({ queryKey: ["access-profiles", companyId, "members"], queryFn: () => TeamApiClient.list() });
@@ -680,6 +681,7 @@ function MembersSection({ profiles, onNotice }: { profiles: AccessProfileDto[]; 
   return (
     <section aria-labelledby="pessoas-titulo" className="space-y-3 rounded-xl border border-border bg-card p-4">
       <h2 id="pessoas-titulo" className="text-base font-semibold">Pessoas e perfis</h2>
+      {hidesAccountant ? <p className="text-sm text-muted-foreground">Só um dono da empresa dá ou tira o perfil Contador.</p> : null}
       {error ? <ErrorBox error={error} /> : null}
       {membersQuery.isPending ? (
         <p className="text-sm text-muted-foreground">Carregando a equipe…</p>

@@ -409,6 +409,77 @@ export async function updateLocation(id: string, patch: { name?: string; active?
 }
 
 /* ------------------------------------------------------------------------------------------------
+ * PEND-278: vendas nascidas de orçamento do caixa sem a baixa de estoque
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface PendingSaleOutputLine {
+  productId: string;
+  productName: string;
+  qtyMilli: number;
+  /** O último acerto do saldo depois da venda. */
+  correction: { kind: "contagem" | "ajuste" | "saldo_inicial"; on: string } | null;
+  /** Quanto o cliente devolveu, com nota. */
+  returned: "tudo" | "parte" | null;
+  takesByDefault: boolean;
+  onHandMilli: number;
+}
+
+export interface PendingSaleOutput {
+  saleId: string;
+  number: number;
+  issueDate: string;
+  customerName: string;
+  /** De onde a venda nasceu. */
+  source: "orcamento_do_caixa" | "contrato";
+  lines: PendingSaleOutputLine[];
+  /** Por que não dá para completar agora. */
+  problem: string | null;
+  previewHash: string;
+}
+export interface PendingSaleOutputsPage { items: PendingSaleOutput[]; next: string | null }
+
+export async function listPendingSaleOutputs(after: string | null): Promise<PendingSaleOutputsPage> {
+  const data = unwrap<Partial<PendingSaleOutputsPage>>(await api.get("/api/sales/pending-stock-outputs", { ...(after ? { query: { after } } : {}), ...QUIET }));
+  return { items: asList<PendingSaleOutput>(data?.items), next: data?.next ?? null };
+}
+
+export async function completePendingSaleOutput(sale: Pick<PendingSaleOutput, "saleId" | "previewHash"> & { items: Array<{ productId: string; takeFromStock: boolean }> }): Promise<void> {
+  await api.post(`/api/sales/pending-stock-outputs/${enc(sale.saleId)}/complete`, { previewHash: sale.previewHash, items: sale.items }, { ...QUIET });
+}
+
+/* PEND-328: mercadoria devolvida pelo cliente, com nota, à espera da decisão no estoque. */
+
+export interface PendingSaleReturnKey { returnId: string; saleId: string }
+export interface PendingSaleReturnLine {
+  productId: string;
+  productName: string;
+  qtyMilli: number;
+  /** O último acerto do saldo do dia da devolução em diante. */
+  correction: { kind: "contagem" | "ajuste" | "saldo_inicial" | "entrada"; on: string } | null;
+  returnsByDefault: boolean;
+  onHandMilli: number;
+}
+export interface PendingSaleReturn extends PendingSaleReturnKey {
+  number: number;
+  returnedOn: string;
+  customerName: string;
+  lines: PendingSaleReturnLine[];
+  /** Por que não dá para decidir agora. */
+  problem: string | null;
+  previewHash: string;
+}
+export interface PendingSaleReturnsPage { items: PendingSaleReturn[]; next: PendingSaleReturnKey | null }
+
+export async function listPendingSaleReturns(after: PendingSaleReturnKey | null): Promise<PendingSaleReturnsPage> {
+  const data = unwrap<Partial<PendingSaleReturnsPage>>(await api.get("/api/sales/pending-stock-returns", { ...(after ? { query: { afterReturn: after.returnId, afterSale: after.saleId } } : {}), ...QUIET }));
+  return { items: asList<PendingSaleReturn>(data?.items), next: data?.next ?? null };
+}
+
+export async function completePendingSaleReturn(item: PendingSaleReturnKey & { previewHash: string; items: Array<{ productId: string; putBack: boolean }> }): Promise<void> {
+  await api.post(`/api/sales/pending-stock-returns/${enc(item.returnId)}/sales/${enc(item.saleId)}/complete`, { previewHash: item.previewHash, items: item.items }, { ...QUIET });
+}
+
+/* ------------------------------------------------------------------------------------------------
  * Saldos, extrato e movimento manual
  * ---------------------------------------------------------------------------------------------- */
 

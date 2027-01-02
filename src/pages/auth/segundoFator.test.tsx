@@ -61,7 +61,7 @@ describe("redefinição de senha com segundo fator", () => {
 
     await actor.click(await screen.findByRole("button", { name: "Não fui eu que liguei esta verificação" }));
 
-    expect(await screen.findByText(/Pedido registrado/u)).toBeInTheDocument();
+    expect(await screen.findByText(/Pedido registrado.*se passarem 7 dias sem resposta, peça de novo/u)).toBeInTheDocument();
     expect(post).toHaveBeenLastCalledWith("/api/auth/second-factor-requests", { resetToken: "link-do-email" }, expect.anything());
     expect(screen.queryByText("Tela de entrada")).not.toBeInTheDocument();
   });

@@ -307,6 +307,10 @@ const KNOWN_ERRORS: Readonly<Record<string, ExplainedError>> = {
     reason: "Só um dono pode dar o perfil Dono ou mudar o perfil de outro dono.",
     next: "Peça a um dono da empresa para fazer esta troca.",
   },
+  ACCESS_ACCOUNTANT_OWNER_REQUIRED: {
+    reason: "Só um dono pode dar ou tirar o perfil Contador, que registra as decisões fiscais da empresa.",
+    next: "Peça a um dono da empresa para fazer esta troca.",
+  },
   ACCESS_ACTION_DENIED: {
     reason: "O seu perfil não pode gerenciar usuários e perfis.",
     next: "Peça a quem administra a empresa para fazer a mudança ou liberar este acesso para você.",

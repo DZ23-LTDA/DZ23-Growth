@@ -103,6 +103,46 @@ describe('F4-I5: regras tributárias da empresa (servidor)', () => {
     expect(events.map((event) => event.action)).toEqual(['fiscal_rule.version.validate']);
   });
 
+  it('tributo extinto: a regra da empresa que passa do fim do tributo não é validada (422, com o que fazer) nem gravada de novo', async () => {
+    const { send, backend, events } = await buildFixture();
+    const VIVA = '0c5a0000-0000-4000-8000-0000000000ad';
+    const ENCERRADA = '0c5a0000-0000-4000-8000-0000000000ae';
+    backend.rows.push({ owner: null, rule: rule({ id: 'nacional.cofins-retida.SINTETICO', taxKind: 'cofins_retido', scope: { kind: 'nacional' }, match: { documentType: 'nfse' }, ratePpm: null,
+      validFrom: '2027-01-01', scenarios: ['efeito:tributo-extinto'], source: { ...rule({ id: VIVA }).source, status: 'oficial' } }) });
+    backend.rows.push({ owner: { ...SCOPE }, rule: rule({ id: VIVA, taxKind: 'cofins_retido', match: {}, ratePpm: 30_000 }) });
+    backend.rows.push({ owner: { ...SCOPE }, rule: rule({ id: ENCERRADA, taxKind: 'cofins_retido', match: { regime: 'lucro_real' }, ratePpm: 30_000, validTo: '2027-01-01' }) });
+    const refused = await send('contador-1', 'POST', `/api/fiscal/v2/tax-rules/${VIVA}/validate`, { expectedVersion: 1 });
+    expect(refused.statusCode, refused.body).toBe(422);
+    expect(errorCode(refused.body)).toBe('TAX_RULE_INVALID');
+    expect(JSON.parse(refused.body).error.message).toMatch(/COFINS retida acabou em 01\/01\/2027/u);
+    expect(backend.rows.filter((row) => row.rule.id === VIVA).map((row) => [row.rule.version, row.rule.supersededAt])).toEqual([[1, null]]);
+    expect(events).toEqual([]);
+    expect((await send('contador-1', 'POST', `/api/fiscal/v2/tax-rules/${ENCERRADA}/validate`, { expectedVersion: 1 })).statusCode).toBe(201);
+  });
+
+  it('base do ICMS: a escolha da empresa só é validada com o estado e o motivo, e não onde o estado já publicou a resposta', async () => {
+    const { send, backend } = await buildFixture();
+    const CRITERIO = 'base-do-icms:cbs-ibs';
+    const oficial = { ...rule({ id: RULE_ID }).source, status: 'oficial' as const };
+    backend.rows.push({ owner: null, rule: rule({ id: 'uf.pr.SINTETICO', taxKind: 'icms', scope: { kind: 'uf', uf: 'PR' }, match: { operationId: CRITERIO }, ratePpm: null, validFrom: '2027-01-01', validTo: '2033-01-01',
+      scenarios: ['efeito:cbs-ibs-na-base-do-icms'], source: oficial }) });
+    const casos: Array<[string, Partial<TaxRule>, RegExp | null]> = [
+      ['b1', { match: { operationId: CRITERIO, ufOrigin: 'PR' }, notes: 'Motivo SINTETICO' }, /PR já respondeu por ato oficial/u],
+      ['b2', { match: { operationId: CRITERIO }, notes: 'Motivo SINTETICO' }, /um estado/u],
+      ['b3', { match: { operationId: CRITERIO, ufOrigin: 'MG' }, notes: null }, /motivo/u],
+      ['b4', { match: { operationId: CRITERIO, ufOrigin: 'MG' }, notes: 'Motivo SINTETICO', scenarios: [] }, /dentro ou fora/u],
+      ['b5', { match: { operationId: CRITERIO, ufOrigin: 'MG' }, notes: 'Motivo SINTETICO' }, null],
+      ['b6', { match: { operationId: CRITERIO, ufOrigin: 'PR' }, notes: 'Motivo SINTETICO', validFrom: '2033-01-01' }, null],
+    ];
+    for (const [sufixo, patch, recusa] of casos) {
+      const id = `0c5a0000-0000-4000-8000-0000000000${sufixo}`;
+      backend.rows.push({ owner: { ...SCOPE }, rule: rule({ id, taxKind: 'icms', ratePpm: null, scenarios: ['efeito:cbs-ibs-fora-da-base-do-icms'], ...patch }) });
+      const response = await send('contador-1', 'POST', `/api/fiscal/v2/tax-rules/${id}/validate`, { expectedVersion: 1 });
+      expect(response.statusCode, `${sufixo}: ${response.body}`).toBe(recusa ? 422 : 201);
+      if (recusa) expect(JSON.parse(response.body).error.message).toMatch(recusa);
+    }
+  });
+
   it('FIX-O8 (item 15): devolve validatedByName (nome de exibição, nunca e-mail; sem validação → null) sem depender de GET /api/users', async () => {
     const { send } = await buildFixture();
     const before = data(await send('contador-1', 'GET', '/api/fiscal/v2/tax-rules')) as { companyRules: Array<Record<string, unknown>> };

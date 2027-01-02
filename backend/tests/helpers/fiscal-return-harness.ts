@@ -6,12 +6,12 @@ import {
   returnFinanceEffects,
   withFiscalReturns,
 } from '../../api/src/fiscal/events/returns/index.js';
-import { FiscalIssuanceService } from '../../api/src/fiscal/issuance/index.js';
+import { FiscalIssuanceService, inMemoryFiscalIssuanceBackend } from '../../api/src/fiscal/issuance/index.js';
 import { operationFor } from './fiscal-cenarios.js';
 import { authorizedOutcome, fakeQuota } from './fiscal-issuance-fakes.js';
 import { salesFiscalHarness } from './sales-fiscal-harness.js';
 
-import type { FinanceReturnPort, ReceivedReturnSource } from '../../api/src/fiscal/events/returns/index.js';
+import type { HeldReturnEffectsPort, ReceivedReturnSource } from '../../api/src/fiscal/events/returns/index.js';
 import type { FiscalAccountingPort } from '../../api/src/accounting-events/index.js';
 import type { FiscalScope, ProviderRequestVault } from '../../api/src/fiscal/issuance/index.js';
 import type { ModelCapabilities, ProviderCapabilities } from '../../api/src/fiscal/providers/index.js';
@@ -30,13 +30,20 @@ export const NFE_MODEL_CAPABILITIES: ModelCapabilities = {
   finalities: ['devolucao', 'complementar'],
 };
 
-export class RecordingFinanceReturns implements FinanceReturnPort<unknown> {
-  readonly calls: Array<{ fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string }> = [];
-  async recordReturn(_tx: unknown, _scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string }) {
+/** Para o aviso ao financeiro de uma nota sem pedido gravado (só o aviso está em teste). */
+export const noReturnRequests = inMemoryFiscalReturnBackend(inMemoryFiscalIssuanceBackend()).requests;
+
+export class RecordingFinanceReturns implements HeldReturnEffectsPort<unknown> {
+  readonly calls: Array<{ fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string; settledCents?: number }> = [];
+  async recordReturn(_tx: unknown, _scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string; settledCents?: number }) {
     const replayed = this.calls.some((call) => call.fiscalDocumentId === input.fiscalDocumentId);
     if (!replayed) this.calls.push({ ...input });
     return { outcome: 'credito_cliente' as const, replayed };
   }
+  handDiscount = 0;
+  async handDiscountCents() { return this.handDiscount; }
+  readonly undone: unknown[] = [];
+  async undoHeld(_tx: unknown, _scope: FiscalScope, input: unknown) { this.undone.push(input); }
 }
 
 export async function fiscalReturnHarness(scope: FiscalScope, options: {
@@ -62,13 +69,13 @@ export async function fiscalReturnHarness(scope: FiscalScope, options: {
   const quota = fakeQuota();
   const issuance = new FiscalIssuanceService({
     backend: h.fiscal, origins: routing.origins, composer: routing.composer, calculations: h.calculationSink, providers: h.providers, quota,
-    clock: { now: () => new Date('2026-12-20T12:00:00.000Z') }, returnEffects: returnFinanceEffects(finance),
+    clock: { now: () => new Date('2026-12-20T12:00:00.000Z') }, returnEffects: returnFinanceEffects(finance, returnsBackend.requests),
     ...(options.accounting ? { accounting: options.accounting } : {}), ...(options.requestVault ? { requestVault: options.requestVault } : {}),
   });
   const originals = emittedReturnOriginals({ documents: h.fiscal, origins: h.origins, drafts: h.drafts, calculations: h.calculationSink });
   const deps = {
     backend: returnsBackend, documents: h.fiscal, originals, ...(options.received ? { received: options.received } : {}), drafts: h.drafts,
-    preview: h.preview, issuance, providers: h.providers, clock: { now: () => new Date('2026-12-20T12:00:00.000Z') },
+    preview: h.preview, issuance, providers: h.providers, clock: { now: () => new Date('2026-12-20T12:00:00.000Z') }, effects: finance,
   };
   const returns = new FiscalReturnService(deps);
   const complementary = new FiscalComplementaryService(deps);

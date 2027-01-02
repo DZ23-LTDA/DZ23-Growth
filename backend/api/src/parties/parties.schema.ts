@@ -1,6 +1,7 @@
 import { boolean, date, integer, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 import type { ForeignTaxIdAbsenceReason } from '../../../shared/src/pais-bacen.js';
+import type { BuyerType } from '../../../shared/src/public-buyer.js';
 import type { PartyAddressKind, PartyCreditStatus, PartyDocumentKind, PartyKind, PartyRole, TaxpayerIndicator } from './parties.types.js';
 
 /**
@@ -24,6 +25,8 @@ export const parties = pgTable('parties', {
   // F4 (ONB-T16, migração 20261210001383): NIF do estrangeiro ou o motivo de não ter (DPS cNaoNIF).
   foreignTaxId: text('foreign_tax_id'),
   foreignTaxIdAbsenceReason: text('foreign_tax_id_absence_reason').$type<ForeignTaxIdAbsenceReason>(),
+  /** R27 (migração 20261228000320): órgão público ou particular; vazio = ninguém respondeu. Só pessoa jurídica. */
+  buyerType: text('buyer_type').$type<BuyerType>(),
   taxpayerIndicator: text('taxpayer_indicator').$type<TaxpayerIndicator>().notNull().default('nao_contribuinte'),
   email: text('email'),
   phone: text('phone'),

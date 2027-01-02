@@ -4,13 +4,14 @@ import { ObservabilityError } from './observability.types.js';
 
 import type { ObservabilityRepository } from './observability.repository.js';
 import type { IncidentSeverity, ObservabilityIncident, ObservabilityScope } from './observability.types.js';
+import type { RowWindow } from '../core/list-page.js';
 
 export class ObservabilityService {
   constructor(private readonly repository: ObservabilityRepository, private readonly now: () => Date = () => new Date()) {}
 
-  async listIncidents(scope: ObservabilityScope): Promise<ObservabilityIncident[]> {
+  async listIncidents(scope: ObservabilityScope, window?: RowWindow): Promise<ObservabilityIncident[]> {
     validateScope(scope);
-    return this.repository.listIncidents(scope);
+    return this.repository.listIncidents(scope, window);
   }
 
   async openIncident(input: {

@@ -14,12 +14,15 @@ import {
   listChargeableInstallments,
   listCharges,
   getChargeAvailability,
+  listStoppedNotices,
   listUnappliedPayments,
   AVAILABILITY_OF_KIND,
   refreshCharge,
   reissueCharge,
   requestMandate,
   resolveUnappliedPayment,
+  retryNotice,
+  retryRefund,
   setInstallmentDunningPaused,
   type ChargeKind,
   type ChargeListItem,
@@ -208,6 +211,29 @@ export function useResolveUnapplied() {
     },
   });
 }
+
+/* ---------------------------------- avisos de pagamento sem baixa ---------------------------------- */
+
+export function useStoppedNotices(enabled = true) {
+  const companyId = useChargesCompanyId();
+  return useQuery({ queryKey: chargeKeys.stoppedNotices(companyId), queryFn: listStoppedNotices, enabled, retry: false, staleTime: 60_000 });
+}
+
+function useNoticeMutation<Input, Result>(mutationFn: (input: Input) => Promise<Result>) {
+  const client = useQueryClient();
+  const companyId = useChargesCompanyId();
+  const invalidateFinance = useInvalidateFinance();
+  return useMutation({
+    mutationFn,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: chargeKeys.all(companyId) });
+      void invalidateFinance();
+    },
+  });
+}
+
+export const useRetryNotice = () => useNoticeMutation(retryNotice);
+export const useRetryRefund = () => useNoticeMutation(retryRefund);
 
 /* ---------------------------------- Pix Automático ---------------------------------- */
 

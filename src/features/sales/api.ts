@@ -8,9 +8,11 @@
  * com ponto ("0.5"). As telas não chamam `api` direto: usam os hooks de `hooks.ts`.
  */
 import { listCatalogItems, type CatalogItem } from "@/features/catalog/api";
+import { readAllPages } from "@/lib/all-pages";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { isPublicBuyerCode } from "../../../backend/shared/src/public-buyer";
 import type { BillingFrequency, ContractEnd } from "../../../backend/shared/src/recurrence";
 import {
   DEFAULT_SALES_SETTINGS,
@@ -54,7 +56,12 @@ export interface SalesDocumentBody {
   fiscalOperationNature?: string;
   opportunityId?: string;
   overrideCreditLimit?: boolean;
+  expectedTotalCents?: number;
+  acknowledgeFiscalBlock?: { readinessHash: string };
 }
+
+/** O que a pessoa confirmou depois de uma recusa: crédito, total visto (R27) e nota que não sai (R27). */
+export type SaleApproval = Pick<SalesDocumentBody, "overrideCreditLimit" | "expectedTotalCents" | "acknowledgeFiscalBlock">;
 
 export interface ContractBody {
   partyId: string;
@@ -126,10 +133,12 @@ export async function createSalesDocument(body: SalesDocumentBody, idempotencyKe
 
 /** PATCH: campo ausente não muda; `null` limpa o opcional (F2-G5, edição com o mesmo formulário). */
 export type SalesDocumentPatch = {
-  [K in Exclude<keyof SalesDocumentBody, "kind" | "overrideCreditLimit">]?: SalesDocumentBody[K] | null;
+  [K in Exclude<keyof SalesDocumentBody, "kind" | keyof SaleApproval>]?: SalesDocumentBody[K] | null;
 } & {
   /** FIX-REV-E: a versão do documento que a pessoa leu; sem ela o servidor recusa mudança de valor (400). */
   version?: string;
+  /** R27: o total que a pessoa conferiu depois do aviso. */
+  expectedTotalCents?: number;
 };
 
 /** A tela que chama mostra a recusa no lugar certo (com o que vale agora): sem o segundo aviso, geral, no canto (J2-D12). */
@@ -211,23 +220,28 @@ export async function getSalesDocument(id: string): Promise<SalesDocumentDetail>
   return { ...doc, receivables: doc.receivables ?? [] };
 }
 
-export interface ConvertInput {
+export interface ConvertInput extends SaleApproval {
   to: "venda" | "pedido";
   idempotencyKey: string;
-  overrideCreditLimit?: boolean;
   /** FIX-REV-E: a versão mostrada na tela: o documento mudou no meio → 409 e nada nasce com valor que a pessoa não viu. */
   version: string;
 }
 
+const approvalBody = ({ overrideCreditLimit, expectedTotalCents, acknowledgeFiscalBlock }: SaleApproval): SaleApproval => ({
+  ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}),
+  ...(expectedTotalCents !== undefined ? { expectedTotalCents } : {}),
+  ...(acknowledgeFiscalBlock ? { acknowledgeFiscalBlock } : {}),
+});
+
 /** Orçamento → venda ou pedido (1 clique). Repetir devolve o mesmo documento (C4 + FIX6). */
 export async function convertSalesDocument(id: string, input: ConvertInput): Promise<SalesDocument> {
-  const body = { to: input.to, idempotencyKey: input.idempotencyKey, version: input.version, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+  const body = { to: input.to, idempotencyKey: input.idempotencyKey, version: input.version, ...approvalBody(input) };
   return unwrap<SalesDocument>(await api.post(docPath(id, "/convert"), body, { idempotencyKey: input.idempotencyKey, ...OWN_NOTICE }));
 }
 
 /** Pedido aberto → venda confirmada. Faturar de novo devolve a mesma venda. */
 export async function invoiceSalesOrder(id: string, input: Omit<ConvertInput, "to">): Promise<SalesDocument> {
-  const body = { idempotencyKey: input.idempotencyKey, version: input.version, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+  const body = { idempotencyKey: input.idempotencyKey, version: input.version, ...approvalBody(input) };
   return unwrap<SalesDocument>(await api.post(docPath(id, "/invoice"), body, { idempotencyKey: input.idempotencyKey, ...OWN_NOTICE }));
 }
 
@@ -303,6 +317,8 @@ export type ContractDetail = ContractSummary & {
   items: Array<{ id: string; description: string; quantity: string; unitPriceCents: number; discountCents: number }>;
   billings: ContractBillingRow[];
   next: ContractPreviewEntry | null;
+  /** R27: só quando a próxima cobrança não é o preço combinado; valores nulos = ainda não dá para calcular. */
+  nextCharge?: { competence: string; agreedCents: number; taxesOnTopCents: number | null; totalCents: number | null; fiscalBlock: { reasons: Array<{ code: string; message: string }> } | null };
   notes?: string;
 };
 
@@ -331,17 +347,20 @@ export interface AdjustmentVersions {
 const contractPath = (id: string, action = "") => `/api/sales/contracts/${encodeURIComponent(id)}${action}`;
 
 export async function listContracts(params: { status?: ContractStatus; partyId?: string; q?: string } = {}): Promise<ContractSummary[]> {
-  return itemsOf<ContractSummary>(unwrap<unknown>(await api.get("/api/sales/contracts", {
-    query: { status: params.status, partyId: blank(params.partyId), q: blank(params.q) },
-  })));
+  return readAllPages(async (page) => {
+    const response = await api.get<unknown>("/api/sales/contracts", {
+      query: { status: params.status, partyId: blank(params.partyId), q: blank(params.q), page: page === 1 ? undefined : page },
+    });
+    return { data: itemsOf<ContractSummary>(unwrap<unknown>(response)), meta: { hasMore: (response as { meta?: { hasMore?: boolean } } | null)?.meta?.hasMore === true } };
+  });
 }
 
 export async function getContract(id: string): Promise<ContractDetail> {
   return unwrap<ContractDetail>(await api.get(contractPath(id)));
 }
 
-export async function previewContract(id: string, count = 12): Promise<ContractPreviewEntry[]> {
-  return unwrap<{ items: ContractPreviewEntry[] }>(await api.get(contractPath(id, "/preview"), { query: { count } })).items;
+export async function previewContract(id: string, count = 12): Promise<{ items: ContractPreviewEntry[]; nextCharge?: ContractDetail["nextCharge"] }> {
+  return unwrap(await api.get(contractPath(id, "/preview"), { query: { count } }));
 }
 
 export async function listContractAdjustments(id: string): Promise<ContractAdjustmentRecord[]> {
@@ -366,8 +385,9 @@ export async function createContract(body: ContractBody, idempotencyKey: string)
   return unwrap<RecurringContractResult>(await api.post("/api/sales/contracts", { ...body, idempotencyKey }, { idempotencyKey }));
 }
 
-export async function activateContract(id: string, version: string): Promise<RecurringContractResult> {
-  return unwrap<RecurringContractResult>(await api.post(`/api/sales/contracts/${encodeURIComponent(id)}/activate`, { version }, OWN_NOTICE));
+/** `expectedTotalCents` (R27): o total por cobrança que a pessoa conferiu, quando o preço do contrato soma impostos por fora. */
+export async function activateContract(id: string, version: string, expectedTotalCents?: number): Promise<RecurringContractResult> {
+  return unwrap<RecurringContractResult>(await api.post(`/api/sales/contracts/${encodeURIComponent(id)}/activate`, { version, ...(expectedTotalCents === undefined ? {} : { expectedTotalCents }) }, OWN_NOTICE));
 }
 
 /* ---------------------------------- preços e configurações ---------------------------------- */
@@ -447,6 +467,15 @@ export interface CreditProblem {
   blocked: boolean;
 }
 
+/** R27: a venda que o servidor devolveu para a pessoa conferir. `approval` é o que volta quando ela confirma. */
+export interface SaleToConfirm {
+  agreedCents: number;
+  taxesOnTopCents: number;
+  totalCents: number;
+  reasons: Array<{ code: string; model: string | null; message: string; nextStep: string }>;
+  approval: SaleApproval;
+}
+
 export interface SalesErrorInfo {
   serverCode: string | undefined;
   httpStatus: number | undefined;
@@ -455,7 +484,12 @@ export interface SalesErrorInfo {
   nextAction?: string;
   fieldErrors: Record<string, string>;
   credit?: CreditProblem;
+  confirm?: SaleToConfirm;
   maxDiscountBp?: number;
+  /** R27: a resposta está no cadastro do cliente (órgão público ou particular): a tela mostra o caminho até ele. */
+  askBuyerType?: boolean;
+  /** R27: mercadoria e serviço juntos: a saída é fazer duas vendas. */
+  mixedItems?: boolean;
 }
 
 const INSTALLMENT_CODES = new Set(["SALES_INSTALLMENTS_INVALID", "SALES_INSTALLMENTS_MISMATCH"]);
@@ -480,6 +514,18 @@ const NEXT_ACTION: Record<string, string> = {
   IDEMPOTENCY_KEY_REUSED: "Recarregue a tela e salve de novo.",
   SALE_HAS_PAYMENTS: "Estorne o recebimento no Financeiro e depois cancele a venda.",
 };
+
+const CONFIRM_CODES = new Set(["SALES_TOTAL_CHANGED", "SALES_FISCAL_NOT_READY", "CONTRACT_TOTAL_CHANGED"]);
+
+function saleToConfirm(details: Record<string, unknown>): SaleToConfirm | undefined {
+  const { agreedCents, taxesOnTopCents, totalCents, readinessHash, reasons } = details;
+  if (typeof agreedCents !== "number" || typeof taxesOnTopCents !== "number" || typeof totalCents !== "number") return undefined;
+  return {
+    agreedCents, taxesOnTopCents, totalCents,
+    reasons: Array.isArray(reasons) ? (reasons as SaleToConfirm["reasons"]) : [],
+    approval: { expectedTotalCents: totalCents, ...(typeof readinessHash === "string" ? { acknowledgeFiscalBlock: { readinessHash } } : {}) },
+  };
+}
 
 /** Lê o erro da API de vendas e contratos: código do servidor, próxima ação, campos e crédito. */
 export function salesErrorInfo(error: unknown): SalesErrorInfo {
@@ -508,6 +554,9 @@ export function salesErrorInfo(error: unknown): SalesErrorInfo {
       blocked: details.reason === "credito_bloqueado",
     };
   }
+  if (isPublicBuyerCode(serverCode)) info.askBuyerType = true;
+  if (Array.isArray(details.reasons) && details.reasons.some((reason) => (reason as { code?: unknown } | null)?.code === "SALE_MIXED_ITEMS")) info.mixedItems = true;
+  if (serverCode && CONFIRM_CODES.has(serverCode)) info.confirm = saleToConfirm(details);
   if (serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" && typeof details.maxDiscountBp === "number") info.maxDiscountBp = details.maxDiscountBp;
   return info;
 }

@@ -53,6 +53,10 @@ export interface FakeOperations {
   osToday: number;
   /** `GET /api/inbox/number-changes` → trocas de dono de número nos últimos dias (SEG-13). */
   numberChanges: number;
+  /** REQ-F3-022: pagamentos avisados sem baixa (GET /api/finance/payment-notices/stopped). */
+  stoppedNotices: Array<{ chargeId: string }>;
+  /** REQ-F3-022: estornos avisados sem registro, na mesma rota. */
+  refundNotices: Array<{ id: string }>;
   /** Chamadas feitas, na ordem. */
   calls: Array<{ path: string; query: Record<string, unknown> }>;
   /** `GET <caminho>` → erro lançado (a chave é o caminho sem a consulta). */
@@ -78,6 +82,8 @@ export function newOperations(partial: Partial<FakeOperations> = {}): FakeOperat
     osCounts: { aberta: 0, agendada: 0, em_execucao: 0, aguardando_aceite: 0, concluida: 0, faturada: 0, cancelada: 0 },
     osToday: 0,
     numberChanges: 0,
+    stoppedNotices: [],
+    refundNotices: [],
     calls: [],
     failures: new Map(),
     ...partial,
@@ -125,6 +131,8 @@ export function operationsRoutes(fake: FakeOperations): ApiRoutes {
           return ok(fake.pos);
         case "/api/inbox/number-changes":
           return ok({ recent: fake.numberChanges, items: [] });
+        case "/api/finance/payment-notices/stopped":
+          return ok({ items: fake.stoppedNotices, refunds: fake.refundNotices });
         case "/api/service-orders":
           return ok({ orders: [], total: query.from === undefined ? 0 : fake.osToday, counts: fake.osCounts });
         default:

@@ -4,6 +4,7 @@ import { boolean, bigint, integer, pgTable, primaryKey, text, timestamp, uuid } 
 import { chargesCredit } from '../../finance/ledger/settlement-imputation.js';
 import { ReconciliationError, RECONCILIATION_ERRORS } from './reconciliation.types.js';
 
+import type { SQL } from 'drizzle-orm';
 import type { FinanceDirection } from '../../../../shared/src/finance.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
@@ -99,6 +100,10 @@ export interface SettlementLookup {
   to?: string;
 }
 
+/** Baixas de uma conta, com o valor exato e a data na janela. */
+export type SettlementWindow = { bankAccountId: string; totalCents: number; from: string; to: string };
+export type TransferLookup = { excludeBankAccountId: string; postedOn: string; amountCents: number };
+
 export interface InstallmentLookup {
   direction: FinanceDirection;
   maxOpenCents: number;
@@ -119,10 +124,16 @@ export interface ReconciliationRepository<Tx = DatabaseTransaction> {
   setTransactionStatus(tx: Tx, scope: FinanceScope, id: string, status: BankTransactionStatus, actorId: string): Promise<void>;
   settlementLookup(tx: Tx, scope: FinanceScope, query: SettlementLookup): Promise<SettlementLookupRow[]>;
   installmentCandidates(tx: Tx, scope: FinanceScope, query: InstallmentLookup): Promise<InstallmentCandidate[]>;
+  /** As três buscas de candidatos de VÁRIAS linhas do extrato, uma ida ao banco cada; a resposta vem na ordem dos pedidos. */
+  settlementLookups(tx: Tx, scope: FinanceScope, queries: readonly SettlementWindow[]): Promise<SettlementLookupRow[][]>;
+  installmentLookups(tx: Tx, scope: FinanceScope, queries: readonly InstallmentLookup[]): Promise<InstallmentCandidate[][]>;
+  transferLookups(tx: Tx, scope: FinanceScope, queries: readonly TransferLookup[]): Promise<TransferCandidate[][]>;
   /** Linhas PENDENTES de outras contas, no dia, com o valor pedido (já com o sinal oposto). */
-  transferCandidates(tx: Tx, scope: FinanceScope, query: { excludeBankAccountId: string; postedOn: string; amountCents: number }): Promise<TransferCandidate[]>;
+  transferCandidates(tx: Tx, scope: FinanceScope, query: TransferLookup): Promise<TransferCandidate[]>;
   /** A linha tem conciliação ativa que mexeu com dinheiro (fora "ignorada")? */
   hasActiveMoneyReconciliation(tx: Tx, scope: FinanceScope, transactionId: string): Promise<boolean>;
+  /** Das linhas pedidas, as que têm conciliação ativa com dinheiro. */
+  withActiveMoneyReconciliation(tx: Tx, scope: FinanceScope, transactionIds: readonly string[]): Promise<Set<string>>;
 
   listRules(tx: Tx, scope: FinanceScope, filter?: { active?: boolean }): Promise<ReconciliationRule[]>;
   findRule(tx: Tx, scope: FinanceScope, id: string): Promise<ReconciliationRule | null>;
@@ -237,6 +248,58 @@ type InstallmentDbRow = {
 const ACTIVE = (alias: string) => sql.raw(`NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos AS u
   WHERE u.tenant_id = ${alias}.tenant_id AND u.company_id = ${alias}.company_id AND u.reconciliation_id = ${alias}.id)`);
 
+type TransferDbRow = { id: string; bank_account_id: string; posted_on: string; amount_cents: string; description: string };
+
+const SETTLEMENTS = sql`
+      SELECT s.id::text AS settlement_id, s.installment_id::text AS installment_id, i.document_id::text AS document_id, d.direction,
+             s.bank_account_id::text AS bank_account_id, s.paid_on::text AS paid_on, s.total_cents::text AS total_cents, s.source, s.kind,
+             d.party_id::text AS party_id, d.description, d.origin AS document_origin, i.owner_id, i.expected_bank_account_id::text AS expected_bank_account_id,
+             ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
+                    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids,
+             EXISTS (SELECT 1 FROM public.fin_settlements AS rev
+                      WHERE rev.tenant_id = s.tenant_id AND rev.company_id = s.company_id AND rev.reversal_of = s.id) AS reversed,
+             EXISTS (SELECT 1 FROM public.fin_reconciliation_items AS ri
+                       JOIN public.fin_reconciliations AS r ON r.tenant_id = ri.tenant_id AND r.company_id = ri.company_id AND r.id = ri.reconciliation_id
+                      WHERE ri.tenant_id = s.tenant_id AND ri.company_id = s.company_id AND ri.settlement_id = s.id AND ${ACTIVE('r')}) AS linked
+        FROM public.fin_settlements AS s
+        JOIN public.fin_installments AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
+        JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id`;
+
+const settlementRow = (row: SettlementDbRow): SettlementLookupRow => ({
+      settlementId: row.settlement_id, installmentId: row.installment_id, documentId: row.document_id, direction: row.direction, bankAccountId: row.bank_account_id,
+      paidOn: row.paid_on, totalCents: Number(row.total_cents), source: row.source, kind: row.kind, partyId: row.party_id, description: row.description, documentOrigin: row.document_origin,
+      ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id, costCenterIds: row.cost_center_ids ?? [], reversed: row.reversed, linked: row.linked,
+});
+
+function installmentRow(row: InstallmentDbRow): InstallmentCandidate {
+  const amountCents = Number(row.amount_cents);
+  const paidCents = Number(row.paid_cents);
+  return {
+    installmentId: row.installment_id, documentId: row.document_id, direction: row.direction, partyId: row.party_id, partyDocument: row.party_document,
+    partyName: row.party_name, description: row.description, documentNumber: row.document_number, dueDate: row.due_date, amountCents, paidCents,
+    openCents: amountCents - paidCents, discountCents: Number(row.discount_cents), discountUntil: row.discount_until, fineBp: Number(row.fine_bp),
+    interestMonthlyBp: Number(row.interest_monthly_bp), ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id,
+    costCenterIds: row.cost_center_ids ?? [],
+    // F3-FIX9 (4b): o devido da sugestão desconta o que baixas anteriores já pagaram de multa e juros.
+    chargesCredit: chargesCredit((row.settlements ?? []).map(numericSettlement), { dueDate: row.due_date, amountCents },
+      { fineBp: Number(row.fine_bp), interestMonthlyBp: Number(row.interest_monthly_bp) }),
+  };
+}
+
+/** A mesma busca para vários pedidos numa consulta só: `body` lê os campos do pedido em `q`; cada pedido guarda a ordem e o LIMIT dele. */
+async function perQuery<Row, Out>(tx: DatabaseTransaction, queries: readonly object[], fields: SQL, body: SQL, map: (row: Row) => Out): Promise<Out[][]> {
+  const found: Out[][] = queries.map(() => []);
+  if (queries.length === 0) return found;
+  const asked = JSON.stringify(queries.map((query, position) => ({ ...query, position })));
+  const result = await tx.execute(sql`
+    SELECT q.position, pg_catalog.to_jsonb(x) AS item
+      FROM pg_catalog.jsonb_to_recordset(${asked}::jsonb) AS q(position integer, ${fields})
+     CROSS JOIN LATERAL (SELECT body.*, pg_catalog.row_number() OVER () AS place FROM (${body}) AS body) AS x
+     ORDER BY q.position, x.place`);
+  for (const row of result.rows as Array<{ position: number; item: Row }>) found[row.position]!.push(map(row.item));
+  return found;
+}
+
 export class DrizzleReconciliationRepository implements ReconciliationRepository<DatabaseTransaction> {
   async lockTransactions(tx: DatabaseTransaction, scope: FinanceScope, ids: readonly string[], options: { lock?: boolean } = {}): Promise<BankTransactionView[]> {
     const wanted = [...new Set(ids.filter(isReconciliationUuid).map(lower))];
@@ -278,34 +341,25 @@ export class DrizzleReconciliationRepository implements ReconciliationRepository
       if (query.from) filters.push(sql`s.paid_on >= ${query.from}::date`);
       if (query.to) filters.push(sql`s.paid_on <= ${query.to}::date`);
     }
-    const result = await tx.execute(sql`
-      SELECT s.id::text AS settlement_id, s.installment_id::text AS installment_id, i.document_id::text AS document_id, d.direction,
-             s.bank_account_id::text AS bank_account_id, s.paid_on::text AS paid_on, s.total_cents::text AS total_cents, s.source, s.kind,
-             d.party_id::text AS party_id, d.description, d.origin AS document_origin, i.owner_id, i.expected_bank_account_id::text AS expected_bank_account_id,
-             ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
-                    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids,
-             EXISTS (SELECT 1 FROM public.fin_settlements AS rev
-                      WHERE rev.tenant_id = s.tenant_id AND rev.company_id = s.company_id AND rev.reversal_of = s.id) AS reversed,
-             EXISTS (SELECT 1 FROM public.fin_reconciliation_items AS ri
-                       JOIN public.fin_reconciliations AS r ON r.tenant_id = ri.tenant_id AND r.company_id = ri.company_id AND r.id = ri.reconciliation_id
-                      WHERE ri.tenant_id = s.tenant_id AND ri.company_id = s.company_id AND ri.settlement_id = s.id AND ${ACTIVE('r')}) AS linked
-        FROM public.fin_settlements AS s
-        JOIN public.fin_installments AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
-        JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
-       WHERE ${sql.join(filters, sql` AND `)}
+    const result = await tx.execute(sql`${SETTLEMENTS} WHERE ${sql.join(filters, sql` AND `)} ORDER BY s.paid_on, s.id LIMIT 200`);
+    return (result.rows as SettlementDbRow[]).map(settlementRow);
+  }
+
+  async settlementLookups(tx: DatabaseTransaction, scope: FinanceScope, queries: readonly SettlementWindow[]): Promise<SettlementLookupRow[][]> {
+    return perQuery<SettlementDbRow, SettlementLookupRow>(tx, queries, sql`"bankAccountId" uuid, "totalCents" bigint, "from" date, "to" date`, sql`${SETTLEMENTS}
+       WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.kind = 'baixa' AND s.bank_account_id = q."bankAccountId"
+         AND s.total_cents = q."totalCents" AND s.paid_on BETWEEN q."from" AND q."to"
        ORDER BY s.paid_on, s.id
-       LIMIT 200
-    `);
-    return (result.rows as SettlementDbRow[]).map((row) => ({
-      settlementId: row.settlement_id, installmentId: row.installment_id, documentId: row.document_id, direction: row.direction, bankAccountId: row.bank_account_id,
-      paidOn: row.paid_on, totalCents: Number(row.total_cents), source: row.source, kind: row.kind, partyId: row.party_id, description: row.description, documentOrigin: row.document_origin,
-      ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id, costCenterIds: row.cost_center_ids ?? [], reversed: row.reversed, linked: row.linked,
-    }));
+       LIMIT 200`, settlementRow);
   }
 
   async installmentCandidates(tx: DatabaseTransaction, scope: FinanceScope, query: InstallmentLookup): Promise<InstallmentCandidate[]> {
-    const document = documentKey(query.partyDocument);
-    const result = await tx.execute(sql`
+    return (await this.installmentLookups(tx, scope, [query]))[0]!;
+  }
+
+  async installmentLookups(tx: DatabaseTransaction, scope: FinanceScope, queries: readonly InstallmentLookup[]): Promise<InstallmentCandidate[][]> {
+    const asked = queries.map((query) => ({ ...query, partyDocument: documentKey(query.partyDocument) }));
+    return perQuery<InstallmentDbRow, InstallmentCandidate>(tx, asked, sql`direction text, "maxOpenCents" bigint, "dueFrom" date, "dueTo" date, around date, "partyDocument" text`, sql`
       SELECT i.id::text AS installment_id, i.document_id::text AS document_id, d.direction, d.party_id::text AS party_id, p.document_value AS party_document,
              p.name AS party_name, d.description, d.document_number, i.due_date::text AS due_date, i.amount_cents::text AS amount_cents,
              i.paid_cents::text AS paid_cents, i.discount_cents::text AS discount_cents, i.discount_until::text AS discount_until, d.fine_bp,
@@ -323,49 +377,41 @@ export class DrizzleReconciliationRepository implements ReconciliationRepository
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
         LEFT JOIN public.parties AS p ON p.tenant_id = d.tenant_id AND p.company_id = d.company_id AND p.id = d.party_id
        WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId}
-         AND i.status IN ('aberta', 'parcial') AND d.status = 'ativo' AND d.direction = ${query.direction}
-         AND (i.amount_cents - i.paid_cents) BETWEEN 1 AND ${query.maxOpenCents}
-         AND ((i.due_date BETWEEN ${query.dueFrom}::date AND ${query.dueTo}::date) OR (${document}::text IS NOT NULL AND p.document_value = ${document}::text))
-       ORDER BY pg_catalog.abs(i.due_date - ${query.around}::date), i.id
-       LIMIT 300
-    `);
-    return (result.rows as InstallmentDbRow[]).map((row) => {
-      const amountCents = Number(row.amount_cents);
-      const paidCents = Number(row.paid_cents);
-      return {
-        installmentId: row.installment_id, documentId: row.document_id, direction: row.direction, partyId: row.party_id, partyDocument: row.party_document,
-        partyName: row.party_name, description: row.description, documentNumber: row.document_number, dueDate: row.due_date, amountCents, paidCents,
-        openCents: amountCents - paidCents, discountCents: Number(row.discount_cents), discountUntil: row.discount_until, fineBp: Number(row.fine_bp),
-        interestMonthlyBp: Number(row.interest_monthly_bp), ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id,
-        costCenterIds: row.cost_center_ids ?? [],
-        // F3-FIX9 (4b): o devido da sugestão desconta o que baixas anteriores já pagaram de multa e juros.
-        chargesCredit: chargesCredit((row.settlements ?? []).map(numericSettlement), { dueDate: row.due_date, amountCents },
-          { fineBp: Number(row.fine_bp), interestMonthlyBp: Number(row.interest_monthly_bp) }),
-      };
-    });
+         AND i.status IN ('aberta', 'parcial') AND d.status = 'ativo' AND d.direction = q.direction
+         AND (i.amount_cents - i.paid_cents) BETWEEN 1 AND q."maxOpenCents"
+         AND (i.due_date BETWEEN q."dueFrom" AND q."dueTo" OR p.document_value = q."partyDocument")
+       ORDER BY pg_catalog.abs(i.due_date - q.around), i.id
+       LIMIT 300`, installmentRow);
   }
 
-  async transferCandidates(tx: DatabaseTransaction, scope: FinanceScope, query: { excludeBankAccountId: string; postedOn: string; amountCents: number }): Promise<TransferCandidate[]> {
-    const result = await tx.execute(sql`
+  async transferCandidates(tx: DatabaseTransaction, scope: FinanceScope, query: TransferLookup): Promise<TransferCandidate[]> {
+    return (await this.transferLookups(tx, scope, [query]))[0]!;
+  }
+
+  async transferLookups(tx: DatabaseTransaction, scope: FinanceScope, queries: readonly TransferLookup[]): Promise<TransferCandidate[][]> {
+    return perQuery<TransferDbRow, TransferCandidate>(tx, queries, sql`"excludeBankAccountId" uuid, "postedOn" date, "amountCents" bigint`, sql`
       SELECT t.id::text AS id, t.bank_account_id::text AS bank_account_id, t.posted_on::text AS posted_on, t.amount_cents::text AS amount_cents, t.description
         FROM public.fin_bank_transactions AS t
        WHERE t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND t.status = 'pendente'
-         AND t.bank_account_id <> ${query.excludeBankAccountId}::uuid AND t.posted_on = ${query.postedOn}::date AND t.amount_cents = ${query.amountCents}
+         AND t.bank_account_id <> q."excludeBankAccountId" AND t.posted_on = q."postedOn" AND t.amount_cents = q."amountCents"
        ORDER BY t.created_at, t.id
-       LIMIT 20
-    `);
-    return (result.rows as Array<{ id: string; bank_account_id: string; posted_on: string; amount_cents: string; description: string }>).map((row) => ({
+       LIMIT 20`, (row) => ({
       transactionId: row.id, bankAccountId: row.bank_account_id, postedOn: row.posted_on, amountCents: Number(row.amount_cents), description: row.description,
     }));
   }
 
   async hasActiveMoneyReconciliation(tx: DatabaseTransaction, scope: FinanceScope, transactionId: string): Promise<boolean> {
+    return (await this.withActiveMoneyReconciliation(tx, scope, [transactionId])).size > 0;
+  }
+
+  async withActiveMoneyReconciliation(tx: DatabaseTransaction, scope: FinanceScope, transactionIds: readonly string[]): Promise<Set<string>> {
+    if (transactionIds.length === 0) return new Set();
     const result = await tx.execute(sql`
-      SELECT EXISTS (SELECT 1 FROM public.fin_reconciliations AS r
-                      WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.bank_transaction_id = ${transactionId}::uuid
-                        AND r.kind <> 'ignorada' AND ${ACTIVE('r')}) AS found
+      SELECT DISTINCT r.bank_transaction_id::text AS id FROM public.fin_reconciliations AS r
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.bank_transaction_id = ANY(${uuidArray(transactionIds)}::uuid[])
+         AND r.kind <> 'ignorada' AND ${ACTIVE('r')}
     `);
-    return (result.rows[0] as { found: boolean } | undefined)?.found === true;
+    return new Set((result.rows as Array<{ id: string }>).map((row) => row.id));
   }
 
   async listRules(tx: DatabaseTransaction, scope: FinanceScope, filter: { active?: boolean } = {}): Promise<ReconciliationRule[]> {
@@ -587,6 +633,18 @@ export class InMemoryReconciliationRepository implements ReconciliationRepositor
     return rows.sort((left, right) => (left.paidOn === right.paidOn ? (left.settlementId < right.settlementId ? -1 : 1) : left.paidOn < right.paidOn ? -1 : 1));
   }
 
+  settlementLookups(tx: unknown, scope: FinanceScope, queries: readonly SettlementWindow[]): Promise<SettlementLookupRow[][]> {
+    return Promise.all(queries.map((query) => this.settlementLookup(tx, scope, query)));
+  }
+
+  installmentLookups(tx: unknown, scope: FinanceScope, queries: readonly InstallmentLookup[]): Promise<InstallmentCandidate[][]> {
+    return Promise.all(queries.map((query) => this.installmentCandidates(tx, scope, query)));
+  }
+
+  transferLookups(tx: unknown, scope: FinanceScope, queries: readonly TransferLookup[]): Promise<TransferCandidate[][]> {
+    return Promise.all(queries.map((query) => this.transferCandidates(tx, scope, query)));
+  }
+
   async installmentCandidates(tx: unknown, scope: FinanceScope, query: InstallmentLookup): Promise<InstallmentCandidate[]> {
     const document = documentKey(query.partyDocument);
     const rows: InstallmentCandidate[] = [];
@@ -612,16 +670,22 @@ export class InMemoryReconciliationRepository implements ReconciliationRepositor
     return rows.sort((left, right) => distance(left.dueDate) - distance(right.dueDate) || (left.installmentId < right.installmentId ? -1 : 1)).slice(0, 300);
   }
 
-  async transferCandidates(_tx: unknown, scope: FinanceScope, query: { excludeBankAccountId: string; postedOn: string; amountCents: number }): Promise<TransferCandidate[]> {
+  async transferCandidates(_tx: unknown, scope: FinanceScope, query: TransferLookup): Promise<TransferCandidate[]> {
     return this.transactions.filter((row) => sameScope(row, scope) && row.status === 'pendente' && row.bankAccountId !== lower(query.excludeBankAccountId)
       && row.postedOn === query.postedOn && row.amountCents === query.amountCents)
       .sort((left, right) => left.order - right.order)
       .map((row) => ({ transactionId: row.id, bankAccountId: row.bankAccountId, postedOn: row.postedOn, amountCents: row.amountCents, description: row.description }));
   }
 
-  async hasActiveMoneyReconciliation(_tx: unknown, scope: FinanceScope, transactionId: string): Promise<boolean> {
+  async hasActiveMoneyReconciliation(tx: unknown, scope: FinanceScope, transactionId: string): Promise<boolean> {
+    return (await this.withActiveMoneyReconciliation(tx, scope, [transactionId])).size > 0;
+  }
+
+  async withActiveMoneyReconciliation(_tx: unknown, scope: FinanceScope, transactionIds: readonly string[]): Promise<Set<string>> {
     const active = this.activeIds(scope);
-    return this.reconciliations.some((row) => sameScope(row, scope) && active.has(row.id) && row.bankTransactionId === lower(transactionId) && row.kind !== 'ignorada');
+    const wanted = new Set(transactionIds.map(lower));
+    return new Set(this.reconciliations.filter((row) => sameScope(row, scope) && active.has(row.id) && wanted.has(row.bankTransactionId) && row.kind !== 'ignorada')
+      .map((row) => row.bankTransactionId));
   }
 
   async listRules(_tx: unknown, scope: FinanceScope, filter: { active?: boolean } = {}): Promise<ReconciliationRule[]> {

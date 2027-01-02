@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import Fastify from 'fastify';
+import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -13,6 +14,9 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { registerAccessProfileRoutes } from '../api/src/plugins/access-profiles.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
+import { ACCESS_ACTIONS, ACCESS_RESOURCES } from '../shared/src/access-control.js';
+import { buildTestApp } from './helpers/app.js';
+import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
@@ -180,6 +184,73 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
     expect(lastOwner.status).toBe(409);
     expect(lastOwner.body.error?.code).toBe('LAST_OWNER');
   });
+
+  it('PEND-331: administrador com todos os acessos não dá nem tira o perfil Contador; o dono dá e tira, e quem já tem continua', async () => {
+    const preset = async (key: string) => (await admin.query<{ id: string }>('SELECT id::text FROM access_profiles WHERE company_id = $1 AND preset_key = $2', [companyA, key])).rows[0]!.id;
+    const [contador, atendente] = [await preset('contador'), await preset('atendente')];
+    const everything = await call('dono', 'POST', '/api/access/profiles', { name: 'Administração completa', scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+      grants: ACCESS_RESOURCES.map((resource) => ({ resource, actions: [...ACCESS_ACTIONS], ownOnly: false })) });
+    expect(everything.status).toBe(201);
+    const alvo = randomUUID();
+    await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, 'PEND-331 alvo', 'active')", [alvo, `${alvo}@example.com`]);
+    await admin.query("INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, 'operator', 'active', $5)", [randomUUID(), tenantId, companyA, alvo, atendente]);
+    const profileOf = async () => (await admin.query('SELECT access_profile_id::text AS id FROM company_memberships WHERE user_id = $1', [alvo])).rows[0]!.id as string;
+    try {
+      expect((await call('dono', 'PUT', `/api/access/members/${users.operador}`, { profileId: everything.body.data.id })).status).toBe(200);
+      const give = await call('operador', 'PUT', `/api/access/members/${alvo}`, { profileId: contador });
+      expect([give.status, give.body.error?.code]).toEqual([403, 'ACCESS_ACCOUNTANT_OWNER_REQUIRED']);
+      expect(await profileOf()).toBe(atendente);
+      expect((await call('dono', 'PUT', `/api/access/members/${alvo}`, { profileId: contador })).status).toBe(200);
+      const take = await call('operador', 'PUT', `/api/access/members/${alvo}`, { profileId: atendente });
+      expect([take.status, take.body.error?.code]).toEqual([403, 'ACCESS_ACCOUNTANT_OWNER_REQUIRED']);
+      expect(await access.effectiveFor(tenantId, companyA, alvo, { activeTenantRole: null, companyRole: 'operator' })).toMatchObject({ profileId: contador, isAccountant: true });
+      expect((await call('dono', 'PUT', `/api/access/members/${alvo}`, { profileId: atendente })).status).toBe(200);
+    } finally {
+      await call('dono', 'PUT', `/api/access/members/${users.operador}`, { profileId: atendente });
+      await admin.query('DELETE FROM company_memberships WHERE user_id = $1', [alvo]);
+      await admin.query('DELETE FROM users WHERE id::text = $1', [alvo]);
+      await admin.query('DELETE FROM access_profiles WHERE id = $1', [everything.body.data.id]);
+    }
+  });
+
+  it('PEND-331: reativar ou reconvidar quem tem o papel ou o perfil guardado Contador é com o dono, também quando o papel é outro', async () => {
+    const people = { admin: randomUUID(), porPapel: randomUUID(), porPerfil: randomUUID(), comum: randomUUID() };
+    const context = await buildTestApp({ DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '15000', DATABASE_STATEMENT_TIMEOUT: '15000' }, { billing: cobrancaComPlano('enterprise', tenantId, companyA) });
+    const request = async (actorId: string, method: 'PATCH' | 'POST', url: string, payload: Record<string, unknown>) => {
+      const token = await new SignJWT({ tenantId, role: 'manager', allowedRoles: ['manager'], allowedCompanyIds: [{ tenantId, companyId: companyA }] }).setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test')
+        .setSubject(actorId).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
+      const response = await context.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, payload });
+      return [response.statusCode, response.json().code ?? null];
+    };
+    const stored = async (id: string) => (await admin.query('SELECT m.role, m.status, p.preset_key AS preset FROM company_memberships AS m JOIN access_profiles AS p ON p.id = m.access_profile_id WHERE m.user_id::text = $1', [id])).rows[0];
+    const refused = [403, 'USER_ACCOUNTANT_OWNER_REQUIRED'];
+    try {
+      for (const [id, role, preset] of [[people.admin, 'company_admin', 'administrador'], [people.porPapel, 'accountant', 'contador'], [people.porPerfil, 'viewer', 'contador'], [people.comum, 'viewer', 'atendente']] as const) {
+        await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, 'PEND-331 SINTETICO', 'active')", [id, `${id}@example.com`]);
+        await admin.query("INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, 'operator', 'active')", [randomUUID(), tenantId, id]);
+        await admin.query(`INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id)
+          VALUES ($1, $2, $3, $4, $5, 'active', (SELECT id FROM access_profiles WHERE company_id = $3 AND preset_key = $6))`, [randomUUID(), tenantId, companyA, id, role, preset]);
+      }
+      for (const [id, role] of [[people.porPapel, 'accountant'], [people.porPerfil, 'viewer']] as const) {
+        const membership = `/api/users/${id}/membership`;
+        for (const closed of ['disabled', 'revoked'] as const) {
+          expect(await request(people.admin, 'PATCH', membership, { status: closed }), `${role} ${closed}`).toEqual([200, null]);
+          expect(await request(people.admin, 'PATCH', membership, { status: 'active' }), `${role} reativar`).toEqual(refused);
+          expect(await request(people.admin, 'PATCH', membership, { status: 'invited', role: 'operator' }), `${role} reativar com outro papel`).toEqual(refused);
+          expect(await request(people.admin, 'POST', '/api/users/invitations', { email: `${id}@example.com`, role: 'viewer' }), `${role} reconvidar`).toEqual(refused);
+          expect(await stored(id)).toEqual({ role, status: closed, preset: 'contador' });
+          expect(await request(users.dono, 'PATCH', membership, { status: 'active' }), `${role} dono`).toEqual([200, null]);
+          expect(await stored(id)).toEqual({ role, status: 'active', preset: 'contador' });
+        }
+      }
+      expect(await request(people.admin, 'PATCH', `/api/users/${people.comum}/membership`, { status: 'revoked' })).toEqual([200, null]);
+      expect(await request(people.admin, 'PATCH', `/api/users/${people.comum}/membership`, { status: 'active' }), 'os outros perfis seguem com quem administra').toEqual([200, null]);
+    } finally {
+      await context.close();
+      for (const table of ['company_memberships', 'tenant_memberships']) await admin.query(`DELETE FROM ${table} WHERE user_id::text = ANY($1::text[])`, [Object.values(people)]);
+      await admin.query('DELETE FROM users WHERE id::text = ANY($1::text[])', [Object.values(people)]);
+    }
+  }, 120_000);
 
   it('FIX5 2.4: memberCount conta só vínculos ativos', async () => {
     const suspenso = randomUUID();

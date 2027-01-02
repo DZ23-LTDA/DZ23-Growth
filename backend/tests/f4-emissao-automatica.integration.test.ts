@@ -269,12 +269,20 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
       return total;
     };
 
+    // Atraso visível: só quem tem a emissão ligada, só depois do prazo, e some quando a rotina lê.
+    const delay = new AutoIssuePendingsService(backend);
+    const inAnHour = new Date(Date.now() + 3_600_000);
+    expect(await delay.delayedSince(companyA)).toBeNull();
+    expect(await delay.delayedSince(companyA, inAnHour)).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+    expect(await delay.delayedSince(companyB, inAnHour)).toBeNull();
+
     // B não tem nada ligado: o cursor dele pula para o fim do log DELE, sem tocar no da A.
     const b = await runUntil(companyB, seqB);
     expect(b).toMatchObject({ processed: 0, issued: 0, pendings: 0, cursor: seqB });
     const a = await runUntil(companyA, seqA);
     expect(a).toMatchObject({ processed: 1, issued: 0, pendings: 1, blocked: false, cursor: seqA });
     expect(previews).toBe(1);
+    expect(await delay.delayedSince(companyA, inAnHour)).toBeNull();
     expect(audits.map((event) => event.action)).toEqual(['fiscal.auto_issue.pending']);
 
     const cursors = await admin.query<{ company_id: string; last_seq: string }>(
@@ -348,7 +356,7 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
           status: 'configurada_empresa', validatedBy: null },
       },
     }, 'dono-1'));
-    const service = new CompanyTaxRulesService(postgresCompanyTaxRulesBackend(database));
+    const service = new CompanyTaxRulesService(postgresCompanyTaxRulesBackend(database, { now: () => new Date() }));
     const listed = await service.list(companyA);
     expect(listed.companyRules).toEqual([expect.objectContaining({ id: ruleId, version: 1, awaitingValidation: true })]);
     const validated = await service.validate({ scope: companyA, actorId: 'contador-1', audit: async () => undefined }, ruleId, { expectedVersion: 1 });

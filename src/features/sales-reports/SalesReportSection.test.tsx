@@ -35,7 +35,7 @@ function makeReport(overrides: Partial<SalesReport> = {}): SalesReport {
   };
 }
 
-const state = vi.hoisted(() => ({ report: null as unknown, calls: [] as Array<Record<string, unknown>> }));
+const state = vi.hoisted(() => ({ report: null as unknown, late: null as unknown, calls: [] as Array<Record<string, unknown>> }));
 
 function routes() {
   routeApi(mocked, {
@@ -44,6 +44,10 @@ function routes() {
         state.calls.push(((options as { query?: Record<string, unknown> })?.query) ?? {});
         if (state.report instanceof Error) throw state.report;
         return ok(state.report ?? makeReport());
+      }
+      if (path === "/api/sales/late-charges") {
+        if (state.late instanceof Error) throw state.late;
+        return ok(state.late ?? { items: [], count: 0, totalCents: 0, next: null });
       }
       if (path === "/api/sales/reports/summary.csv") return new Blob(["﻿Grupo;Vendas;Valor líquido (R$)\r\n"], { type: "text/csv" });
       throw new Error(`GET inesperado ${path}`);
@@ -63,8 +67,28 @@ describe("SalesReportSection — vendas no relatório (F2-G8)", () => {
   beforeEach(() => {
     for (const fn of Object.values(mocked)) fn.mockReset();
     state.report = null;
+    state.late = null;
     state.calls = [];
     routes();
+  });
+
+  it("imposto cobrado à parte aparece só quando houve, fora do valor líquido (R27)", async () => {
+    const { unmount } = renderWithProviders(<SalesReportSection initialPeriod={PERIOD} />);
+    await metric("Valor líquido");
+    expect(screen.queryByText("Impostos cobrados à parte")).not.toBeInTheDocument();
+    unmount();
+    const base = makeReport();
+    state.report = makeReport({ totals: { ...base.totals, taxesOnTopCents: 8_610 } });
+    renderWithProviders(<SalesReportSection initialPeriod={PERIOD} />);
+    expect((await screen.findByText("Impostos cobrados à parte")).parentElement).toHaveTextContent(/86,10/u);
+  });
+
+  it("juros e multas de vendas com CBS e IBS: aparecem só quando houve, com o total do período (R27)", async () => {
+    state.late = { items: [{ receivedOn: "2027-01-20", documentId: "d1", documentNumber: "V-7", description: "Venda 7", amountCents: 1_234 }], count: 1, totalCents: 1_234, next: null };
+    renderWithProviders(<SalesReportSection initialPeriod={PERIOD} />);
+    const lista = await screen.findByRole("region", { name: "Juros e multas para o contador" });
+    expect(lista).toHaveTextContent(/V-7/u);
+    expect(lista).toHaveTextContent(/12,34/u);
   });
 
   it("total líquido da seção é exatamente totals.netCents, com a fonte declarada", async () => {

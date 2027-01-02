@@ -339,13 +339,9 @@ describe('Platform admin API routes', () => {
       rotationStarted: false,
       manualRotationRequired: true,
     });
-    expect(retryResponse.statusCode).toBe(200);
-    expect(retryResponse.json().data).toMatchObject({
-      id: 'meta-whatsapp',
-      ok: false,
-      retried: false,
-      reason: expect.any(String),
-    });
+    // Canal não é aviso: só se repete o que está parado, e a resposta nunca finge que repetiu.
+    expect(retryResponse.statusCode).toBe(404);
+    expect(retryResponse.json().error).toMatchObject({ code: 'PLATFORM_STOPPED_WORK_NOT_FOUND' });
   });
 
   it('records and reads sanitized secret rotation evidence through the protected platform contract', async () => {
@@ -440,5 +436,37 @@ describe('Platform admin API routes', () => {
         status: 'active',
       }),
     ]));
+  });
+});
+
+describe('estornos de cobrança desconhecida (REQ-F3-020)', () => {
+  const ID = '77777777-7777-4777-8777-777777777777';
+
+  it('só a administração master lista e encerra; o motivo é escrito e sem dado de pessoa; o que não está na lista → 404', async () => {
+    const { app, close } = await buildTestApp();
+    try {
+      const scope = vi.spyOn(app.database, 'withPlatformScope');
+      const call = async (method: 'GET' | 'POST', url: string, bearer?: string, payload?: object) => {
+        const response = await app.inject({ method, url, ...(bearer ? { headers: { authorization: `Bearer ${bearer}` } } : {}), ...(payload ? { payload } : {}) });
+        return { status: response.statusCode, body: response.json() as { data?: unknown; error?: { code: string } } };
+      };
+      const list = '/api/platform/unknown-refunds';
+      const end = `${list}/${ID}/close`;
+      const owner = await token({ role: 'tenant_owner', allowedRoles: ['tenant_owner'], isPlatformActor: undefined }, 'tenant_owner-1');
+      for (const [bearer, status] of [[undefined, 401], [owner, 403]] as const) {
+        expect((await call('GET', list, bearer)).status).toBe(status);
+        expect((await call('POST', end, bearer, { reason: 'empresa avisada' })).status).toBe(status);
+      }
+      const master = await token();
+      for (const payload of [{}, { reason: 'x' }, { reason: 'falei com ana@exemplo.test' }, { reason: 'empresa avisada', valor: 1 }]) expect((await call('POST', end, master, payload)).status).toBe(400);
+      expect((await call('POST', `${list}/x/close`, master, { reason: 'empresa avisada' })).status).toBe(400);
+      expect(scope).not.toHaveBeenCalled();
+
+      scope.mockResolvedValueOnce({ rows: [{ id: ID, provider: 'stripe', provider_charge_id: 'pi_1', event_id: 'evt_1', refund_total_cents: '5000', received_at: new Date(0), total: '1' }] } as never);
+      expect((await call('GET', list, master)).body.data).toEqual({ total: 1, items: [{ id: ID, provider: 'stripe', providerChargeId: 'pi_1', eventId: 'evt_1', refundTotalCents: 5_000, receivedAt: '1970-01-01T00:00:00.000Z' }] });
+      scope.mockResolvedValueOnce({ rows: [{ closed: true }] } as never).mockResolvedValueOnce({ rows: [{ closed: false }] } as never);
+      expect(await call('POST', end, master, { reason: 'empresa avisada' })).toMatchObject({ status: 200, body: { data: { id: ID } } });
+      expect(await call('POST', end, master, { reason: 'empresa avisada' })).toMatchObject({ status: 404, body: { error: { code: 'UNKNOWN_REFUND_NOT_FOUND' } } });
+    } finally { await close(); }
   });
 });

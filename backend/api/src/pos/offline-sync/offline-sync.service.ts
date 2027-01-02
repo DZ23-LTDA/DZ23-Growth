@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
-import { isTransientDatabaseError } from '../../accounting-events/event-cursor.js';
+import { isTransientDatabaseError } from '../../database/transient-error.js';
 import { PlanLicenseRequiredError } from '../../billing/usage/plan-limit.service.js';
 import { expandKitComponents, isInventoryLedgerError } from '../../inventory/ledger/index.js';
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';
 import {
+  unsavedPosSale,
   SaleV2Error,
   SaleV2Service,
   canonicalJson,
@@ -29,8 +30,10 @@ import {
 import { requiredApproval, waiting } from './offline-sale-approval.js';
 import { offlineQueueMaxCents, unusualReasons, visibleConflicts } from './offline-sale-unusual.js';
 
+import type { PublicBuyerRefusal } from '../../../../shared/src/public-buyer.js';
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
-import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
+import type { SaleTaxesOnTop } from '../../sales/sale-price.port.js';
+import type { KitComposition, SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ServiceOptions, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
 import type {
   OfflineApprovalDecision,
   OfflineApprovalState,
@@ -67,6 +70,10 @@ import type {
 
 export interface OfflineSyncServiceOptions {
   now?: () => Date;
+  /** R27: o mesmo da venda com internet (`SaleV2ServiceOptions.taxes`). */
+  taxes?: SaleV2ServiceOptions['taxes'];
+  /** R27: o mesmo da venda com internet, no dia em que a venda aconteceu. Aqui avisa, não recusa. */
+  buyerRefusal?: (scope: SaleV2Scope, partyId: string, at: Date) => Promise<PublicBuyerRefusal | null>;
 }
 
 /** Conflitos de estoque que viram pendência (a venda já aconteceu; ADR-0008 §2.8). */
@@ -124,6 +131,7 @@ interface Prepared {
   totals: ReturnType<typeof computeSaleTotals>;
   payments: ReturnType<typeof checkPayments>;
   lines: CatalogLine[];
+  components: ReadonlyMap<string, NonNullable<KitComposition>>;
   physical: Array<{ productId: string; lotId: string | null; qtyMilli: number }>;
   roundedToZero: RoundedToZeroComponent[];
   missing: string[];
@@ -151,7 +159,7 @@ export class OfflineSyncService<Tx = unknown> {
   private readonly now: () => Date;
   private readonly sales: SaleV2Service<Tx>;
 
-  constructor(private readonly backend: OfflineSyncBackend<Tx>, options: OfflineSyncServiceOptions = {}) {
+  constructor(private readonly backend: OfflineSyncBackend<Tx>, private readonly options: OfflineSyncServiceOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.sales = new SaleV2Service<Tx>(backend.sales, { now: this.now });
   }
@@ -278,6 +286,7 @@ export class OfflineSyncService<Tx = unknown> {
       const terminal = isUuid(input.terminalId) ? await repository.terminal(tx, ctx.scope, input.terminalId) : null;
       const shift = isUuid(input.shiftId) ? await repository.shift(tx, ctx.scope, input.shiftId, 'none') : null;
       const window = shift ? await offline.shiftWindow(tx, ctx.scope, shift.id) : null;
+      const day = shift && window ? await offline.saleDay(tx, ctx.scope, { shiftId: shift.id, soldOfflineAt: new Date(rawEnvelope.soldAt), now: this.options.now?.() }) : null;
       const prior = shift ? await repository.findClaim(tx, ctx.scope, shift.businessUnitId, key) : null;
       const catalog = await this.readCatalog(tx, ctx.scope, input.items);
       const maxDiscountBp = await repository.maxDiscountBp(tx, ctx.scope);
@@ -286,17 +295,19 @@ export class OfflineSyncService<Tx = unknown> {
       const party = isUuid(client) ? await repository.findParty(tx, ctx.scope, client) : null;
       const clientKnown = client === null || (party !== null && ctx.reachesParty?.(party) !== false);
       const habits = await offline.habits(tx, ctx.scope, rawEnvelope.deviceId, new Date(this.now().getTime() - OFFLINE_QUEUE_MAX_AGE_MS).toISOString());
-      return { existing: null, settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits };
+      return { existing: null, settings, device, terminal, shift, window, day, prior, catalog, maxDiscountBp, clientKnown, habits };
     });
 
     // Repetição do mesmo aparelho e venda: a mesma resposta (mesmo conteúdo) ou a recusa da segunda versão (a primeira vale).
     if (read.existing) return this.replayOf(read.existing, rawEnvelope.fingerprint);
-    const { settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits } = read;
+    const { settings, device, terminal, shift, window, day, prior, catalog, maxDiscountBp, clientKnown, habits } = read;
     // FIX-O15C (R4-B-03, LGPD): em QUALQUER desfecho (aceita, recusada, vínculo com a venda online) o corpo guardado só leva o id de uma
     // pessoa DESTA empresa (minúsculo) ou nulo; o texto digitado (nome, CPF, id de outra empresa) nunca chega ao banco nem às listas.
     const declaredClient = normalizedClientId(input.clientId);
     const clientDropped = declaredClient !== null && !clientKnown;
-    const reasons = unusualReasons({ sale: input, soldAt: rawEnvelope.soldAt, now: this.now(), device, window, habits, withoutLicense: options.accessLostAt !== undefined });
+    const reasons = unusualReasons({ sale: input, soldAt: rawEnvelope.soldAt, now: this.now(), device, window, habits, withoutLicense: options.accessLostAt !== undefined,
+      // A venda que já tinha entrado com internet tem a chegada dela como prova.
+      movedByTurn: !prior?.saleId && day?.movedFrom !== undefined });
     const envelope: Envelope = { ...rawEnvelope, unusual: reasons.length > 0 ? [{ kind: 'fora_do_normal', reasons }] : [], payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null,
       ...(ctx.isOwner === true && shift?.createdBy === ctx.actorId ? { vendidaPeloDono: true } : {}) } };
     const unitOf = device?.businessUnitId ?? null;
@@ -352,16 +363,22 @@ export class OfflineSyncService<Tx = unknown> {
     const belowLimit = ctx.canApproveDiscount === true && ownShift ? null : requiredApproval(catalog.lines, maxDiscountBp);
     // SEG-13: a venda fora do normal entra e fica a conferir, mesmo no preço certo. O dono que vendeu no próprio turno já é quem confere.
     const approval = belowLimit ?? (reasons.length > 0 && !(ctx.isOwner === true && ownShift) ? waiting(0) : null);
+    // A venda já foi paga: se esta pergunta falhar, ela entra do mesmo jeito, e a nota confere de novo.
+    const refusedBuyer = clientDropped || !declaredClient ? null : await this.options.buyerRefusal?.(ctx.scope, declaredClient, new Date(businessSoldAt)).catch(() => null);
+    if (refusedBuyer) conflicts.push({ kind: 'comprador_publico', code: refusedBuyer.code, message: refusedBuyer.message, nextStep: refusedBuyer.nextStep });
     const saleId = randomUUID();
     const unit = shift.businessUnitId ?? undefined;
     const prepared: Prepared = {
-      key, fingerprint: envelope.fingerprint, saleId, device, terminal, shift, totals, payments, lines: catalog.lines, physical: catalog.physical,
+      key, fingerprint: envelope.fingerprint, saleId, device, terminal, shift, totals, payments, lines: catalog.lines, components: catalog.components, physical: catalog.physical,
       roundedToZero: catalog.roundedToZero(saleId), missing: catalog.missing, conflicts, approval, businessSoldAt, clientId: clientDropped ? null : declaredClient,
       inventoryKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'inventory' }),
       financeKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'finance' }),
     };
+    // R27: vale o dia em que a venda aconteceu, não o dia em que ela chegou.
+    const taxes = catalog.missing.length > 0 ? null
+      : await this.options.taxes?.(ctx, unsavedPosSale(prepared, { clientId: prepared.clientId, vendor: input.vendor, createdAt: businessSoldAt, soldOfflineAt: businessSoldAt })) ?? null;
     try {
-      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, envelope, prepared));
+      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, envelope, prepared, taxes));
     } catch (error) {
       if (error instanceof Refusal) return refuse(error.code, error.message, where);
       const refusal = businessRefusal(error);
@@ -384,7 +401,8 @@ export class OfflineSyncService<Tx = unknown> {
     }
   }
 
-  private async writeSale(tx: Tx, ctx: SaleV2ActorContext, input: OfflineSaleInput, envelope: Envelope, prepared: Prepared): Promise<OfflineSubmitResult> {
+  private async writeSale(tx: Tx, ctx: SaleV2ActorContext, input: OfflineSaleInput, envelope: Envelope, prepared: Prepared,
+    taxes: SaleTaxesOnTop | null): Promise<OfflineSubmitResult> {
     const { repository, effects } = this.backend.sales;
     const scope = ctx.scope;
     // T1 — reivindicação da chave (a mesma da venda online).
@@ -438,7 +456,7 @@ export class OfflineSyncService<Tx = unknown> {
         const single = !pending && product.type === 'produto' && lots && lots.size === 1 ? [...lots][0]! : null;
         return {
           productId: lower(item.productId), name: product.name, qtyMilli: item.qtyMilli, unitPriceCents: item.unitPriceCents, discountCents: item.discountCents,
-          lotId: single, priceDivergenceCents, stockPending: pending,
+          lotId: single, priceDivergenceCents, stockPending: pending, kitComponents: prepared.components.get(product.id) ?? null,
         };
       }),
       payments: prepared.payments.payments.map((payment) => ({ method: payment.method, amountCents: payment.amountCents, installments: payment.installments })),
@@ -451,7 +469,7 @@ export class OfflineSyncService<Tx = unknown> {
     await effects.recordFinance(tx, {
       scope, businessUnitId: saleUnit, saleId: prepared.saleId, effectKey: prepared.financeKey,
       payments: prepared.payments.net.map((payment) => ({ method: payment.method, amount: reais(payment.amountCents) })),
-      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: prepared.clientId,
+      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: prepared.clientId, taxes,
     });
     await repository.insertOutbox(tx, scope, [
       {
@@ -588,13 +606,13 @@ export class OfflineSyncService<Tx = unknown> {
     };
   }
 
-  /** Data de negócio: o `soldAt` declarado; fora da janela do turno (±5 min) → limitada à janela (abertura … fechamento ou agora). */
+  /** Data de negócio: o `soldAt` declarado; antes da abertura do turno (±5 min) → a abertura; depois do fechamento dele, ou de agora → agora, quando chegou. */
   private businessSoldAt(soldAt: string, window: { openedAt: string; closedAt: string | null }): string {
     const at = Date.parse(soldAt);
     const opened = Date.parse(window.openedAt);
     const closed = window.closedAt === null ? this.now().getTime() : Date.parse(window.closedAt);
     if (at >= opened - CLOCK_TOLERANCE_MS && at <= closed + CLOCK_TOLERANCE_MS) return soldAt;
-    return new Date(Math.min(Math.max(at, opened), closed)).toISOString();
+    return new Date(at < opened ? opened : this.now().getTime()).toISOString();
   }
 
   /* ------------------------------------------------------------------------------------------
@@ -655,7 +673,7 @@ export class OfflineSyncService<Tx = unknown> {
         });
       }
       // T7.
-      await this.backend.repository.markItemsStocked(tx, ctx.scope, sale.id);
+      await this.backend.repository.markItemsStocked(tx, ctx.scope, sale.id, catalog.components);
       if (!(await this.backend.repository.resolveOfflineSale(tx, ctx.scope, row.id, { state: 'aceita', resolution: 'baixada', actorId: ctx.actorId }))) {
         throw new OfflineSyncError('POS_OFFLINE_CONCURRENT_UPDATE');
       }
@@ -780,7 +798,7 @@ export class OfflineSyncService<Tx = unknown> {
       for (const rounded of expanded.roundedToZero) zero.push({ kitProductId: rounded.kitProductId, componentProductId: rounded.componentProductId, qtyMilli: rounded.qtyMilli, factor4: rounded.factor4, exactQuantity: rounded.exactQuantity });
     }
     return {
-      lines, missing, kitError, physical: [...physical.values()],
+      lines, missing, kitError, components, physical: [...physical.values()],
       roundedToZero: (saleId: string): RoundedToZeroComponent[] => zero.map((rounded) => ({ ...rounded, origin: { kind: 'pdv_venda', id: saleId } })),
     };
   }

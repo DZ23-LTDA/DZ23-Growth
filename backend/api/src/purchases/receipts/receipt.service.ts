@@ -4,7 +4,6 @@ import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
-import { REFORM_COST_SINCE, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, instantWithOffset, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { averageUnitCostDisplay } from '../../../../shared/src/inventory-math.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
@@ -18,8 +17,9 @@ import { nextPurchaseOrderStatus } from '../orders/order-state.js';
 import { isNoteEnteredByXmlDbError, isOpenNotePayableDbError } from '../payables/open-manual-receipts.js';
 import { hideBlindFields, purchaseBlindScope } from '../purchase-blind-count.js';
 import {
-  assertReceiptTotals, checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
+  assertReceiptTotals, checkOrderReceiving, computeDivergences, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
 } from './receipt-math.js';
+import { NO_NCMS, computeWithCredits, invoiceTaxCreditCents, receiptCreditNotice, receiptCreditRules, receiptCreditsCurrent, receiptLineBilledCents } from './receipt-credits.js';
 import { PurchaseReceiptError } from './receipt.errors.js';
 import { partyReach } from '../../parties/party-reach.js';
 
@@ -29,10 +29,12 @@ import type { StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { PurchaseOrderRecord } from '../orders/order.types.js';
 import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { ReceiptBackend } from './receipt.backend.js';
+import type { ReceiptCreditRules } from './receipt-credits.js';
 import type {
-  ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptChargedAmount, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
-  ReceiptEnteredNote, ReceiptEnteredNoteView, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
+  ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptAcquisitionCredit, ReceiptChargedAmount, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
+  ReceiptEnteredNote, ReceiptEnteredNoteView, ReceiptInvoiceInput, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
+import { REFORM_CHARGE_SINCE, reformCharges } from '../../fiscal/tax-rules/index.js';
 
 /**
  * F5-C2: serviço do recebimento de compra (parcial ou total), da conferência e da entrada no estoque com custo.
@@ -156,7 +158,30 @@ function shapeLine(line: ReceiptLineInput, index: number): ShapedLine {
     ipiCents: cents(line.ipiCents, `${label}: IPI`),
     icmsStCents: cents(line.icmsStCents, `${label}: ICMS-ST`),
     lot,
+    ...(line.invoiceTax === undefined ? {} : { invoiceTax: shapeInvoiceTax(line.invoiceTax, label) }),
   };
+}
+
+function shapeInvoiceTax(tax: NonNullable<ReceiptLineInput['invoiceTax']>, label: string): NonNullable<ReceiptLineInput['invoiceTax']> {
+  if (!tax || typeof tax !== 'object' || typeof tax.pisCofinsTaxed !== 'boolean') throw invalid(`${label}: diga se o item tem PIS e Cofins comuns na nota.`);
+  if (typeof tax.ownUse !== 'boolean') throw invalid(`${label}: diga se a compra é para revender ou produzir, ou para uso da empresa.`);
+  return { icmsCents: cents(tax.icmsCents, `${label}: ICMS da nota`), pisCofinsTaxed: tax.pisCofinsTaxed, ownUse: tax.ownUse };
+}
+
+const INVOICE_SUPPLIERS: ReadonlySet<string> = new Set(['normal', 'simples', 'mei']);
+
+/** Os dados da nota de papel: ou a nota inteira (data, tipo do fornecedor e o imposto de cada item) ou nada. */
+function shapeInvoice(invoice: ReceiptInvoiceInput | undefined, lines: readonly ShapedLine[], today: string): ReceiptInvoiceInput | null {
+  if (invoice === undefined) {
+    if (lines.some((line) => line.invoiceTax)) throw invalid('Para calcular o crédito, informe a data da nota e o tipo do fornecedor.');
+    return null;
+  }
+  if (!invoice || typeof invoice.issuedOn !== 'string' || !isValidDate(invoice.issuedOn)) throw invalid('Data da nota: use o formato AAAA-MM-DD.');
+  if (invoice.issuedOn > today) throw invalid('Data da nota: ela está no futuro. Confira o campo "Data da emissão" da nota.');
+  if (!INVOICE_SUPPLIERS.has(invoice.supplierRegime)) throw invalid('Tipo do fornecedor: regime normal, Simples Nacional ou MEI.');
+  const missing = lines.findIndex((line) => !line.invoiceTax);
+  if (missing >= 0) throw invalid(`Item ${missing + 1}: informe o ICMS da nota (zero, se não houver).`);
+  return { issuedOn: invoice.issuedOn, supplierRegime: invoice.supplierRegime };
 }
 
 function toView(record: ReceiptRecord): Receipt {
@@ -179,7 +204,7 @@ export type ReceiptListItem = Receipt & { chargedAmount?: ReceiptChargedAmount }
 type Charged = { cents: number; issuedOn: string; fromNote: boolean };
 const NO_TAX = Object.freeze({ treatment: 'soma_ao_custo', cbsCents: 0, ibsCents: 0, monoCbsCents: 0, monoIbsCents: 0, selectiveCents: 0, addedToCostCents: 0,
   cbsCreditCents: 0, ibsCreditCents: 0, creditStatus: 'sem_credito', amountDueSource: 'informado' } as const);
-const CHARGED_WARNING = 'De 2027 em diante a CBS e o IBS são cobrados por fora do preço. Informe o valor cobrado pelo fornecedor (boleto ou fatura). Sem ele, a conta sai pelo custo digitado, e ligar a nota depois não muda a conta.';
+const CHARGED_WARNING = 'A CBS e o IBS já são cobrados por fora do preço. Informe o valor cobrado pelo fornecedor (boleto ou fatura). Sem ele, a conta sai pelo custo digitado, e ligar a nota depois não muda a conta.';
 
 /** Recebimento feito à mão, sem nota e com valor: o único em que o valor cobrado pode faltar. */
 const mayLackCharged = (record: Pick<Receipt, 'source' | 'receivedFiscalDocumentId' | 'totalCostCents'>) =>
@@ -350,7 +375,7 @@ export class PurchaseReceiptService<Tx = unknown> {
   }
 
   /** Conferência: grava itens (quantidade convertida e custo rateado), as despesas do cabeçalho e as divergências. */
-  async setLines(ctx: PurchaseActorContext, id: string, lines: ReceiptLineInput[], expectedVersion: number, header?: ReceiptHeaderCosts): Promise<Receipt> {
+  async setLines(ctx: PurchaseActorContext, id: string, lines: ReceiptLineInput[], expectedVersion: number, header?: ReceiptHeaderCosts, invoiceInput?: ReceiptInvoiceInput): Promise<Receipt> {
     this.assertAction(ctx, 'edit');
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) throw invalid('Versão esperada: inteiro a partir de 1 (a versão que você viu).');
     if (!Array.isArray(lines) || lines.length === 0 || lines.length > MAX_LINES) throw invalid(`Informe de 1 a ${MAX_LINES} itens recebidos.`);
@@ -382,12 +407,14 @@ export class PurchaseReceiptService<Tx = unknown> {
       });
       const costs = shapeHeader(header, before.header);
       const withIds = shaped.map((line) => ({ ...line, id: this.newId() }));
-      const computed = computeReceiptLines(withIds, costs);
+      const invoice = shapeInvoice(invoiceInput, shaped, businessDateOf(this.now(), await this.timeZone(tx, ctx.scope)));
+      const creditRules = invoice ? (await this.creditRulesOn(tx, ctx.scope, invoice.issuedOn)).rules : null;
+      const { taxes, computed } = computeWithCredits(withIds, costs, invoice, creditRules, creditRules ? await this.backend.catalog.ncms(tx, ctx.scope, productIds) : NO_NCMS);
       const receiptLines: ReceiptLine[] = withIds.map((line, index) => ({
         id: line.id, lineNo: index + 1, orderLineId: line.orderLineId, productId: line.productId, qtyMilli: line.qtyMilli, purchaseUnit: line.purchaseUnit,
         conversionFactor4: line.conversionFactor4, stockQtyMilli: computed[index]!.stockQtyMilli, unitPriceCents: line.unitPriceCents, discountCents: line.discountCents,
         ipiCents: line.ipiCents, icmsStCents: line.icmsStCents, productCents: computed[index]!.productCents, costCents: computed[index]!.costCents, lot: line.lot,
-        stockMovementId: null, lotId: null,
+        stockMovementId: null, lotId: null, ...(taxes ? { invoiceTax: taxes[index]! } : {}),
       }));
       const divergences = computeDivergences(before.id, receiptLines, order ? order.lines.map((line) => ({
         id: line.id, productId: line.productId, qtyMilli: line.qtyMilli, receivedQtyMilli: line.receivedQtyMilli, unitPriceCents: line.unitPriceCents,
@@ -488,6 +515,11 @@ export class PurchaseReceiptService<Tx = unknown> {
     }
     if (before.lines.length === 0) throw new PurchaseReceiptError('PURCHASE_RECEIPT_EMPTY');
     if (receiptPreviewHash(toView(before)) !== input.previewHash) throw new PurchaseReceiptError('PURCHASE_RECEIPT_PREVIEW_STALE');
+    // O crédito da nota de papel é o da regra de agora: se o regime ou o NCM do produto foi corrigido depois da conferência, a pessoa salva de novo e confere o custo.
+    const invoicedOn = before.lines[0]!.invoiceTax?.issuedOn;
+    if (invoicedOn !== undefined && !receiptCreditsCurrent(before, (await this.creditRulesOn(tx, ctx.scope, invoicedOn)).rules, await this.ncmsOf(tx, ctx.scope, before))) {
+      throw new PurchaseReceiptError('PURCHASE_RECEIPT_PREVIEW_STALE', 'O regime tributário da empresa ou o NCM de um produto mudou depois da conferência. Salve a conferência de novo para recalcular o crédito e o custo.');
+    }
     const byId = new Map(before.divergences.map((item) => [item.id, item]));
     for (const divergenceId of accepted) {
       const divergence = byId.get(divergenceId);
@@ -533,14 +565,14 @@ export class PurchaseReceiptService<Tx = unknown> {
     const today = businessDateOf(this.now(), await this.timeZone(tx, ctx.scope));
     let charged: Charged | 'nao_informado' | null = null;
     if (chargedCents !== null) {
-      if (linkNote || !mayLackCharged(before) || !usesReformCost(today)) {
-        throw invalid('O valor cobrado só é informado no recebimento feito à mão, com valor e sem nota, de 01/01/2027 em diante.');
+      if (linkNote || !mayLackCharged(before) || !reformCharges(today)) {
+        throw invalid('O valor cobrado só é informado no recebimento feito à mão, com valor e sem nota, depois que a CBS e o IBS passam a ser cobrados.');
       }
       charged = { cents: chargedCents, issuedOn: today, fromNote: false };
     } else if (linkNote?.due && linkNote.due.cents > 0 && mayLackCharged(before)) {
       const issuedOn = linkNote.due.issuedOn ?? today;
-      charged = { cents: linkNote.due.cents, issuedOn: usesReformCost(issuedOn) ? issuedOn : REFORM_COST_SINCE, fromNote: true };
-    } else if (!linkNote && mayLackCharged(before) && usesReformCost(today)) charged = 'nao_informado';
+      charged = { cents: linkNote.due.cents, issuedOn: reformCharges(issuedOn) ? issuedOn : REFORM_CHARGE_SINCE, fromNote: true };
+    } else if (!linkNote && mayLackCharged(before) && reformCharges(today)) charged = 'nao_informado';
     return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null, undefined, charged);
   }
 
@@ -587,8 +619,13 @@ export class PurchaseReceiptService<Tx = unknown> {
     await this.backend.receipts.markLinesPosted(tx, ctx.scope, before.id,
       before.lines.map((line, index) => ({ lineId: line.id, movementId: posted[index]!.id, lotId: posted[index]!.lotId })), ctx.actorId);
     await this.backend.receipts.acceptDivergences(tx, ctx.scope, before.id, accepted, at, ctx.actorId);
-    const shares = charged && charged !== 'nao_informado' ? allocateProportionally(charged.cents, before.lines.map((line) => line.costCents)) : null;
-    const reformOf = (index: number) => (shares && charged && charged !== 'nao_informado' ? { reform: { ...NO_TAX, issuedOn: charged.issuedOn, payableCents: shares[index]! } } : {});
+    // A conta e a devolução usam o valor cobrado. Com crédito de imposto o custo do estoque é menor que ele: a parte de cada linha fica guardada.
+    const billed = receiptLineBilledCents(before);
+    const typed = before.lines.some((line) => invoiceTaxCreditCents(line.invoiceTax) > 0);
+    const known = charged && charged !== 'nao_informado' ? charged : null;
+    const shares = known ? allocateProportionally(known.cents, billed) : typed ? billed : null;
+    const reformOf = (index: number) => (shares ? { reform: { ...NO_TAX, payableCents: shares[index]!,
+      ...(known ? { issuedOn: known.issuedOn } : { issuedOn: before.lines[index]!.invoiceTax!.issuedOn, amountDueSource: 'digitado' as const }) } } : {});
     if (shares) {
       await this.backend.receipts.insertChargedShares(tx, ctx.scope, before.id, before.lines.map((line, index) => ({ lineId: line.id, reform: reformOf(index).reform! })), ctx.actorId);
     }
@@ -839,13 +876,15 @@ export class PurchaseReceiptService<Tx = unknown> {
       const effects = shaped.map((effect) => hideBlindFields(effect, blind.hidesCompany(effect.productId), ['estimatedAverageCost'])) as ReceiptPreview['stockEffects'];
       const blindCountActive = receipt.lines.some((line) => blind.hidesCompany(line.productId));
       const warning = await this.enteredNotesBefore(tx, ctx, record);
+      const acquisitionCredit = costVisible ? await this.creditNotice(tx, ctx, record) : null;
       const asksCharged = (record.status === 'rascunho' || record.status === 'em_conferencia') && mayLackCharged(record)
-        && usesReformCost(businessDateOf(this.now(), await this.timeZone(tx, ctx.scope)));
+        && reformCharges(businessDateOf(this.now(), await this.timeZone(tx, ctx.scope)));
       return {
         receipt, stockEffects: effects, previewHash: receiptPreviewHash(receipt), costVisible,
         pendingDivergenceIds: receipt.divergences.filter((item) => item.blocking && item.acceptedAt === null).map((item) => item.id),
         canAcceptDivergences: this.canAccept(ctx, receipt),
         ...(asksCharged ? { chargedAmount: { status: 'nao_informado' as const, message: CHARGED_WARNING } } : {}),
+        ...(acquisitionCredit ? { acquisitionCredit } : {}),
         ...(blindCountActive ? { blindCountActive: true as const } : {}),
         ...(warning ? { enteredNotesBefore: warning.notes, hiddenEnteredNotesBefore: warning.hidden } : {}),
       };
@@ -872,6 +911,23 @@ export class PurchaseReceiptService<Tx = unknown> {
     return businessTimeZoneOf(this.backend, tx, scopeOf(scope));
   }
 
+  /** As regras de crédito dos estabelecimentos da empresa no dia da nota. */
+  private async creditRulesOn(tx: Tx, scope: PurchaseScope, issuedOn: string): Promise<ReceiptCreditRules> {
+    return receiptCreditRules(await this.backend.acquisitionPolicies?.(tx, scopeOf(scope), issuedOn) ?? [], issuedOn);
+  }
+
+  /** O aviso do crédito: só no recebimento feito à mão, em aberto e com valor. */
+  private async creditNotice(tx: Tx, ctx: PurchaseReadContext, record: ReceiptRecord): Promise<ReceiptAcquisitionCredit | null> {
+    if (record.source !== 'manual' || (record.status !== 'rascunho' && record.status !== 'em_conferencia') || record.totalCostCents === 0) return null;
+    const onDate = record.lines[0]?.invoiceTax?.issuedOn ?? businessDateOf(this.now(), await this.timeZone(tx, ctx.scope));
+    return receiptCreditNotice(record, await this.creditRulesOn(tx, ctx.scope, onDate), await this.ncmsOf(tx, ctx.scope, record));
+  }
+
+  /** O NCM de cada produto do recebimento: é o produto que diz se a lei dá crédito de PIS e Cofins. */
+  private ncmsOf(tx: Tx, scope: PurchaseScope, record: ReceiptRecord): Promise<ReadonlyMap<string, string | null>> {
+    return this.backend.catalog.ncms(tx, scopeOf(scope), [...new Set(record.lines.map((line) => line.productId))].sort());
+  }
+
   private chargedView(ctx: PurchaseReadContext, cents: number | null): ReceiptChargedAmount {
     if (cents === null) return { status: 'nao_informado' };
     return { status: 'informado', ...(canViewInventoryCost(ctx.access) ? { chargedCents: cents } : {}) };
@@ -882,7 +938,7 @@ export class PurchaseReceiptService<Tx = unknown> {
     if (record.status !== 'confirmado' || record.confirmedAt === null || !mayLackCharged(record)) return null;
     const informed = informedShares(record);
     if (informed !== null) return this.chargedView(ctx, informed);
-    return usesReformCost(businessDateOf(new Date(record.confirmedAt), timeZone)) ? { status: 'nao_informado' } : null;
+    return reformCharges(businessDateOf(new Date(record.confirmedAt), timeZone)) ? { status: 'nao_informado' } : null;
   }
 
   /**

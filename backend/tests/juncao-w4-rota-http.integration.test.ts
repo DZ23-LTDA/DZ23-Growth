@@ -39,7 +39,7 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
  * JUNCAO-W4 (F6 onda 4): prova PELA ROTA HTTP do app montado (`buildApp` com as junções da C6, D1, D2 e I1 aplicadas), num
  * banco novo com todas as migrações, lendo como dz23_app com RLS forçado. O cenário é o fechado da C6 (empresa A, fuso
  * America/Sao_Paulo, "agora" 21/12/2026 12h, período 2026-12-01..2026-12-21). Pela rota:
- *   1. GET /api/reports/library/indicadores → ticket 31000, margem 9468 bp, inadimplência 1500 bp, PMR 31, PMP 30 (C6);
+ *   1. GET /api/reports/library/indicadores → ticket 31000, margem sem base (PEND-330), inadimplência 1500 bp, PMR 31, PMP 30 (C6);
  *   2. GET /api/reports/indicators/operational-summary → 200 com os blocos (I1);
  *   3. POST /api/reports/views + GET /api/reports/views/:id/run → a visão salva roda com os números da biblioteca (D1);
  *      POST /api/reports/definitions + GET /:id/run → o personalizado soma 62000 (D1);
@@ -305,7 +305,7 @@ describeWithDatabase('JUNCAO-W4: rotas HTTP da onda 4 no PostgreSQL', () => {
     await admin.end();
   }, 120_000);
 
-  it('1. GET /api/reports/library/indicadores devolve os valores do plano (ticket 31000, margem 9468 bp, inadimplência 1500 bp, PMR 31, PMP 30)', async () => {
+  it('1. GET /api/reports/library/indicadores devolve os valores do plano (ticket 31000, margem sem base (PEND-330), inadimplência 1500 bp, PMR 31, PMP 30)', async () => {
     const list = await get('/api/reports/library');
     expect(list.statusCode, list.body).toBe(200);
     expect((list.json().data.items as Array<{ key: string }>).map((item) => item.key)).toContain('indicadores');
@@ -314,7 +314,8 @@ describeWithDatabase('JUNCAO-W4: rotas HTTP da onda 4 no PostgreSQL', () => {
     const report = response.json().data.report;
     expect(report.reportKey).toBe('indicadores');
     expect(report.period).toEqual({ from: '2026-12-01', to: '2026-12-21' });
-    expect(report.totals).toMatchObject({ ticket_medio: 31000, margem_bruta_gerencial_bp: 9468, inadimplencia_bp: 1500, pmr_dias: 31, pmp_dias: 30,
+    // PEND-330: nenhum item vendido tem custo lançado (o CMV do cenário é de outro produto).
+    expect(report.totals).toMatchObject({ ticket_medio: 31000, margem_bruta_gerencial_bp: null, inadimplencia_bp: 1500, pmr_dias: 31, pmp_dias: 30,
       contratos_receita_recorrente_mensal: 30000 });
     expect(report.restricted).toEqual([]);
     expect(report.partial).toBe(false);
@@ -340,7 +341,7 @@ describeWithDatabase('JUNCAO-W4: rotas HTTP da onda 4 no PostgreSQL', () => {
     const viewId = view.json().data.view.id as string;
     const ran = await get(`/api/reports/views/${viewId}/run`);
     expect(ran.statusCode, ran.body).toBe(200);
-    expect(ran.json().data.report.totals).toMatchObject({ ticket_medio: 31000, margem_bruta_gerencial_bp: 9468, inadimplencia_bp: 1500, pmr_dias: 31, pmp_dias: 30 });
+    expect(ran.json().data.report.totals).toMatchObject({ ticket_medio: 31000, margem_bruta_gerencial_bp: null, inadimplencia_bp: 1500, pmr_dias: 31, pmp_dias: 30 });
 
     const definition = await send('POST', '/api/reports/definitions', {
       name: 'Vendas por produto SINTETICO', definition: { dataset: 'vendas_itens', dimensions: ['produto'], measures: ['faturamento_liquido'], period: { preset: 'mes_atual' } },
@@ -400,7 +401,7 @@ describeWithDatabase('JUNCAO-W4: rotas HTTP da onda 4 no PostgreSQL', () => {
 
     const detail = await get(`/api/reports/exports/${exportId}`);
     expect(detail.statusCode, detail.body).toBe(200);
-    expect(detail.json().data.export).toMatchObject({ status: 'pronto', format: 'xlsx', rowCount: 8 });
+    expect(detail.json().data.export).toMatchObject({ status: 'pronto', format: 'xlsx', rowCount: 9 }); // PEND-218: +1, a linha da margem sem CBS e IBS.
     const download = await get(`/api/reports/exports/${exportId}/download`);
     expect(download.statusCode, download.body).toBe(302);
     expect(download.headers.location).toMatch(new RegExp(`/tenants/${A.tenantId}/companies/${A.companyId}/reports/exports/${exportId}\\.xlsx$`, 'u'));

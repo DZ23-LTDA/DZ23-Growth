@@ -68,11 +68,13 @@ test.describe("no relógio do plano", () => {
       await expect(rows.filter({ hasText: /tamanho: G/u })).toContainText(/R\$\s120,00/u);
       await shot(dono, info, "construtor-variacao", true);
     });
-    await test.step("indicadores: ticket 300,00 e margem 75,00 % pelo líquido (a mercadoria não voltou)", async () => {
-      // (60000 − 15000) ÷ 60000 = 75 %; pelo bruto seria 80 %.
+    await test.step("indicadores: ticket 300,00 e margem 56,40 % da parte com custo (a mercadoria não voltou), com o que ficou de fora", async () => {
+      // As camisetas (320,00) não têm custo lançado; dos 100,00 devolvidos na venda delas, 64,00 são das camisetas. Ficam fora 256,00 (PEND-330):
+      // (34400 − 15000) ÷ 34400 = 56,40 %; com tudo dentro seria 75 %.
       await openReport(page, "indicadores", "Indicadores");
       const text = await plain(page.locator("main"));
-      expect(text).toMatch(/75,00 ?%/u);
+      expect(text).toMatch(/56,40 ?%/u);
+      expect(text).toMatch(/R\$ 256,00 vendidos \(42,67 ?% do faturamento líquido\) ficaram de fora/u);
       expect(text).toMatch(/R\$ 300,00/u);
       await shot(dono, info, "indicadores-liquido");
       // PMR só com dinheiro: a única baixa a receber do mês é o abatimento da devolução (100,00, 10 dias depois da venda), que não tem conta.

@@ -39,7 +39,7 @@ export type SalesReportsPluginDependencies = {
   /** Documentos de venda. Sem ele: Postgres (`DrizzleSalesRepository`). App de teste: o repositório do `inMemorySalesStore()` das vendas. */
   sales?: SalesReportReaders['sales'];
   /** Pessoas (rótulo do cliente e acesso ao resumo). Sem ele: Postgres. App de teste: o das pessoas em memória. */
-  parties?: { get(scope: SalesScope, id: string): Promise<Party | null> };
+  parties?: { get(scope: SalesScope, id: string): Promise<Party | null>} & Pick<SalesReportReaders['parties'], 'namesOf'>;
   /** Vendedores (rótulo do agrupamento por vendedor). Sem ele: Postgres. */
   salespeople?: SalesReportReaders['salespeople'];
   /**
@@ -308,9 +308,9 @@ const reportQueryDoc = {
 } as const;
 
 const reportDescription = 'Só vendas confirmadas do período (data de emissão; sem período, o mês corrente até hoje). '
-  + 'totals: count, grossCents (líquido + desconto), discountCents, netCents, averageTicketCents, receivableOpenCents, receivedCents; '
+  + 'totals: count, grossCents (líquido + desconto), discountCents, netCents, averageTicketCents, receivableOpenCents, receivedCents e, só quando houve imposto cobrado por fora do preço, taxesOnTopCents (não entra na venda); '
   + 'groups: { key, label, count, netCents } por dia, mês, vendedor, cliente ou item (item: linha − desconto rateado, sem frete); '
-  + 'reconciliation: { salesNetCents, receivablesCents, differenceCents } (deve ser 0; diferente de 0 é alerta). '
+  + 'reconciliation: { salesNetCents (líquido + imposto por fora), receivablesCents, differenceCents } (deve ser 0; diferente de 0 é alerta). '
   + 'Exige sales.view; "só os seus" soma só as vendas do dono. Recebíveis só com finance_receivables.view livre; senão null e restricted: true.';
 
 export const salesReportRouteSchema = {

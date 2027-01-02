@@ -10,6 +10,7 @@ import { adjustmentDeferReason } from './adjustment-defer-reason.js';
 import { isUuid } from './contracts-validation.js';
 import { ContractApiError, assertVersion, contractAmountCents, contractNotFound, discountApprovalRequired, discountSinceOrigin, requireVersions } from './contracts.service.js';
 import { RECURRING_BILLING_ACTOR } from './contracts.types.js';
+import { WAIT_CODES } from './waiting-charge.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { AdjustmentDeferReason } from './adjustment-defer-reason.js';
@@ -24,6 +25,8 @@ import type {
   RecurringContract,
   RecurringContractItem,
 } from './contracts.types.js';
+import type { HandCharge } from './hand-charge.js';
+import type { ChargeWait } from './waiting-charge.js';
 
 /**
  * F2-D4: reajuste do contrato recorrente — regras puras (janela do índice, data da proposta,
@@ -128,7 +131,10 @@ export function adjustmentPendingFor(
  * Aviso na caixa de tarefas
  * ---------------------------------------------------------------------------------------------- */
 
-export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou' | 'proxima_cobranca_acertada';
+/** Até onde uma espera anterior pode ter segurado a competência: o que a rotina gera numa execução. */
+const WAIT_MONTHS = 36;
+
+export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou' | 'proxima_cobranca_acertada' | 'nota_travada' | 'estoque_sem_baixa';
 
 export interface ContractNotice {
   kind: ContractNoticeKind;
@@ -141,6 +147,8 @@ export interface ContractNotice {
   message: string;
   /** Código do erro (só na falha da cobrança). */
   code?: string;
+  /** R-R27-B6-06: o trecho de `message` que muda com os dias (o vencimento com que a cobrança sairá). */
+  advice?: string;
 }
 
 /**
@@ -158,6 +166,42 @@ export function contractNoticeId(scope: ContractsScope, notice: Pick<ContractNot
 export interface ContractNoticePort<Tx> {
   /** Grava o aviso na transação de quem chama; `false` quando o mesmo aviso já existia. */
   notify(tx: Tx, scope: ContractsScope, notice: ContractNotice): Promise<boolean>;
+  /** R-R27-B6-06: as esperas desta competência e das anteriores, até 36 meses. */
+  waits(tx: Tx, scope: ContractsScope, contractId: string, competence: string): Promise<ChargeWait[]>;
+  /** Atualiza a tarefa da espera; do texto, troca só o trecho `advice` (o que a pessoa escreveu fica). `false` = nada mudou. */
+  updateWait(tx: Tx, scope: ContractsScope, wait: WaitKey, patch: WaitPatch, actorId: string): Promise<boolean>;
+  /** Desde quando há tarefa "Cobrança não gerada" desta competência, por qualquer motivo; `null` = nunca houve. */
+  failedSince(tx: Tx, scope: ContractsScope, charge: ChargeKey): Promise<string | null>;
+  /** O que aconteceu com o mês, nas tarefas "Cobrança não gerada" dele: saiu, foi cobrado à mão, pergunta, resposta ou reabertura. */
+  writeFailures(tx: Tx, scope: ContractsScope, charge: ChargeKey, change: FailureChange, actorId: string): Promise<void>;
+  /** A cobrança à mão que as tarefas do mês perguntam se é a dele. */
+  questionOf(tx: Tx, scope: ContractsScope, charge: ChargeKey): Promise<HandCharge | null>;
+}
+
+/** Para onde a tarefa leva: a venda, ou a conta a receber. */
+export type ChargeLink = { kind: 'venda' | 'titulo'; id: string };
+export type ChargeKey = { contractId: string; competence: string };
+/**
+ * O texto entra no fim da tarefa, no lugar do que o sistema dizia antes (`advice` ou a mudança anterior); o que a pessoa escreveu fica. A
+ * pergunta só dura até a mudança seguinte.
+ */
+export interface FailureChange {
+  status: 'open' | 'completed';
+  text: string;
+  set?: { releasedOn?: string; heldOn?: string; charge?: ChargeLink; question?: HandCharge };
+  drop?: ReadonlyArray<'releasedOn' | 'charge'>;
+  /** O conselho da espera continua valendo, depois do texto. */
+  keepAdvice?: true;
+  /** Só as tarefas fechadas por esta cobrança. Sem ele, só as que ainda não fecharam. */
+  closedBy?: string;
+}
+export type WaitKey = ChargeKey & { code: string };
+export type WaitPatch = Partial<Pick<ChargeWait, 'billingDueDate'>> & { advice: string };
+
+const waitNoticeId = (scope: ContractsScope, wait: WaitKey): string => contractNoticeId(scope, { kind: 'cobranca_falhou', ...wait });
+
+function waitIds(scope: ContractsScope, contractId: string, competence: string): string[] {
+  return lastMonths(competence, WAIT_MONTHS).flatMap((month) => WAIT_CODES.map((code) => waitNoticeId(scope, { code, contractId, competence: month })));
 }
 
 /**
@@ -175,13 +219,14 @@ export class WorkspaceTaskNotices implements ContractNoticePort<DatabaseTransact
       title: notice.title,
       description: notice.message,
       status: 'open',
-      priority: notice.kind === 'cobranca_falhou' || notice.kind === 'proxima_cobranca_acertada' ? 'alta' : 'media',
+      priority: ['cobranca_falhou', 'proxima_cobranca_acertada', 'nota_travada', 'estoque_sem_baixa'].includes(notice.kind) ? 'alta' : 'media',
       source: 'contratos',
       ownerId: notice.ownerId,
       contractId: notice.contractId,
       contractNumber: notice.contractNumber,
       competence: notice.competence,
       ...(notice.code ? { code: notice.code } : {}),
+      ...(notice.advice ? { advice: notice.advice } : {}),
     };
     const result = await tx.execute(sql`
       INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, created_at, updated_at)
@@ -192,17 +237,109 @@ export class WorkspaceTaskNotices implements ContractNoticePort<DatabaseTransact
     `);
     return result.rows.length === 1;
   }
+
+  async waits(tx: DatabaseTransaction, scope: ContractsScope, contractId: string, competence: string): Promise<ChargeWait[]> {
+    // Tarefa apagada ou concluída continua valendo: a espera aconteceu.
+    const { rows } = await tx.execute(sql`
+      SELECT data->>'code' AS code, data->>'competence' AS competence, data->>'billingDueDate' AS due_date, COALESCE(data->>'heldOn', data->>'releasedOn') AS released_on
+        FROM public.workspace_records
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'tasks'
+         AND id = ANY (${`{${waitIds(scope, contractId, competence).join(',')}}`}::uuid[]) AND data->>'advice' IS NOT NULL
+    `);
+    return (rows as Array<{ code: string; competence: string; due_date: string | null; released_on: string | null }>).map((row) => ({
+      code: row.code, competence: row.competence, ...(row.due_date === null ? {} : { billingDueDate: row.due_date }), ...(row.released_on === null ? {} : { releasedOn: row.released_on }),
+    }));
+  }
+
+  async updateWait(tx: DatabaseTransaction, scope: ContractsScope, wait: WaitKey, patch: WaitPatch, actorId: string): Promise<boolean> {
+    const result = await tx.execute(sql`
+      UPDATE public.workspace_records
+         SET data = data || ${JSON.stringify(patch)}::jsonb
+               || pg_catalog.jsonb_build_object('description', pg_catalog.replace(data->>'description', data->>'advice', ${patch.advice}::text)),
+             updated_by = ${actorId}, updated_at = ${new Date()}
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'tasks' AND id = ${waitNoticeId(scope, wait)}::uuid
+         AND data->>'advice' <> ${patch.advice}::text
+      RETURNING id
+    `);
+    return result.rows.length === 1;
+  }
+
+  async failedSince(tx: DatabaseTransaction, scope: ContractsScope, charge: ChargeKey): Promise<string | null> {
+    // Tarefa apagada ou já concluída também conta: a cobrança não saiu naquele dia.
+    const { rows } = await tx.execute(sql`SELECT pg_catalog.min(created_at)::text AS since FROM public.workspace_records WHERE ${failuresOf(scope, charge)}`);
+    return (rows[0] as { since: string | null } | undefined)?.since ?? null;
+  }
+
+  async writeFailures(tx: DatabaseTransaction, scope: ContractsScope, charge: ChargeKey, { status, text, set, drop = [], keepAdvice, closedBy }: FailureChange, actorId: string): Promise<void> {
+    const question = set?.question?.id ?? null;
+    const unchanged = set?.heldOn === undefined;
+    // A tarefa com pergunta volta a aparecer se a pessoa a apagou ou concluiu sem responder; a mesma pergunta não é gravada de novo.
+    await tx.execute(sql`
+      UPDATE public.workspace_records
+         SET data = (data - ${`{question,${drop.join(',')}}`.replace(',}', '}')}::text[]) || ${JSON.stringify({ ...set, status, outcome: text })}::jsonb
+               || pg_catalog.jsonb_build_object('description', pg_catalog.concat_ws(' ', pg_catalog.btrim(pg_catalog.replace(pg_catalog.replace(
+                    data->>'description', COALESCE(data->>'outcome', ''), ''), COALESCE(data->>'advice', ''), '')), ${text}::text, CASE WHEN ${keepAdvice === true} THEN data->>'advice' END)),
+             deleted_at = CASE WHEN ${question}::text IS NULL THEN deleted_at END, updated_by = ${actorId}, updated_at = ${new Date()}
+       WHERE ${failuresOf(scope, charge)} AND CASE WHEN ${closedBy ?? null}::text IS NULL THEN data->>'releasedOn' IS NULL ELSE data->'charge'->>'id' = ${closedBy ?? null} END
+         AND NOT (${question}::text IS NOT NULL AND ${unchanged} AND COALESCE(data->'question'->>'id' = ${question}, false) AND data->>'status' = 'open' AND deleted_at IS NULL)
+    `);
+  }
+
+  async questionOf(tx: DatabaseTransaction, scope: ContractsScope, charge: ChargeKey): Promise<HandCharge | null> {
+    const { rows } = await tx.execute(sql`SELECT data->'question' AS question FROM public.workspace_records WHERE ${failuresOf(scope, charge)} AND data->'question' IS NOT NULL LIMIT 1`);
+    return (rows[0] as { question: HandCharge } | undefined)?.question ?? null;
+  }
 }
+
+const failuresOf = (scope: ContractsScope, charge: ChargeKey) => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'tasks'
+  AND data->>'type' = 'contrato_aviso' AND data->>'kind' = 'cobranca_falhou' AND data->>'contractId' = ${charge.contractId} AND data->>'competence' = ${charge.competence}`;
 
 /** Memória (testes): mesma regra de "um aviso por id". */
 export class InMemoryContractNotices implements ContractNoticePort<unknown> {
-  readonly notices: Array<ContractNotice & { id: string; scope: ContractsScope }> = [];
+  readonly notices: Array<ContractNotice & Omit<ChargeWait, 'competence' | 'code'> & { id: string; scope: ContractsScope; status?: FailureChange['status']; outcome?: string } & NonNullable<FailureChange['set']>> = [];
 
   async notify(_tx: unknown, scope: ContractsScope, notice: ContractNotice): Promise<boolean> {
     const id = contractNoticeId(scope, notice);
     if (this.notices.some((entry) => entry.id === id)) return false;
     this.notices.push({ ...notice, id, scope: { ...scope } });
     return true;
+  }
+
+  async waits(_tx: unknown, scope: ContractsScope, contractId: string, competence: string): Promise<ChargeWait[]> {
+    const ids = new Set(waitIds(scope, contractId, competence));
+    return this.notices.filter((entry) => ids.has(entry.id) && entry.advice).map((entry) => {
+      const releasedOn = entry.heldOn ?? entry.releasedOn;
+      return { code: entry.code!, competence: entry.competence, ...(entry.billingDueDate === undefined ? {} : { billingDueDate: entry.billingDueDate }), ...(releasedOn === undefined ? {} : { releasedOn }) };
+    });
+  }
+
+  async updateWait(_tx: unknown, scope: ContractsScope, wait: WaitKey, patch: WaitPatch): Promise<boolean> {
+    const entry = this.notices.find((item) => item.id === waitNoticeId(scope, wait));
+    if (!entry?.advice || entry.advice === patch.advice) return false;
+    Object.assign(entry, patch, { message: entry.message.replace(entry.advice, patch.advice) });
+    return true;
+  }
+
+  private failuresOf(charge: ChargeKey) {
+    return this.notices.filter((entry) => entry.kind === 'cobranca_falhou' && entry.contractId === charge.contractId && entry.competence === charge.competence);
+  }
+
+  async failedSince(_tx: unknown, _scope: ContractsScope, charge: ChargeKey): Promise<string | null> {
+    return this.failuresOf(charge).length > 0 ? '2000-01-01T00:00:00Z' : null;
+  }
+
+  async writeFailures(_tx: unknown, _scope: ContractsScope, charge: ChargeKey, { status, text, set, drop = [], keepAdvice, closedBy }: FailureChange): Promise<void> {
+    for (const entry of this.failuresOf(charge)) {
+      if (closedBy === undefined ? entry.releasedOn !== undefined : entry.charge?.id !== closedBy) continue;
+      if (set?.question && set.heldOn === undefined && entry.question?.id === set.question.id && entry.status === 'open') continue;
+      const kept = entry.message.replace(entry.outcome ?? '', '').replace(entry.advice ?? '', '').trim();
+      for (const key of ['question', ...drop] as const) delete entry[key];
+      Object.assign(entry, set, { status, outcome: text, message: [kept, text, ...(keepAdvice && entry.advice ? [entry.advice] : [])].join(' ') });
+    }
+  }
+
+  async questionOf(_tx: unknown, _scope: ContractsScope, charge: ChargeKey): Promise<HandCharge | null> {
+    return this.failuresOf(charge).find((entry) => entry.question)?.question ?? null;
   }
 }
 

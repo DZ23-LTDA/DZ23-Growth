@@ -20,7 +20,7 @@ import { SettlementLinkConsumer, postgresFiscalFinanceContract, postgresSettleme
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { businessToday } from '../shared/src/finance.js';
 import { validEnv } from './helpers/env.js';
-import { FakeFiscalProvider, SINTETICO_CONNECTION_REF, fakeComposer, fakeOrigins, fakeQuota } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, SINTETICO_CONNECTION_REF, fakeComposer, fakeOrigins, fakeQuota, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -164,7 +164,7 @@ describeWithDatabase('F4-FIX-O17: emissão sem segunda conexão e cursor da liqu
     const composer = fakeComposer();
     const service = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(small), origins: originsWithBarrier(2), composer, calculations: new PostgresTaxCalculationRepository(),
-      providers: withCertificateRemovalGuard(router, postgresCertificateStore(small)), quota: fakeQuota(), clock,
+      providers: withCertificateRemovalGuard(router, postgresCertificateStore(small)), quota: fakeQuota(), clock: emissionClock,
     });
     const issue = () => service.issue(
       { tenantId: company.tenantId, companyId: company.companyId, actorId: 'dono-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined },

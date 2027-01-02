@@ -21,6 +21,20 @@ export interface ReturnBalanceLine {
   available: string;
 }
 
+/** R27: devolução que entrou no DZ23 antes de a nota poder sair. Os textos (feito e falta) vêm do servidor. */
+export interface HeldReturn {
+  requestId: string;
+  taskId: string;
+  heldAt: string;
+  amountCents: number;
+  settledByHandCents: number;
+  /** Ainda sem nota e não desfeita: dá para emitir ou desfazer. */
+  waiting: boolean;
+  undone: { at: string; reason: string } | null;
+  done: string[];
+  missing: string[];
+}
+
 export interface RelatedReturn {
   requestId: string;
   kind: "devolucao" | "complementar";
@@ -31,6 +45,7 @@ export interface RelatedReturn {
   complement: { kind: string; itemId: string; amountCents: number; reason: string } | null;
   document: { id: string; status: FiscalStatus; number: string | null; series: string | null; accessKey: string | null;
     totals: { documentCents: number }; authorizedAt: string | null } | null;
+  held?: HeldReturn;
 }
 
 export interface RelatedReturns {
@@ -49,6 +64,8 @@ export interface ReturnPreviewTotals {
 
 interface PreviewBase {
   previewHash: string;
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
   factDate: string;
   original: { source: "emitida" | "recebida"; documentId: string | null; accessKey: string; model: string };
   operationRule: { id: string; name: string; version: number };
@@ -60,6 +77,10 @@ interface PreviewBase {
 export interface ReturnPreview extends PreviewBase {
   items: Array<{ itemId: string; description: string; invoicedQuantity: string; alreadyReturned: string; available: string; quantity: string;
     unitCents: number; grossCents: number }>;
+  /** A nota volta inteira, mas as devoluções não somam o que o cliente pagou. `rounding`: só centavos de arredondamento. */
+  /** Desconto lançado à mão na conta da venda que nenhuma devolução declarou: a pessoa precisa dizer quanto é desta. */
+  handDiscountCents?: number;
+  closing?: { paidCents: number; returnedCents: number; rounding: boolean };
 }
 
 export interface ComplementaryPreview extends PreviewBase {
@@ -79,6 +100,14 @@ export interface ComplementaryInput {
   reason: string;
 }
 
+export interface ReturnInput {
+  lines: ReturnLine[];
+  previewHash: string;
+  idempotencyKey: string;
+  /** Quanto do valor já foi descontado ou devolvido por fora. */
+  settledByHandCents?: number;
+}
+
 const base = (id: string) => `/api/fiscal/v2/documents/${encodeURIComponent(id)}`;
 
 export async function getRelatedReturns(id: string): Promise<RelatedReturns> {
@@ -90,8 +119,22 @@ export async function previewReturn(id: string, lines: ReturnLine[]): Promise<Re
   return unwrap<{ preview: ReturnPreview }>(await api.post(`${base(id)}/returns/preview`, { lines }, { skipGlobalErrorHandler: true })).preview;
 }
 
-export async function issueReturn(id: string, input: { lines: ReturnLine[]; previewHash: string; idempotencyKey: string }): Promise<ReturnIssueResult> {
+export async function issueReturn(id: string, input: ReturnInput): Promise<ReturnIssueResult> {
   return unwrap<ReturnIssueResult>(await api.post(`${base(id)}/returns`, input, { idempotencyKey: input.idempotencyKey, skipGlobalErrorHandler: true }));
+}
+
+const heldBase = (requestId: string) => `/api/fiscal/v2/returns/${encodeURIComponent(requestId)}`;
+
+export async function previewHeldReturn(requestId: string): Promise<ReturnPreview> {
+  return unwrap<{ preview: ReturnPreview }>(await api.post(`${heldBase(requestId)}/preview`, {}, { skipGlobalErrorHandler: true })).preview;
+}
+
+export async function issueHeldReturn(requestId: string, input: { previewHash: string; idempotencyKey: string }): Promise<ReturnIssueResult> {
+  return unwrap<ReturnIssueResult>(await api.post(`${heldBase(requestId)}/issue`, input, { idempotencyKey: input.idempotencyKey, skipGlobalErrorHandler: true }));
+}
+
+export async function cancelHeldReturn(requestId: string, reason: string): Promise<HeldReturn> {
+  return unwrap<{ held: HeldReturn }>(await api.post(`${heldBase(requestId)}/cancel`, { reason }, { skipGlobalErrorHandler: true })).held;
 }
 
 export async function previewComplementary(id: string, input: ComplementaryInput): Promise<ComplementaryPreview> {

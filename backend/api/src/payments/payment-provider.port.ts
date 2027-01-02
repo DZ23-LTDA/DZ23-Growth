@@ -57,6 +57,10 @@ export interface ProviderCharge {
    * `netValue`). Ausente = o provedor não informa a tarifa (ela só aparece no extrato). Centavos inteiros.
    */
   netCents?: number;
+  /** REQ-F3-020: total já estornado e concluído no provedor, quando ele informa (Asaas `refunds`). Centavos inteiros. */
+  refundedCents?: number;
+  /** Há estorno ainda em processamento? `false` = o provedor listou os estornos e nenhum espera; ausente = não listou. */
+  refundPending?: boolean;
   endToEndId?: string;
 }
 
@@ -72,7 +76,14 @@ export type PaymentWebhookEvent =
    * "estorno do pagamento"); quando um provedor passar a informar, basta o adaptador preencher — nada muda no serviço.
    */
   | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; chargeId?: string; occurredAt: string;
-    providerFeeRefundedCents?: number }
+    providerFeeRefundedCents?: number;
+    /**
+     * REQ-F3-020, só em `charge.refunded`: TOTAL já estornado da cobrança (não só o deste aviso). Ausente = estorno do valor todo; `null` =
+     * estorno parcial sem o valor no aviso: fica à vista até o provedor informar.
+     */
+    refundedTotalCents?: number | null;
+    /** REQ-F3-020, só em `charge.refunded`: como em `ProviderCharge.refundPending`. Com `true`, o aviso fica aberto até o provedor concluir ou cancelar. */
+    refundPending?: boolean }
   | { eventId: string; type: 'mandate.authorized' | 'mandate.rejected' | 'mandate.cancelled'; providerMandateId: string; occurredAt: string }
   | { eventId: string; type: 'payment.executed' | 'payment.failed'; providerPaymentId: string; occurredAt: string; failureReason?: string };
 

@@ -120,6 +120,10 @@ describe("alertas do sino fiscal (F4-I7) — só o que o servidor já devolve", 
     const [many] = buildFiscalAlerts(input({ autoIssuePending: { establishmentId: ESTAB, count: 7 } }));
     expect(many).toMatchObject({ title: "7 pendências na emissão automática", detail: "Há notas que não foram emitidas sozinhas. Veja o motivo de cada uma e resolva." });
     expect(buildFiscalAlerts(input({ autoIssuePending: null }))).toEqual([]);
+    expect(buildFiscalAlerts(input({ autoIssueDelayedSince: null }))).toEqual([]);
+    expect(buildFiscalAlerts(input({ autoIssueDelayedSince: "2027-01-01T17:30:00.000Z", zone: "America/Sao_Paulo" })).map((alert) => [alert.id, alert.title])).toEqual([
+      ["emissao-automatica-atrasada", "A emissão automática está atrasada desde 01/01/2027 14:30"],
+    ]);
     expect(buildFiscalAlerts(input({ autoIssuePending: { establishmentId: ESTAB, count: 0 } }))).toEqual([]);
     expect(buildFiscalAlerts(input())).toEqual([]);
     // Pendência sem estabelecimento: leva à seção sem escolher estabelecimento.

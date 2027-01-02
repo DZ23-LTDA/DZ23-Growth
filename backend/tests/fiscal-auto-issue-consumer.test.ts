@@ -8,6 +8,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { FiscalAutoIssueConsumer } from '../api/src/fiscal/origins/auto-issue.consumer.js';
 import { createAutoIssueIssuer } from '../api/src/fiscal/origins/auto-issue.issuer.js';
 import { createFiscalAutoIssueJob, FISCAL_AUTO_ISSUE_JOB } from '../api/src/fiscal/origins/auto-issue.job.js';
+import { AutoIssuePendingsService } from '../api/src/fiscal/origins/auto-issue.pendings.js';
 import { inMemoryAutoIssueBackend } from '../api/src/fiscal/origins/auto-issue.repository.js';
 import { postgresFiscalAutoIssueRuntime } from '../api/src/fiscal/origins/auto-issue.runtime.js';
 import { AUTO_ISSUE_ACTOR, AUTO_ISSUE_PENDING_PREFIX, autoIssueKey } from '../api/src/fiscal/origins/auto-issue.types.js';
@@ -15,6 +16,7 @@ import { StandingApprovalService } from '../api/src/fiscal/origins/standing-appr
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import { validEnv } from './helpers/env.js';
 import { MATRIZ } from './helpers/fiscal-cenarios.js';
+import { rejectedOutcome } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_RULE, NFSE_RULE, salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
 
 import type { FiscalAuditEventInput, FiscalScope } from '../api/src/fiscal/issuance/index.js';
@@ -117,6 +119,22 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     const after = await run();
     expect(after).toMatchObject({ processed: 1, issued: 0, pendings: 0 });
     expect(h.provider.issued).toHaveLength(0);
+  });
+
+  it('atraso: só com a emissão ligada, só do que foi gravado depois de ligar, e some quando a rotina lê', async () => {
+    const pendings = new AutoIssuePendingsService(auto);
+    const at = (iso: string) => pendings.delayedSince(SCOPE, new Date(iso));
+    const sale = await twoProducts();
+    settle(sale.id, { at: '2026-12-20T11:30:00.000Z' });
+    expect(await at('2026-12-20T20:00:00.000Z')).toBeNull();
+    await turnOn();
+    expect(await at('2026-12-20T20:00:00.000Z')).toBeNull();
+    settle(sale.id, { at: '2026-12-20T12:30:00.000Z' });
+    expect(await at('2026-12-20T12:59:00.000Z')).toBeNull();
+    expect(await at('2026-12-20T13:01:00.000Z')).toBe('2026-12-20T12:30:00.000Z');
+    expect(await pendings.delayedSince({ tenantId: randomUUID(), companyId: SCOPE.companyId }, new Date('2026-12-20T13:01:00.000Z'))).toBeNull();
+    await run();
+    expect(await at('2026-12-20T20:00:00.000Z')).toBeNull();
   });
 
   it('cada nota automática grava o standingApprovalId e sai pela trilha do sistema', async () => {
@@ -242,13 +260,11 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     expect(auto.memory.pendings[0]!.message).toContain('Duplicidade SINTETICO');
   });
 
-  it('regra da empresa ainda não validada pelo contador não emite: vira pendência (os avisos gerais do cálculo não impedem)', async () => {
+  it('regra da empresa ainda não validada pelo contador não emite: vira pendência (regra validada emite)', async () => {
     await turnOn();
     const sale = await twoProducts();
-    // O cálculo real desta venda traz o aviso geral do PIS/COFINS (PEND-65) e, mesmo assim, a nota sai.
     const ctx = { ...SCOPE, actorId: AUTO_ISSUE_ACTOR, actorKind: 'sistema' as const, ownOnly: false, audit: async () => undefined };
     const real = await port.preview(ctx, { kind: 'venda', id: sale.id }, { type: 'nfe', establishmentId: MATRIZ });
-    expect(real.warnings.join(' ')).toMatch(/PEND-65/u);
     expect(real.unvalidatedRules).toEqual([]);
     build({ ...port, preview: async (context, origin, input) => ({ ...(await port.preview(context, origin, input)), unvalidatedRules: ['ICMS interno SINTETICO'] }) });
     settle(sale.id);
@@ -634,6 +650,19 @@ describe('conferência: todo recebimento que o cursor passou tem nota ou pendên
     expect(auto.memory.pendings).toHaveLength(1);
   });
 
+  it('venda marcada como sem nota pelo DZ23 não vira pendência; desfeita a marcação, vira', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    const event = settle(sale.id);
+    passed(event);
+    auto.memory.markedSales.push({ ...SCOPE, salesDocumentId: sale.id });
+    expect(await run()).toMatchObject({ pendings: 0, issued: 0, failed: 0 });
+    auto.memory.markedSales.length = 0;
+    auto.memory.cursors.clear();
+    passed(event);
+    expect(await run()).toMatchObject({ pendings: 1, issued: 0, failed: 0 });
+  });
+
   it('anda em páginas: cada rodada confere uma parte do histórico, até o cursor da emissão', async () => {
     await turnOn();
     consumer = new FiscalAutoIssueConsumer({ backend: auto, approvals, port, clock: { now: () => now }, reviewPageSize: 2 });
@@ -705,5 +734,126 @@ describe('conferência: todo recebimento que o cursor passou tem nota ou pendên
     broken = false;
     expect(await run(SCOPE, '2026-12-20T13:02:00.000Z')).toMatchObject({ issued: 0, pendings: 1, failed: 0 });
     expect(auto.memory.pendings.map((pending) => pending.originId)).toEqual([skipped.id]);
+  });
+});
+
+describe('PEND-226: a venda marcada como nota por outro sistema ou dispensada', () => {
+  /** No banco é uma tabela só; em memória, a emissão e a conferência leem cada uma a sua. */
+  const mark = (saleId: string) => { h.marks.set(saleId, 'valendo'); auto.memory.markedSales.push({ ...SCOPE, salesDocumentId: saleId }); };
+
+  it('o recebimento não emite a nota nem cria pendência enquanto a marcação vale', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    mark(sale.id);
+    settle(sale.id);
+    expect(await run()).toMatchObject({ processed: 1, issued: 0, pendings: 0, blocked: false });
+    expect(h.provider.issued).toHaveLength(0);
+    expect(await documentsOf(sale.id)).toEqual([]);
+  });
+
+  it('a marca entra entre a prévia e a emissão: a nota não sai', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    build({ ...port, preview: async (...args) => { const result = await port.preview(...args); mark(sale.id); return result; } });
+    settle(sale.id);
+    expect(await run()).toMatchObject({ processed: 1, issued: 0, pendings: 0, blocked: false });
+    expect(h.provider.issued).toHaveLength(0);
+  });
+
+  it('desfeita: o recebimento antigo não volta, o novo vira pendência para a pessoa, e a pessoa emite', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    mark(sale.id);
+    settle(sale.id);
+    await run();
+    h.marks.set(sale.id, 'desfeita');
+    auto.memory.markedSales.length = 0;
+    expect(await run()).toMatchObject({ processed: 0, issued: 0, pendings: 0 });
+    settle(sale.id, { at: '2026-12-20T12:45:00.000Z' });
+    expect(await run()).toMatchObject({ processed: 1, issued: 0, pendings: 1 });
+    expect(auto.memory.pendings.at(-1)).toMatchObject({ reasonCode: 'FISCAL_SALE_MARK_UNDONE', message: expect.stringMatching(/emita[\s\S]*à mão/u) });
+    expect(h.provider.issued).toHaveLength(0);
+
+    const preview = await h.service.preview(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe' });
+    const issued = await h.service.issue(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash: preview.previewHash, idempotencyKey: 'pessoa-depois-de-desfazer' });
+    expect(issued.document.status).toBe('autorizada');
+  });
+
+  it('a nota que já saiu continua valendo: outro recebimento não emite outra nem cria pendência', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    settle(sale.id);
+    await run();
+    mark(sale.id);
+    settle(sale.id, { at: '2026-12-20T12:45:00.000Z' });
+    expect(await run()).toMatchObject({ processed: 1, issued: 0, pendings: 0 });
+    expect(h.provider.issued).toHaveLength(1);
+    expect((await documentsOf(sale.id)).map((row) => row.status)).toEqual(['autorizada']);
+  });
+
+  describe('PEND-393: a venda marcada nunca vira pendência de nota não emitida, qualquer que seja o motivo', () => {
+    const FILIAL = '0c5a0000-0000-4000-8000-0000000000f8';
+    const semNcm = () => h.sale([{ itemId: h.semNcm.id, quantity: '1', unitPriceCents: 5000 }], { ruleId: NFE_RULE });
+    /** O motivo que, sem a marcação, vira pendência. */
+    const motivos: Record<string, { reason: string; rounds?: number; prepare(): Promise<{ id: string }>; settled?: Parameters<typeof settle>[1] }> = {
+      'a autorização não confere com a configuração': { reason: 'AUTO_ISSUE_APPROVAL_MISMATCH', prepare: async () => { auto.memory.settings[0]!.models = ['nfe']; return twoProducts(); } },
+      'a emissão automática está ligada numa filial': { reason: 'AUTO_ISSUE_HEAD_OFFICE_ONLY', prepare: async () => {
+        auto.memory.settings[0]!.enabled = false;
+        auto.memory.settings.push({ ...auto.memory.settings[0]!, establishmentId: FILIAL, enabled: true });
+        return twoProducts();
+      } },
+      'falta dado no cadastro': { reason: 'FISCAL_ORIGIN_INCOMPLETE', prepare: semNcm },
+      'o contrato da venda não foi achado': { reason: 'AUTO_ISSUE_ORIGIN_NOT_FOUND', prepare: twoProducts, settled: { origin: 'contrato' } },
+      'erro inesperado em todas as tentativas': { reason: 'AUTO_ISSUE_UNEXPECTED_ERROR', rounds: 3, prepare: async () => {
+        build({ ...port, groups: async () => { throw new Error('falha SINTETICO'); } });
+        return twoProducts();
+      } },
+      'o emissor recusa a nota e a marca entra antes do registro': { reason: 'AUTO_ISSUE_PROVIDER_REFUSED', prepare: async () => {
+        h.provider.issueScript = () => rejectedOutcome();
+        return twoProducts();
+      } },
+    };
+
+    it.each(Object.keys(motivos))('%s', async (nome) => {
+      const { reason, rounds = 1, prepare, settled } = motivos[nome]!;
+      await turnOn();
+      const sale = await prepare();
+      const before = h.provider.issued.length;
+      const rodar = async () => { let total = 0; for (let round = 0; round < rounds; round += 1) total += (await run(SCOPE, `2026-12-20T13:0${round}:00.000Z`)).pendings; return total; };
+      // Sem a marcação, o motivo aparece para a pessoa: o caso vale.
+      settle(sale.id, settled);
+      expect(await rodar()).toBe(1);
+      expect(auto.memory.pendings[0]).toMatchObject({ reasonCode: reason, salesDocumentId: sale.id });
+      const sent = h.provider.issued.length - before;
+
+      auto.memory.pendings.length = 0;
+      const outra = await (nome.startsWith('falta dado') ? semNcm() : twoProducts());
+      if (reason === 'AUTO_ISSUE_PROVIDER_REFUSED') h.provider.issueScript = () => { mark(outra.id); return rejectedOutcome(); };
+      else mark(outra.id);
+      settle(outra.id, { ...settled, at: '2026-12-20T12:45:00.000Z' });
+      expect(await rodar()).toBe(0);
+      expect(auto.memory.pendings).toEqual([]);
+      expect(h.provider.issued.length - before - sent).toBe(reason === 'AUTO_ISSUE_PROVIDER_REFUSED' ? 1 : 0);
+    });
+
+    it('a marca entra enquanto a conferência procura a nota: nada é registrado', async () => {
+      await turnOn();
+      const sale = await twoProducts();
+      build({ ...port, documents: async (...args) => { const found = await port.documents(...args); mark(sale.id); return found; } });
+      auto.memory.cursors.set(`${SCOPE.tenantId}|${SCOPE.companyId}|fiscal`, settle(sale.id).seq);
+      expect(await run()).toMatchObject({ issued: 0, pendings: 0, failed: 0 });
+      expect(auto.memory.pendings).toEqual([]);
+    });
+
+    it('o estorno de uma venda marcada que tem nota aqui continua avisando: a nota precisa de decisão', async () => {
+      await turnOn();
+      const sale = await twoProducts();
+      settle(sale.id);
+      await run();
+      mark(sale.id);
+      settle(sale.id, { type: 'finance.settlement.reversed', at: '2026-12-20T12:50:00.000Z' });
+      expect(await run()).toMatchObject({ pendings: 1 });
+      expect(auto.memory.pendings[0]).toMatchObject({ kind: 'estorno_avaliar', salesDocumentId: sale.id });
+    });
   });
 });

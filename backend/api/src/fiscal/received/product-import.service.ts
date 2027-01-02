@@ -4,6 +4,7 @@ import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { catalogInputForImportedProduct } from '../../fiscal-focus/catalog-fiscal-product-import.repository.js';
 import { NFE_XML_ROOTS as NFE_ROOTS, tryParseFiscalXmlTree as safeTree } from '../archive/xml-inspector.js';
 import { generatesFinancialEffect } from '../issuance/financial-effects.js';
+import { readBefore } from './read-before.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { CatalogItem, CatalogRepository } from '../../catalog/catalog.types.js';
@@ -62,9 +63,10 @@ export interface ReceivedProductImportBackend<Tx = unknown> {
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   received: { find(tx: Tx, scope: ProductImportScope, id: string, options?: { lock?: boolean }): Promise<ProductImportReceived | null> };
-  xml: { read(tx: Tx, scope: ProductImportScope, receivedId: string): Promise<Uint8Array | null> };
+  /** Lido ANTES da transação: o arquivo vem do armazenamento, um terceiro. */
+  xml: { read(scope: ProductImportScope, receivedId: string): Promise<Uint8Array | null> };
   /** Catálogo da F2: leituras no escopo da empresa; `create`/`lock` na transação de quem chama. */
-  catalog: Pick<CatalogRepository<Tx>, 'list' | 'get' | 'findBySku' | 'create' | 'lock'>;
+  catalog: Pick<CatalogRepository<Tx>, 'findByCodes' | 'findBySku' | 'create' | 'lock'>;
   imports: {
     find(tx: Tx, scope: ProductImportScope, accessKey: string): Promise<ProductImportLedgerRow | null>;
     /** Chave repetida (corrida) → erro de unicidade (23505). */
@@ -147,6 +149,15 @@ const ERRORS = {
 export type ReceivedProductImportErrorCode = keyof typeof ERRORS;
 export const RECEIVED_PRODUCT_IMPORT_ERROR_CODES = Object.keys(ERRORS) as ReceivedProductImportErrorCode[];
 export const receivedProductImportErrorStatus = (code: ReceivedProductImportErrorCode): number => ERRORS[code].status;
+
+/** GTIN igual (item ou variação) primeiro; depois o código do fornecedor igual ao SKU (sem caixa). Só produto ativo. */
+function suggestProduct(item: ReceivedProductItem, known: { byGtin: ReadonlyMap<string, CatalogItem>; bySku: ReadonlyMap<string, CatalogItem> }): ProductSuggestion {
+  const match = item.gtin ? known.byGtin.get(item.gtin) : undefined;
+  if (match) return { action: 'vincular', productId: match.id, productName: match.name, productSku: match.sku, matchedBy: 'gtin' };
+  const product = known.bySku.get(item.supplierCode.trim().toLowerCase());
+  if (product?.active) return { action: 'vincular', productId: product.id, productName: product.name, productSku: product.sku, matchedBy: 'codigo_fornecedor' };
+  return { action: 'criar' };
+}
 
 export class ReceivedProductImportError extends Error {
   readonly expose = true;
@@ -264,10 +275,11 @@ export class ReceivedProductImportService<Tx = unknown> {
 
   async previewProductImport(ctx: ReceivedProductImportContext, receivedId: string): Promise<ProductImportPreview> {
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const xml = await readBefore(() => this.deps.backend.xml.read(scope, receivedId));
     return this.deps.backend.transaction(scope, async (tx) => {
       const received = await this.received(tx, scope, receivedId, false);
       const ledger = await this.deps.backend.imports.find(tx, scope, received.accessKey);
-      return this.preview(tx, scope, received, ledger?.id ?? null);
+      return this.preview(scope, received, ledger?.id ?? null, xml());
     });
   }
 
@@ -275,13 +287,14 @@ export class ReceivedProductImportService<Tx = unknown> {
     const input = checkedInput(raw);
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const { backend } = this.deps;
+    const xml = await readBefore(() => backend.xml.read(scope, receivedId));
     return backend.transaction(scope, async (tx) => {
       const received = await this.received(tx, scope, receivedId, true);
       const requestSha256 = sha256({ receivedId: received.id, previewHash: input.previewHash, items: input.items });
       const existing = await backend.imports.find(tx, scope, received.accessKey);
       if (existing) return replayOf(existing, received, input.idempotencyKey, requestSha256);
 
-      const preview = await this.preview(tx, scope, received, null);
+      const preview = await this.preview(scope, received, null, xml());
       if (preview.previewHash !== input.previewHash) throw new ReceivedProductImportError('FISCAL_PREVIEW_STALE', { previewHash: preview.previewHash });
       const known = new Set(preview.items.map((item) => item.itemNumber));
       const unknown = input.items.find((row) => !known.has(row.itemNumber));
@@ -352,27 +365,12 @@ export class ReceivedProductImportService<Tx = unknown> {
     return row;
   }
 
-  private async preview(tx: Tx, scope: ProductImportScope, received: ProductImportReceived, productImportId: string | null): Promise<ProductImportPreview> {
-    const xml = await this.deps.backend.xml.read(tx, scope, received.id);
+  private async preview(scope: ProductImportScope, received: ProductImportReceived, productImportId: string | null, xml: Uint8Array | null): Promise<ProductImportPreview> {
     const parsed = xml ? readReceivedProducts(xml) : { items: [], valid: false };
     if (!parsed.valid || parsed.items.length === 0) throw new ReceivedProductImportError('FISCAL_RECEIVED_XML_UNAVAILABLE');
-    const items: ProductImportPreview['items'] = [];
-    for (const item of parsed.items) items.push({ ...item, suggestion: await this.suggest(scope, item) });
+    const known = await this.deps.backend.catalog.findByCodes(scope, { gtins: parsed.items.flatMap((item) => (item.gtin ? [item.gtin] : [])), skus: parsed.items.map((item) => item.supplierCode) });
+    const items: ProductImportPreview['items'] = parsed.items.map((item) => ({ ...item, suggestion: suggestProduct(item, known) }));
     return { receivedId: received.id, accessKey: received.accessKey, productImportId, items, previewHash: sha256({ receivedId: received.id, accessKey: received.accessKey, items }) };
-  }
-
-  /** GTIN igual (item ou variação) primeiro; depois o código do fornecedor igual ao SKU (sem caixa). Só produto ativo. */
-  private async suggest(scope: ProductImportScope, item: ReceivedProductItem): Promise<ProductSuggestion> {
-    const { catalog } = this.deps.backend;
-    if (item.gtin) {
-      const found = await catalog.list(scope, { code: item.gtin, active: true, page: 1, pageSize: 5 });
-      const match = found.items.find((row) => row.gtin === item.gtin || row.variants.some((variant) => variant.gtin === item.gtin));
-      if (match) return { action: 'vincular', productId: match.id, productName: match.name, productSku: match.sku, matchedBy: 'gtin' };
-    }
-    const bySku = await catalog.findBySku(scope, item.supplierCode);
-    const product = bySku ? await catalog.get(scope, bySku.itemId) : null;
-    if (product?.active) return { action: 'vincular', productId: product.id, productName: product.name, productSku: product.sku, matchedBy: 'codigo_fornecedor' };
-    return { action: 'criar' };
   }
 
   /** Erro de regra do catálogo (SKU tomado numa corrida, campo recusado) vira 422 com o item; o resto sobe. */

@@ -218,7 +218,7 @@ describe('F5-R1: fragmento de acesso e junção', () => {
     const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
     // JUNCAO-F6-W2: posReports é o último parâmetro da F5; o da biblioteca de relatórios da F6 (B2) vem logo depois.
     // JUNCAO-F6-W4: depois da biblioteca, os parâmetros da onda 4 (I1, D1, D2) e da onda 5 (E1, I2).
-    expect(params.slice(-8)).toEqual(['posOverview', 'posReports', 'reportsLibrary', 'reportsOperationalSummary', 'reportsBuilder', 'reportsExports', 'reportsSchedules', 'customerHealth']);
+    expect(params.slice(-9)).toEqual(['posOverview', 'posReports', 'reportsLibrary', 'reportsOperationalSummary', 'reportsBuilder', 'reportsExports', 'reportsSchedules', 'customerHealth', 'financePeriodLock']);
     const overview = app.indexOf('await registerPosOverviewRoutes(app, posOverview);');
     const reports = app.indexOf('await registerPosReportsRoutes(app, posReports);');
     expect(overview).toBeGreaterThan(-1);

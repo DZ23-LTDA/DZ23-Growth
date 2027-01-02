@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { contingencyFromOutcome, sameReferenceResendReason } from '../api/src/fiscal/events/contingency.js';
+import { dhEmiFor } from '../api/src/fiscal/dh-emi.js';
+import { contingencyFromOutcome, resendBody, sameReferenceResendReason } from '../api/src/fiscal/events/contingency.js';
 import { FiscalIssuanceService, fiscalReference, inMemoryFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { FocusProviderAdapter, type FocusNfeDocumentInput } from '../api/src/fiscal/providers/focus/index.js';
 import { ProviderError, mapProviderStatus } from '../api/src/fiscal/providers/index.js';
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
+import { OpenNotasV2Error } from '../api/src/fiscal/providers/open-notas/v2/errors-v2.js';
 import { FOCUS_SIMULATOR_DEFAULT_TOKEN, startFocusNfeSimulator, type FocusNfeSimulator } from '../scripts/simuladores/focus-nfe-simulador.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
 import { CNPJ_SINTETICO, documentoV2 } from './fixtures/open-notas/documentos-v2.js';
@@ -156,6 +158,78 @@ describe('F4-E5: saída da situação incerta', () => {
     // A cota voltou no "não existe" e foi gasta de novo no reenvio.
     expect(env.quota.consumed).toBe(2);
     expect(env.quota.refunded).toBe(1);
+  });
+
+  describe('hora do cupom no reenvio (NT 2026.002 v1.11, B09-40, rejeição 704: até 5 minutos de atraso)', () => {
+    /** Documento interno com a hora da composição, como o compositor de verdade grava; fuso de Goiás (-03:00). */
+    const comHora = (env: ReturnType<typeof setup>) => {
+      const compose = env.composer.compose.bind(env.composer);
+      env.composer.compose = async (tx, input) => {
+        const made = await compose(tx, input);
+        return { ...made, document: { ...made.document, identificacao: { dhEmi: dhEmiFor(input.knownAt, 'America/Sao_Paulo'), presenca: 'presencial' } } };
+      };
+      return env;
+    };
+    const horaDe = (call: { document: unknown }) => (call.document as { identificacao: { dhEmi: string } }).identificacao.dhEmi;
+    /** Resposta perdida, e a consulta diz que o emissor não tem a nota. */
+    const perdida = async (type: FiscalDocumentType) => {
+      const env = comHora(setup());
+      env.provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
+      const { document } = await env.issue(type);
+      env.provider.consultScript = () => notFound();
+      await env.recheck();
+      return { env, document };
+    };
+
+    it('NFC-e: mesma referência, mesmo conteúdo e a hora do reenvio', async () => {
+      const { env, document } = await perdida('nfce');
+      env.provider.issueScript = (_reference, type) => authorizedOutcome(type);
+      const again = await env.issue('nfce');
+      expect(again.document).toMatchObject({ id: document.id, reference: document.reference, attempt: 1, status: 'autorizada' });
+      const [first, second] = env.provider.issued;
+      expect(horaDe(first!)).toBe('2026-12-10T12:00:00-03:00');
+      expect(horaDe(second!)).toBe('2026-12-10T13:01:00-03:00');
+      expect({ ...second!.document, identificacao: null }).toEqual({ ...first!.document, identificacao: null });
+      expect((second!.document as { identificacao: { presenca: string } }).identificacao.presenca).toBe('presencial');
+    });
+
+    it('em todo segundo de espera, o cupom chega com folga de 1 minuto no limite de 5, e o que ainda está dentro dela não muda', () => {
+      const primeiro = Date.parse('2026-12-10T12:00:00-03:00');
+      const body = { identificacao: { dhEmi: '2026-12-10T12:00:00-03:00' } };
+      for (let segundos = 0; segundos <= 600; segundos += 1) {
+        const agora = new Date(primeiro + segundos * 1000);
+        const enviado = resendBody('nfce', body, agora, '2027-01-01') as typeof body;
+        expect(agora.getTime() - Date.parse(enviado.identificacao.dhEmi), `${segundos} s`).toBe(segundos <= 240 ? segundos * 1000 : 0);
+      }
+    });
+
+    it('NF-e: a regra não a alcança, e o corpo vai igual ao da primeira transmissão', async () => {
+      const { env } = await perdida('nfe');
+      env.provider.issueScript = (_reference, type) => authorizedOutcome(type);
+      await env.issue('nfe');
+      expect(env.provider.issued[1]!.document).toEqual(env.provider.issued[0]!.document);
+    });
+
+    it('resposta perdida: antes da consulta nada é reenviado', async () => {
+      const env = comHora(setup());
+      env.provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
+      await env.issue('nfce');
+      env.advance(10 * 60_000);
+      await expect(env.issue('nfce')).rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED' });
+      expect(env.provider.issued).toHaveLength(1);
+    });
+
+    it('o primeiro envio chegou atrasado e o emissor já tem a referência: fica incerta, consulta, e sai um cupom só', async () => {
+      const { env, document } = await perdida('nfce');
+      env.provider.issueScript = () => new OpenNotasV2Error('IDEMPOTENCIA_CONFLITO');
+      const again = await env.issue('nfce');
+      expect(again.document).toMatchObject({ id: document.id, reference: document.reference, status: 'situacao_incerta' });
+      env.provider.consultScript = (_reference, type) => authorizedOutcome(type);
+      await env.recheck();
+      expect((await env.service.get(env.actor(), document.id)).status).toBe('autorizada');
+      await expect(env.issue('nfce')).rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED' });
+      expect(new Set(env.provider.issued.map((call) => call.reference)).size).toBe(1);
+    });
   });
 
   it('"a autoridade não recebeu, reenvie com a mesma referência" do emissor → o mesmo reenvio, pela tentativa nova da tela', async () => {
@@ -379,7 +453,7 @@ function focusNfce(): ProviderDocument {
 describe('F4-E5: simulador open_notas_br (4680)', () => {
   let simulator: OpenNotasSimulator;
   beforeAll(async () => {
-    simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: ONB_KEY, cnpj: CNPJ_SINTETICO }] });
+    simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: ONB_KEY, cnpj: CNPJ_SINTETICO, pedidosEmAberto: ['404_declara_nao_processado'] }] });
   });
   afterAll(async () => {
     await simulator.close();
@@ -390,7 +464,7 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     credential: { apiKey: ONB_KEY, connectionRef: SINTETICO_CONNECTION_REF },
   })), (type) => documentoV2(type));
 
-  it('MDF-e em contingência offline fica em_contingencia até a autorização normal', async () => {
+  it('MDF-e em contingência fica em_contingencia até a autorização normal (R27-B0: o contrato não diz a modalidade)', async () => {
     const h = onb();
     simulator.forceRule(h.referenceOf('e5-onb-conting-mdfe', 'mdfe'), 'CONTING');
     const { document } = await h.issue('e5-onb-conting-mdfe', 'mdfe');
@@ -401,7 +475,7 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     const after = await h.get(document.id);
     expect(after.status).toBe('autorizada');
     expect(after.timeline.filter((event) => event.kind === 'contingencia').map((event) => event.result)).toEqual(['registrado', 'sucesso']);
-    expect(after.timeline.find((event) => event.kind === 'contingencia')!.message).toContain('offline');
+    expect(after.timeline.find((event) => event.kind === 'contingencia')!.message).toContain('modalidade não informada pelo emissor');
   });
 
   it('modelo sem contingência no emissor (NFS-e Nacional): o cenário não inventa contingência', async () => {
@@ -411,7 +485,7 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     expect(document.status).toBe('autorizada');
   });
 
-  it('AMBIGUO: incerta → a autoridade não recebeu → reemissão com a MESMA referência e o mesmo número', async () => {
+  it('AMBIGUO: incerta → a autoridade não recebeu → erro_envio → nova tentativa com referência nova que substitui a primeira, no mesmo número (R27-B0)', async () => {
     const h = onb();
     const reference = h.referenceOf('e5-onb-ambiguo', 'nfe');
     simulator.forceRule(reference, 'AMBIGUO');
@@ -421,11 +495,13 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     expect((await h.get(document.id)).status).toBe('erro_envio');
     const transmissions = simulator.transmissions;
     const again = await h.issue('e5-onb-ambiguo', 'nfe');
-    expect(again.document).toMatchObject({ id: document.id, reference, attempt: 1, status: 'autorizada' });
+    // No emissor de verdade a referência que terminou em erro_envio (217) não transmite de novo: o DZ23 abre a tentativa 2, que a substitui.
+    expect(again.document).toMatchObject({ attempt: 2, status: 'autorizada' });
+    expect(again.document.reference).not.toBe(reference);
     expect(simulator.transmissions).toBe(transmissions + 1);
-    const posts = simulator.requests.filter((item) => item.method === 'POST' && item.path === '/v2/nfe/documentos' && item.headers['idempotency-key'] === reference);
-    expect(posts).toHaveLength(2);
-    expect(posts[1]!.body).toEqual(posts[0]!.body);
+    const posts = simulator.requests.filter((item) => item.method === 'POST' && item.path === '/v2/nfe/documentos');
+    expect(posts.filter((item) => item.headers['idempotency-key'] === reference)).toHaveLength(1);
+    expect(posts.at(-1)!.body).toMatchObject({ referencia: again.document.reference, substitui_referencia: reference });
   });
 
   it('PERDIDO: o pedido não chegou → incerta → "não encontrado" → reemissão com a MESMA referência', async () => {

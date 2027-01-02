@@ -54,8 +54,8 @@ describeWithDatabase('FIX-REV-B M2: devolução de compra de 2027 com a conta la
   let establishment = '';
   let numero = 4_100;
   const ids = { supplier: randomUUID(), one: randomUUID(), two: randomUUID(), account: randomUUID(), location: '' };
-  const now = () => new Date('2027-02-10T12:00:00.000Z');
-  const ledger = new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository(), { today: () => '2027-02-10' });
+  const now = () => new Date('2027-04-10T12:00:00.000Z');
+  const ledger = new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository(), { today: () => '2027-04-10' });
   const effects = postgresPurchaseReceiptEffects({ now });
   const receipts = () => new PurchaseReceiptService<DatabaseTransaction>({ backend: postgresReceiptBackend(database, ledger), payable: effects, now });
   const returns = () => new PurchaseReturnService({ backend: postgresPurchaseReturnBackend(database, ledger), finance: postgresPurchaseReturnFinance({ now }), now });
@@ -86,14 +86,14 @@ describeWithDatabase('FIX-REV-B M2: devolução de compra de 2027 com a conta la
       await tx.execute(raw`INSERT INTO public.fiscal_received_documents (id, tenant_id, company_id, establishment_id, provider_id, environment, model, access_key, issuer_cnpj, issuer_name,
           total_cents, issued_at, provider_status, payload_kind, manifestation_status, created_by)
         VALUES (${id}, ${A.tenantId}, ${A.companyId}, ${establishment}, 'open_notas_br', 'producao', 'nfe', ${chaveNota(numero, '2702')}, ${EMITTER_CNPJ}, 'Fornecedor SINTETICO Ltda',
-          10000, '2027-02-09T10:00:00-03:00', 'autorizada', 'completo', 'ciencia', 'teste:revb')`);
+          10000, '2027-04-09T10:00:00-03:00', 'autorizada', 'completo', 'ciencia', 'teste:revb')`);
       if (due !== null) await tx.execute(raw`UPDATE public.fiscal_received_documents SET xml_downloaded = true, amount_due_source = 'vnftot', amount_due_cents = ${due} WHERE id = ${id}`);
     });
     return id;
   }
   /** Conta da nota por outro valor (as duplicatas do XML somam diferente e a pessoa aceitou): direto pelo razão, ligada à nota. */
   const otherPayable = (noteId: string, total: number) => finance(async (service, tx) => {
-    const view = await service.createDocument(tx, { ...actor, via: 'fiscal' }, A, { direction: 'pagar', partyId: ids.supplier, description: 'Nota SINTETICA', competenceDate: '2027-02-09',
+    const view = await service.createDocument(tx, { ...actor, via: 'fiscal' }, A, { direction: 'pagar', partyId: ids.supplier, description: 'Nota SINTETICA', competenceDate: '2027-04-09',
       origin: 'nota_recebida', originRef: noteId, ownerId: 'financeiro-revb', allocations: [{ categoryId: defaultCategoryId(A, 'fornecedores_insumos'), amountCents: total }],
       installments: [{ dueDate: '2027-03-10', amountCents: total }], idempotencyKey: key('conta-manual') });
     await postgresPayablesBackend().notes.setPayable(tx, A, noteId, view.document.id, 'financeiro-revb');
@@ -143,7 +143,7 @@ describeWithDatabase('FIX-REV-B M2: devolução de compra de 2027 com a conta la
         VALUES ($1, $2, $3, 'produto', $4, $4, 10.00, 'dono', false, false)`, [id, A.tenantId, A.companyId, sku]);
     }
     await database.withTenantScope(A, (tx: DatabaseTransaction) => provisionFinanceDefaults(tx, A));
-    await sql(`INSERT INTO public.fin_bank_accounts (id, tenant_id, company_id, name, kind, opening_date, created_by) VALUES ($1, $2, $3, 'Banco SINTETICO', 'corrente', '2027-01-01', 'teste:revb')`,
+    await sql(`INSERT INTO public.fin_bank_accounts (id, tenant_id, company_id, name, kind, opening_date, created_by) VALUES ($1, $2, $3, 'Banco SINTETICO', 'corrente', '2027-03-01', 'teste:revb')`,
       [ids.account, A.tenantId, A.companyId]);
     ids.location = (await database.withTenantScope(A, (tx: DatabaseTransaction) => ledger.resolveDefaultSalesLocation(tx, A, 'teste', null))).id;
   }, 60_000);
@@ -201,7 +201,7 @@ describeWithDatabase('FIX-REV-B M2: devolução de compra de 2027 com a conta la
     const payable = await fiscalPayable(noteId);
     const receipt = await confirmedAndLinked(noteId);
     const [installment] = await sql<{ id: string }>('SELECT id::text AS id FROM public.fin_installments WHERE document_id = $1', [payable]);
-    await finance((service, tx) => service.settle(tx, actor, A, { installmentId: installment!.id, paidOn: '2027-02-10', bankAccountId: ids.account, method: 'pix', principalCents: 4_000, fineCents: 0,
+    await finance((service, tx) => service.settle(tx, actor, A, { installmentId: installment!.id, paidOn: '2027-04-10', bankAccountId: ids.account, method: 'pix', principalCents: 4_000, fineCents: 0,
       interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: key('baixa') }));
     expect(await giveBack(receipt)).toMatchObject({ abatedCents: 8_650, supplierCreditCents: 4_000, financeOutcome: 'misto' });
     expect(await openOf(payable)).toBe(0);
@@ -237,7 +237,7 @@ describeWithDatabase('FIX-REV-B M2: devolução de compra de 2027 com a conta la
     expect(await openOf(payable)).toBe(2_000);
     // O que o aviso manda fazer funciona: baixa do resto com desconto no valor inteiro (nenhum dinheiro sai da conta).
     const [installment] = await sql<{ id: string }>('SELECT id::text AS id FROM public.fin_installments WHERE document_id = $1', [payable]);
-    const { settlement } = await finance((service, tx) => service.settle(tx, actor, A, { installmentId: installment!.id, paidOn: '2027-02-10', bankAccountId: ids.account, method: 'pix',
+    const { settlement } = await finance((service, tx) => service.settle(tx, actor, A, { installmentId: installment!.id, paidOn: '2027-04-10', bankAccountId: ids.account, method: 'pix',
       principalCents: 2_000, fineCents: 0, interestCents: 0, discountCents: 2_000, source: 'manual', idempotencyKey: key('resto') }));
     expect([settlement.totalCents, await openOf(payable)]).toEqual([0, 0]);
   });
@@ -247,7 +247,7 @@ describeWithDatabase('FIX-REV-B M2: devolução de compra de 2027 com a conta la
     const payable = await otherPayable(noteId, 12_000);
     const receipt = await confirmedAndLinked(noteId);
     const [installment] = await sql<{ id: string }>('SELECT id::text AS id FROM public.fin_installments WHERE document_id = $1', [payable]);
-    await finance((service, tx) => service.settle(tx, actor, A, { installmentId: installment!.id, paidOn: '2027-02-10', bankAccountId: ids.account, method: 'pix', principalCents: 5_000, fineCents: 0,
+    await finance((service, tx) => service.settle(tx, actor, A, { installmentId: installment!.id, paidOn: '2027-04-10', bankAccountId: ids.account, method: 'pix', principalCents: 5_000, fineCents: 0,
       interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: key('baixa') }));
     const shown = await preview(receipt);
     expect(shown.finance).toMatchObject({ estimatedAbatementCents: 7_000, estimatedSupplierCreditCents: 3_000 });

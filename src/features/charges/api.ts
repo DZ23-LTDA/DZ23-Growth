@@ -7,6 +7,8 @@
  *   POST /api/finance/charges/:id/{refresh,cancel,reissue}          (E1)
  *   GET  /api/finance/installments/:id/dunning                      (E7)
  *   POST /api/finance/installments/:id/dunning/{pause,resume}       (E7, charges.edit)
+ *   GET  /api/finance/payment-notices/stopped, POST …/:chargeId/retry (REQ-F3-020, finance_receivables.approve)
+ *   POST /api/finance/refund-notices/:noticeId/retry                (REQ-F3-020, finance_receivables.approve)
  *   GET  /api/finance/unapplied-payments, POST …/:id/resolve        (E5, finance_receivables.approve)
  *   GET|POST /api/sales/contracts/:id/pix-mandate, POST /api/finance/pix-mandates/:id/cancel   (E6)
  *   GET  /api/finance/charges/availability                         (charges.view; só para avisar "aguardando credencial" antes)
@@ -205,6 +207,69 @@ export interface ResolveUnappliedBody {
 
 export async function resolveUnappliedPayment(id: string, body: ResolveUnappliedBody): Promise<UnappliedPayment> {
   return unwrap<{ unappliedPayment: UnappliedPayment }>(await api.post(`/api/finance/unapplied-payments/${enc(id)}/resolve`, body, { skipGlobalErrorHandler: true })).unappliedPayment;
+}
+
+/* ---------------------------------- avisos de pagamento sem baixa (REQ-F3-020) ---------------------------------- */
+
+export type StoppedNoticeReason = "sem_resposta" | "sem_conta" | "sem_credencial" | "nao_confirmado" | "falha";
+
+export interface StoppedNotice {
+  chargeId: string;
+  state: "parado" | "tentando";
+  reason: StoppedNoticeReason;
+  amountCents: number;
+  payerName: string | null;
+  description: string;
+  firstNoticeAt: string;
+  attempts: number;
+  nextCheckAt: string | null;
+}
+
+export interface NoticeRetryResult {
+  state: "pago" | "encerrado" | "parado" | "tentando";
+  reason: StoppedNoticeReason | null;
+}
+
+export type RefundNoticeReason = "sem_valor" | "em_processamento" | "valor_maior_que_o_pago" | "sem_resposta" | "sem_credencial" | "falha";
+
+/** Estorno que o provedor avisou e ainda não foi registrado. `amountCents` nulo = estorno parcial que veio sem o valor. */
+export interface RefundNotice {
+  id: string;
+  chargeId: string;
+  reason: RefundNoticeReason;
+  amountCents: number | null;
+  chargeAmountCents: number;
+  payerName: string | null;
+  description: string;
+  receivedAt: string;
+  attempts: number;
+  /** Passou do prazo sem o provedor dizer o valor: quem conferiu lá pode encerrar. Com `valor_maior_que_o_pago`, pode na hora. */
+  overdue: boolean;
+}
+
+export interface RefundRetryResult {
+  state: "registrado" | "pendente";
+  reason: RefundNoticeReason | null;
+}
+
+export interface StoppedNotices {
+  items: StoppedNotice[];
+  refunds: RefundNotice[];
+}
+
+export async function listStoppedNotices(): Promise<StoppedNotices> {
+  const data = unwrap<Partial<StoppedNotices>>(await api.get("/api/finance/payment-notices/stopped", { skipGlobalErrorHandler: true }));
+  return { items: Array.isArray(data?.items) ? data.items : [], refunds: Array.isArray(data?.refunds) ? data.refunds : [] };
+}
+
+/** Registra de novo um estorno avisado: só entra o que falta; pode ser repetido. `checked`: encerra o aviso sem valor de quem conferiu no provedor. */
+export async function retryRefund({ id, checked }: { id: string; checked?: true }): Promise<RefundRetryResult> {
+  return unwrap<RefundRetryResult>(await api.post(`/api/finance/refund-notices/${enc(id)}/retry`, checked ? { checked } : {}, { skipGlobalErrorHandler: true }));
+}
+
+/** Pergunta de novo ao provedor; não lança valor e pode ser repetido. */
+export async function retryNotice(chargeId: string): Promise<NoticeRetryResult> {
+  return unwrap<NoticeRetryResult>(await api.post(`/api/finance/payment-notices/${enc(chargeId)}/retry`, {}, { skipGlobalErrorHandler: true }));
 }
 
 /* ---------------------------------- Pix Automático (E6) ---------------------------------- */

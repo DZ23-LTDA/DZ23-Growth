@@ -23,7 +23,11 @@ import {
   IntegrationProviderRegistry,
 } from '../../integration-connections/index.js';
 import { StorageService } from '../../storage/index.js';
+import { userDisplayNameResolver } from '../../routes/audit-trail/audit-trail.handlers.js';
+import { DrizzleUserPersistenceClient } from '../../users/repositories/user.database-client.js';
+import { DrizzleUserRepository } from '../../users/repositories/user.persistence.js';
 import { FiscalBatchExportService } from './batch-export.service.js';
+import { postgresMarkedSales } from './marked-sales.js';
 import { postgresFiscalDeliveryBackend } from './delivery.repository.js';
 import { FiscalDeliveryService } from './delivery.service.js';
 
@@ -106,9 +110,10 @@ export function defaultFiscalDeliveryRuntime(ctx: FinanceJobContext): FiscalDeli
 
 export function defaultFiscalExportRuntime(ctx: FinanceJobContext): FiscalExportJobRuntime {
   const config = ConfigService.fromEnv();
+  const users = new DrizzleUserRepository(new DrizzleUserPersistenceClient(ctx.database));
   const exporter = new FiscalBatchExportService({
     backend: postgresFiscalDeliveryBackend(ctx.database), storage: new StorageService(config) as unknown as FiscalDeliveryStorage,
-    clock: { now: () => new Date(ctx.now.getTime()) }, logger: logger(ctx),
+    clock: { now: () => new Date(ctx.now.getTime()) }, logger: logger(ctx), markedSales: postgresMarkedSales(ctx.database, userDisplayNameResolver(users)),
   });
   return { exporter: exporter as unknown as FiscalBatchExportService<unknown>, ...systemAudit(ctx, FISCAL_EXPORT_JOB, 'sistema:exportacao-fiscal') };
 }

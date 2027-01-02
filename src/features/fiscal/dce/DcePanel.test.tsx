@@ -219,6 +219,15 @@ describe("DcePanel — declarações de conteúdo (F4-M8b)", () => {
     expect(within(dialog).queryByRole("button", { name: "Confirmar e emitir" })).toBeNull();
   });
 
+  it("R-27-25: DC-e que a trava não deixa sair mostra o aviso do servidor e não oferece emitir", async () => {
+    const notice = "Este documento (DC-e) não vai sair pelo DZ23: a data da operação é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    fake.dcePreview = makeDcePreview({ canEmit: false, warnings: [notice] });
+    renderFiscal(<DcePanel />);
+    const dialog = await openPreview();
+    expect(within(await within(dialog).findByRole("list", { name: "Avisos" })).getByText(notice)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Confirmar e emitir" })).toBeNull();
+  });
+
   it("prévia da DC-e mostra o resumo do servidor e manda o previewHash; documentos mascarados", async () => {
     renderFiscal(<DcePanel />);
     const dialog = await openPreview();

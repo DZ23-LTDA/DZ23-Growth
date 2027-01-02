@@ -1,3 +1,4 @@
+import type { CreditWithheldReason } from '../../../../shared/src/acquisition-credits.js';
 import type { NoteAmountDue, NoteAmountDueSource, ReformTreatment } from '../../../../shared/src/acquisition-reform.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 
@@ -61,6 +62,28 @@ export interface ReceiptLineInput {
   ipiCents: number;
   icmsStCents: number;
   lot?: ReceiptLot;
+  /** O imposto do item como está na nota de papel; só com os dados da nota (`ReceiptInvoiceInput`). */
+  invoiceTax?: ReceiptInvoiceLineTax;
+}
+
+/** O que a pessoa responde de cada item. `ownUse`: a compra é para uso da empresa, e não para revender ou produzir (sem crédito automático). */
+export interface ReceiptInvoiceLineTax {
+  icmsCents: number;
+  pisCofinsTaxed: boolean;
+  ownUse: boolean;
+}
+
+export type ReceiptInvoiceSupplier = 'normal' | 'simples' | 'mei';
+
+/** Os dados da nota de papel no recebimento feito à mão: a data decide a regra (PIS e Cofins acabam com a cobrança da CBS) e o tipo, o crédito. */
+export interface ReceiptInvoiceInput {
+  issuedOn: string;
+  supplierRegime: ReceiptInvoiceSupplier;
+}
+
+/** O imposto da nota na linha e o crédito que o servidor calculou (já fora do `costCents`). O ICMS é o destacado ou, do Simples, o crédito permitido. */
+export interface ReceiptLineInvoiceTax extends ReceiptInvoiceInput, ReceiptInvoiceLineTax {
+  credits: { icmsCents: number; pisCents: number; cofinsCents: number };
 }
 
 /** Despesas do cabeçalho do recebimento: só o que NÃO veio por item (rateadas pelo líquido de cada linha). */
@@ -98,8 +121,10 @@ export interface ReceiptLine {
    * linha, ADR-0007 §2.3) e `unitPriceCents` é só a referência (vProd ÷ quantidade, meio-par) para a divergência de preço.
    */
   xmlItemNumber?: number | null;
-  /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha, só na entrada por XML de nota emitida de 01/01/2027 em diante. */
+  /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha, só na entrada por XML de nota emitida desde o início da cobrança da CBS. */
   reform?: ReceiptLineReform;
+  /** Recebimento feito à mão com os dados da nota de papel (`receipt-credits.ts`). */
+  invoiceTax?: ReceiptLineInvoiceTax;
 }
 
 /**
@@ -121,8 +146,11 @@ export interface ReceiptLineReform {
   ibsCreditCents: number;
   creditStatus: 'a_confirmar' | 'sem_credito';
   payableCents: number;
-  /** `informado`: a pessoa informou o valor cobrado no recebimento feito à mão, sem a nota (FIX-F6-RISCO b; só `payableCents` tem valor). */
-  amountDueSource: Exclude<NoteAmountDueSource, 'vnf'> | 'informado';
+  /**
+   * `informado`: a pessoa informou o valor cobrado no recebimento feito à mão, sem a nota (FIX-F6-RISCO b). `digitado`: o valor da compra como
+   * digitado, guardado porque o custo do estoque saiu menor (crédito de imposto). Nos dois, só `payableCents` tem valor.
+   */
+  amountDueSource: Exclude<NoteAmountDueSource, 'vnf'> | 'informado' | 'digitado';
 }
 
 /**
@@ -152,10 +180,17 @@ export interface XmlReceiptDraft {
 }
 
 /**
- * FIX-F6-RISCO b (R-F6-46): o valor cobrado do recebimento feito à mão de 01/01/2027 em diante, em que a CBS e o IBS são cobrados por fora
+ * FIX-F6-RISCO b (R-F6-46): o valor cobrado do recebimento feito à mão desde o início da cobrança da CBS, em que a CBS e o IBS são cobrados por fora
  * e o custo digitado não os contém. Sem ele, a conta sai pelo custo e fica marcada como "não informado". Ausente = não se aplica.
  */
 export type ReceiptChargedAmount = { status: 'nao_informado'; message?: string } | { status: 'informado'; chargedCents?: number };
+
+/** O crédito de imposto do recebimento feito à mão, para quem vê custo. Ausente = o regime não tem crédito. */
+export type ReceiptAcquisitionCredit = { status: 'calculado' | 'nao_informado' | 'sem_credito'; message: string;
+  /** O regime credita PIS e Cofins: a nota emitida antes deste dia (o fim deles) pede a situação de cada item. Ausente = não perguntar. */
+  asksPisCofinsBefore?: string;
+  /** Itens que ficaram sem um crédito que a compra comum daria (produto com imposto pago na fábrica, sem NCM, uso da empresa), com o que conferir. */
+  items?: Array<{ lineId: string; reason: CreditWithheldReason; message: string }> };
 
 export interface Receipt {
   id: string;
@@ -237,6 +272,8 @@ export interface ReceiptPreview {
   costVisible: boolean;
   /** FIX-F6-RISCO b: só no recebimento feito à mão, sem nota, de 2027 em diante: falta informar o valor cobrado. Fora do hash. */
   chargedAmount?: ReceiptChargedAmount;
+  /** Recebimento feito à mão em aberto: o que aconteceu com o crédito de imposto. Fora do hash. */
+  acquisitionCredit?: ReceiptAcquisitionCredit;
   /** Divergências que precisam de aceite (purchases.approve) antes do confirm. */
   pendingDivergenceIds: string[];
   canAcceptDivergences: boolean;

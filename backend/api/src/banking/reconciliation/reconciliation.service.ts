@@ -105,6 +105,8 @@ export interface CreateTitleInput {
 }
 
 type WriteOptions = { auto: boolean; ruleId: string | null; confidence: number };
+const LINE_TREATED_NOTE = 'A linha do extrato já foi tratada na conciliação.';
+const LINE_UNDONE_NOTE = 'A conciliação da linha do extrato foi desfeita.';
 const MANUAL: WriteOptions = { auto: false, ruleId: null, confidence: 100 };
 
 const ID_INFO = { reconciliation: 'dz23:fin-reconciliation:v1', pair: 'dz23:fin-reconciliation-pair:v1', rule: 'dz23:fin-reconciliation-rule:v1' } as const;
@@ -189,11 +191,9 @@ export class ReconciliationService<Tx = unknown> {
       const ids = [...new Set(transactionIds.filter(isReconciliationUuid).map(lower))].slice(0, 500);
       const lines = (await this.deps.store.lockTransactions(tx, scope, ids, { lock: false })).filter((line) => accountVisibleTo(visibility, line.bankAccountId));
       const rules = await this.deps.store.listRules(tx, scope, { active: true });
-      const result: SuggestionMap = new Map();
-      for (const line of lines) {
-        result.set(line.id, line.status === 'pendente' ? suggest(line, await this.candidates(tx, scope, visibility, line), rules) : []);
-      }
-      return result;
+      const pending = lines.filter((line) => line.status === 'pendente');
+      const candidates = await this.candidatesOf(tx, scope, visibility, pending);
+      return new Map(lines.map((line) => [line.id, line.status === 'pendente' ? suggest(line, candidates.get(line.id)!, rules) : []]));
     });
   }
 
@@ -300,6 +300,12 @@ export class ReconciliationService<Tx = unknown> {
           }
         }
         for (const row of active) await this.deps.store.setTransactionStatus(inner, scope, row.bankTransactionId, 'pendente', actor.actorId);
+        // R27 DIN-1: a linha de mês fechado que tinha pendência volta para a lista de conferência; com o mês reaberto, é uma linha comum.
+        const closed = await this.deps.ledgerRepository.closedThrough(inner, scope);
+        for (const line of lines) {
+          if (closed === null || line.postedOn > closed || !active.some((row) => row.bankTransactionId === line.id)) continue;
+          await this.deps.ledger.reopenStatementLine(inner, ledgerActor, scope, line.id, LINE_UNDONE_NOTE);
+        }
         // F3-AE: desfazer é um evento novo ligado à conciliação confirmada (nunca a edita). Conciliação de
         // antes da 001770 ganha o evento confirmado que faltou (autor 'migration') antes do desfazer.
         for (const row of active) {
@@ -376,6 +382,13 @@ export class ReconciliationService<Tx = unknown> {
     if (candidates.settlements.length > 0) return false;
     const direction = directionOfAmount(line.amountCents);
     const amount = Math.abs(line.amountCents);
+    // R27 DIN-1: linha de mês fechado não é lançada sozinha: vira pendência de quem criou a regra e continua no extrato para conferir.
+    const closed = await this.deps.ledgerRepository.closedThrough(tx, scope);
+    if (closed !== null && line.postedOn <= closed) {
+      await this.deps.ledgerRepository.insertLateFact(tx, scope, { source: 'conciliacao', subjectKind: 'linha_extrato', subjectId: line.id, documentId: null, factDate: line.postedOn,
+        postedOn: null, direction, amountCents: amount, ownerId: rule.createdBy, createdBy: actor.actorId });
+      return false;
+    }
     const exact = candidates.installments.filter((row) => row.direction === direction && row.openCents === amount);
     const options: WriteOptions = { auto: true, ruleId: rule.id, confidence: 95 };
     const key = `auto:${line.id}:${await this.deps.store.countReconciliations(tx, scope, line.id)}`;
@@ -619,19 +632,23 @@ export class ReconciliationService<Tx = unknown> {
   }
 
   private async candidates(tx: Tx, scope: FinanceScope, visibility: ReconciliationVisibility, line: BankTransactionView): Promise<Candidates> {
-    const direction = directionOfAmount(line.amountCents);
-    const amount = Math.abs(line.amountCents);
-    const window = existingSettlementWindow(line.postedOn);
-    const settlements = (await this.deps.store.settlementLookup(tx, scope, { bankAccountId: line.bankAccountId, totalCents: amount, from: window.from, to: window.to }))
-      .filter((row) => row.kind === 'baixa' && !row.reversed && !row.linked && titleVisibleTo(visibility, row.direction, row));
-    const installments = (await this.deps.store.installmentCandidates(tx, scope, { direction, maxOpenCents: amount, dueFrom: shiftDays(line.postedOn, -120),
-      dueTo: shiftDays(line.postedOn, 60), around: line.postedOn, partyDocument: line.counterpartyDocument }))
-      .filter((row) => titleVisibleTo(visibility, row.direction, row));
-    const transfers = (await this.deps.store.transferCandidates(tx, scope, { excludeBankAccountId: line.bankAccountId, postedOn: line.postedOn, amountCents: -line.amountCents }))
-      .filter((row) => accountVisibleTo(visibility, row.bankAccountId));
-    const candidates: Candidates = { settlements, installments, transfers };
-    if (line.twinId) candidates.twin = { id: line.twinId, reconciled: await this.deps.store.hasActiveMoneyReconciliation(tx, scope, line.twinId) };
-    return candidates;
+    return (await this.candidatesOf(tx, scope, visibility, [line])).get(line.id)!;
+  }
+
+  /** Os candidatos de várias linhas do extrato, com as mesmas consultas de uma só. */
+  private async candidatesOf(tx: Tx, scope: FinanceScope, visibility: ReconciliationVisibility, lines: readonly BankTransactionView[]): Promise<Map<string, Candidates>> {
+    const { store } = this.deps;
+    const settlements = await store.settlementLookups(tx, scope, lines.map((line) => ({ bankAccountId: line.bankAccountId, totalCents: Math.abs(line.amountCents), ...existingSettlementWindow(line.postedOn) })));
+    const installments = await store.installmentLookups(tx, scope, lines.map((line) => ({ direction: directionOfAmount(line.amountCents), maxOpenCents: Math.abs(line.amountCents),
+      dueFrom: shiftDays(line.postedOn, -120), dueTo: shiftDays(line.postedOn, 60), around: line.postedOn, partyDocument: line.counterpartyDocument })));
+    const transfers = await store.transferLookups(tx, scope, lines.map((line) => ({ excludeBankAccountId: line.bankAccountId, postedOn: line.postedOn, amountCents: -line.amountCents })));
+    const reconciledTwins = await store.withActiveMoneyReconciliation(tx, scope, lines.flatMap((line) => (line.twinId ? [line.twinId] : [])));
+    return new Map(lines.map((line, index) => [line.id, {
+      settlements: settlements[index]!.filter((row) => row.kind === 'baixa' && !row.reversed && !row.linked && titleVisibleTo(visibility, row.direction, row)),
+      installments: installments[index]!.filter((row) => titleVisibleTo(visibility, row.direction, row)),
+      transfers: transfers[index]!.filter((row) => accountVisibleTo(visibility, row.bankAccountId)),
+      ...(line.twinId ? { twin: { id: line.twinId, reconciled: reconciledTwins.has(line.twinId) } } : {}),
+    }]));
   }
 
   /** FIX-F6-RISCO: a linha e a irmã dela travadas juntas (ordem do id). Uma depois da outra, as duas irmãs ao mesmo tempo se cruzavam. */
@@ -708,7 +725,8 @@ export class ReconciliationService<Tx = unknown> {
   }
 
   private ledgerActor(actor: ReconciliationActor): FinanceActor {
-    return { actorId: actor.actorId, access: actor.access, via: 'conciliacao' };
+    // R27 DIN-1: o dinheiro já passou no banco. Linha de mês fechado confirmada por pessoa entra no dia aberto, com pendência.
+    return { actorId: actor.actorId, access: actor.access, via: 'conciliacao', lateFacts: 'data_aberta' };
   }
 
   private write(tx: Tx, actor: ReconciliationActor, scope: FinanceScope, plan: WritePlan): Promise<ReconciliationView> {
@@ -727,6 +745,10 @@ export class ReconciliationService<Tx = unknown> {
         await this.deps.store.insertReconciliation(inner, scope, plan.row, plan.items);
         await this.deps.store.setTransactionStatus(inner, scope, plan.line.id, plan.status, actor.actorId);
         await plan.after?.();
+        // R27 DIN-1: a linha foi tratada; se o lançamento caiu em mês fechado, a pendência que fica é a dele.
+        for (const treated of [plan.line, ...(plan.counterpart ? [plan.counterpart] : [])]) {
+          await this.deps.ledger.resolvePending(inner, this.ledgerActor(actor), scope, { subjectKind: 'linha_extrato', subjectId: treated.id }, LINE_TREATED_NOTE);
+        }
         await this.audit(inner, actor, scope, { action: plan.action, resource: 'fin_reconciliations', recordId: plan.row.id, summary: plan.summary.slice(0, 500),
           after: { kind: plan.row.kind, auto: plan.row.auto, ruleId: plan.row.ruleId, bankTransactionId: plan.line.id, bankAccountId: plan.line.bankAccountId,
             postedOn: plan.line.postedOn, amountCents: plan.line.amountCents, items: plan.items, note: plan.row.note, ...(plan.auditAfter ?? {}) } });

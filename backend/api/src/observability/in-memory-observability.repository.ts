@@ -1,5 +1,6 @@
 import type { ObservabilityRepository } from './observability.repository.js';
 import type { ObservabilityAuditEvent, ObservabilityIncident, ObservabilityIntegration, ObservabilityIntegrationAuditEvent, ObservabilityMetricsSnapshot, ObservabilityScope } from './observability.types.js';
+import type { RowWindow } from '../core/list-page.js';
 
 export class InMemoryObservabilityRepository implements ObservabilityRepository {
   readonly incidents: ObservabilityIncident[] = [];
@@ -8,8 +9,8 @@ export class InMemoryObservabilityRepository implements ObservabilityRepository 
   readonly integrationAudit: ObservabilityIntegrationAuditEvent[] = [];
   readonly metrics: ObservabilityMetricsSnapshot[] = [];
 
-  async listIncidents(scope: ObservabilityScope): Promise<ObservabilityIncident[]> {
-    return this.incidents.filter((item) => sameScope(item, scope)).map(copyIncident);
+  async listIncidents(scope: ObservabilityScope, window?: RowWindow): Promise<ObservabilityIncident[]> {
+    return this.incidents.filter((item) => sameScope(item, scope)).slice(window?.offset ?? 0, window ? window.offset + window.limit : undefined).map(copyIncident);
   }
 
   async openIncident(input: { incident: ObservabilityIncident; audit: ObservabilityAuditEvent }): Promise<ObservabilityIncident> {

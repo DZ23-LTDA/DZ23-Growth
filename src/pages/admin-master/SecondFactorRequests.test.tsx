@@ -48,6 +48,34 @@ describe("pedidos sobre a verificação em duas etapas", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("mostra que alguém impediu a conclusão e destaca o pedido antigo; no pedido comum e recente, nenhum dos dois", async () => {
+    const recent = new Date(Date.now() - 86_400_000).toISOString();
+    repo.listSecondFactorRequests.mockResolvedValue([
+      { ...request, createdAt: new Date(Date.now() - 31 * 86_400_000).toISOString(), contestedAt: "2026-12-26T15:00:00.000Z" },
+      { ...request, id: "pedido-2", name: "Bia", createdAt: recent },
+    ]);
+    show();
+    const [old, fresh] = await screen.findAllByRole("listitem");
+    expect(old).toHaveTextContent(/impediu que concluísse sozinho em 26\/12\/2026/u);
+    expect(old).toHaveTextContent(/Pedido antigo: confirme se a pessoa ainda precisa/u);
+    expect(fresh).not.toHaveTextContent(/impediu|Pedido antigo/u);
+  });
+
+  it("recusar sem conferir diz que um pedido novo ainda pode concluir sozinho em 72 horas e como impedir", async () => {
+    const actor = userEvent.setup();
+    show();
+    await actor.click(await screen.findByRole("button", { name: "Recusar" }));
+    const option = within(await screen.findByRole("dialog")).getByRole("radio", { name: /Não consegui conferir/u });
+    expect(option).toHaveAccessibleDescription(/pedir de novo.*concluir sozinho depois de 72 horas.*Se desconfia, escolha a opção de baixo/u);
+  });
+
+  it("antes de desligar, lembra de confirmar que só a pessoa abre o e-mail", async () => {
+    const actor = userEvent.setup();
+    show();
+    await actor.click(await screen.findByRole("button", { name: "Desligar verificação" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/confirme, por telefone ou pessoalmente, que só ela abre .*@.*quem abre esse e-mail cria a senha nova/iu);
+  });
+
   it("recusar também pede o motivo; a lista é lida de novo e, sem pedido, nada aparece", async () => {
     const actor = userEvent.setup();
     const { container } = show();

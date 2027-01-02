@@ -1,8 +1,10 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import { expectNoAxeViolations } from "@/test/axe";
+import { fakeServer } from "@/test/fake-account-server";
+import { useAuthStore } from "@/stores/authStore";
 import { SecurityTotpCard } from "./SecurityTotpCard";
 
 /*
@@ -32,6 +34,7 @@ describe("SecurityTotpCard", () => {
   beforeEach(() => {
     for (const mock of [statusMock, setupMock, confirmMock, disableMock, toastSuccess, toastError]) mock.mockReset();
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it("mostra carregando e depois o estado desligado com o botão de ligar", async () => {
     statusMock.mockResolvedValue({ enabled: false, pendingSetup: false, recoveryCodesRemaining: 0 });
@@ -69,6 +72,34 @@ describe("SecurityTotpCard", () => {
     expect(screen.queryByRole("list", { name: "Códigos de recuperação" })).not.toBeInTheDocument();
     expect(screen.queryByText(recoveryCodes[0]!)).not.toBeInTheDocument();
     expect(screen.getByText(/ligada/i)).toBeInTheDocument();
+  });
+
+  it("ligar atualiza a situação da conta na sessão; na tela de ativação, só depois de guardar os códigos", async () => {
+    const server = fakeServer({ "GET /api/auth/me": { data: { secondFactor: { required: true, status: "protected", dueAt: null } } } });
+    const actor = userEvent.setup();
+    const turnOn = async (gate: boolean, onEnabled: () => void) => {
+      useAuthStore.getState().setSession({ secondFactor: { required: true, status: "grace", dueAt: "2027-01-08T15:00:00.000Z" } });
+      statusMock.mockResolvedValue({ enabled: false, pendingSetup: false, recoveryCodesRemaining: 0 });
+      setupMock.mockResolvedValue({ otpauthUrl });
+      confirmMock.mockResolvedValue({ recoveryCodes });
+      const { unmount } = render(<SecurityTotpCard gate={gate} onEnabled={onEnabled} />);
+      await actor.click(await screen.findByRole("button", { name: "Ligar verificação em duas etapas" }));
+      await actor.type(await screen.findByLabelText("Senha atual"), "minha-senha-atual");
+      await actor.click(screen.getByRole("button", { name: "Continuar" }));
+      await actor.type(await screen.findByLabelText("Código do aplicativo"), "287082");
+      await actor.click(screen.getByRole("button", { name: "Confirmar e ligar" }));
+      await screen.findByRole("list", { name: "Códigos de recuperação" });
+      return unmount;
+    };
+    const activated = vi.fn();
+    const leave = await turnOn(true, activated);
+    expect(server.sent("GET /api/auth/me")).toHaveLength(0);
+    await actor.click(screen.getByRole("button", { name: "Já guardei os códigos" }));
+    expect(activated).toHaveBeenCalledOnce();
+    leave();
+
+    await turnOn(false, activated);
+    await waitFor(() => expect(useAuthStore.getState().secondFactor?.status).toBe("protected"));
   });
 
   it("código errado na confirmação mostra a mensagem e mantém o formulário", async () => {

@@ -73,25 +73,18 @@ export type AuditActorNameResolver = (actorIds: readonly string[]) => Promise<Re
 
 /**
  * F1-D3: nome a partir do usuário (perfil → nome de exibição). Nunca o e-mail nem outro dado.
- * Erro ao ler um usuário vira "sem nome" (a trilha continua legível).
+ * As pessoas são lidas juntas; erro na leitura vira "sem nome" (a trilha continua legível).
  */
 export function userDisplayNameResolver(
-  users: { getUserById(userId: string): Promise<{ profile?: { displayName?: string | null } | null } | undefined> } | undefined,
+  users: { getUsersByIds(userIds: readonly string[]): Promise<ReadonlyMap<string, { profile?: { displayName?: string | null } | null }>> } | undefined,
 ): AuditActorNameResolver {
   return async (actorIds) => {
-    const names = new Map<string, string | null>();
-    await Promise.all([...new Set(actorIds)].map(async (actorId) => {
-      if (!users || !actorId || actorId === 'system') {
-        names.set(actorId, null);
-        return;
-      }
-      try {
-        const name = (await users.getUserById(actorId))?.profile?.displayName?.trim();
-        names.set(actorId, name ? name.slice(0, 120) : null);
-      } catch {
-        names.set(actorId, null);
-      }
-    }));
+    const names = new Map<string, string | null>([...new Set(actorIds)].map((actorId) => [actorId, null]));
+    const people = [...names.keys()].filter((actorId) => actorId && actorId !== 'system');
+    if (!users || people.length === 0) return names;
+    for (const [actorId, user] of await users.getUsersByIds(people).catch(() => new Map<string, never>())) {
+      names.set(actorId, user.profile?.displayName?.trim().slice(0, 120) || null);
+    }
     return names;
   };
 }

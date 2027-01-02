@@ -1,3 +1,4 @@
+import { pagePath, readAllPages } from "@/lib/all-pages";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/stores/authStore";
 import type { InboxMessage, InboxThread } from "@/stores/inboxStore";
@@ -5,6 +6,7 @@ import type { InboxMessage, InboxThread } from "@/stores/inboxStore";
 interface Envelope<T> {
   data: T;
 }
+type PagedEnvelope<T> = Envelope<T[]> & { meta?: { hasMore?: boolean } };
 type CanonicalMessage = {
   id: string;
   direction: "inbound" | "outbound" | "internal";
@@ -160,12 +162,8 @@ const thread = (value: CanonicalConversation): InboxThread => ({
 
 export const InboxApiClient = {
   async listThreads() {
-    return (
-      await api.get<Envelope<CanonicalConversation[]>>(
-        `/api/inbox/conversations${companyQuery()}`,
-        options,
-      )
-    ).data.map(thread);
+    const path = `/api/inbox/conversations${companyQuery()}`;
+    return (await readAllPages((page) => api.get<PagedEnvelope<CanonicalConversation>>(pagePath(path, page), options))).map(thread);
   },
   async listQueues() {
     return (

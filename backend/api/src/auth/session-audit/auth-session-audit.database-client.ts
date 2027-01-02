@@ -1,10 +1,11 @@
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 import { authSessionAuditEvents } from './auth-session-audit.schema.js';
 
 import type { DatabaseService } from '../../database/index.js';
 import type { AuthSessionAuditRow } from './auth-session-audit.schema.js';
+import type { RecentUserEvents } from './auth-session-audit.types.js';
 import type {
   AuthSessionAuditPersistenceClient,
   AuthSessionAuditPersistenceRecordInput,
@@ -13,6 +14,7 @@ import type {
 
 type WhereExecutor<TRow> = {
   execute(): Promise<TRow[]>;
+  orderBy(...columns: unknown[]): { limit(count: number): { execute(): Promise<TRow[]> } };
 };
 
 type SelectFromBuilder<TRow> = {
@@ -80,12 +82,20 @@ export class DrizzleAuthSessionAuditPersistenceClient implements AuthSessionAudi
     return rows.map(eventFromRow);
   }
 
-  async listByUser(userId: string): Promise<AuthSessionAuditPersistenceRow[]> {
-    const rows = await this.database.withAuthSessionAuditScope({ userId }, async (transaction) => (transaction as unknown as DrizzleAuthSessionAuditClient)
-      .select()
-      .from(authSessionAuditEvents)
-      .where(eq(authSessionAuditEvents.userId, userId))
-      .execute());
+  async listByUser(userId: string, recent?: RecentUserEvents): Promise<AuthSessionAuditPersistenceRow[]> {
+    const rows = await this.database.withAuthSessionAuditScope({ userId }, async (transaction) => {
+      const events = (transaction as unknown as DrizzleAuthSessionAuditClient).select().from(authSessionAuditEvents);
+      if (!recent) return events.where(eq(authSessionAuditEvents.userId, userId)).execute();
+      return events
+        .where(and(
+          eq(authSessionAuditEvents.userId, userId),
+          or(isNull(authSessionAuditEvents.tenantId), eq(authSessionAuditEvents.tenantId, recent.tenantId)),
+          inArray(authSessionAuditEvents.action, [...recent.actions]),
+        ))
+        .orderBy(desc(authSessionAuditEvents.createdAt), desc(authSessionAuditEvents.id))
+        .limit(recent.limit)
+        .execute();
+    });
 
     return rows.map(eventFromRow);
   }
