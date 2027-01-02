@@ -22,6 +22,8 @@ import {
   handlePlatformServices,
   handlePlatformHealth,
   handlePlatformSettings,
+  handlePlatformStoppedWork,
+  handlePlatformStoppedWorkRetry,
   handlePlatformTenants,
   handlePlatformUnknownRefunds,
   handlePlatformUnreleasedPayments,
@@ -33,6 +35,7 @@ import { requirePlatformAdmin } from '../routes/platform/platform.handlers.js';
 import { secondFactorRequestListSchema, secondFactorResolveSchema } from './second-factor-request.schemas.js';
 import { closeUnreleasedPaymentSchema, unreleasedPaymentsListSchema } from './unreleased-payments.schemas.js';
 import { closeUnknownRefundSchema, unknownRefundsListSchema } from './unknown-refunds.schemas.js';
+import { stoppedWorkListSchema, stoppedWorkRetrySchema } from './stopped-work.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -92,6 +95,16 @@ export async function registerPublicPlatformRoutes(
     '/api/platform/unknown-refunds/:id/close',
     { config: rateLimitConfig(config), schema: closeUnknownRefundSchema, preValidation: async (request) => requirePlatformAdmin(request) },
     async (request) => handlePlatformCloseUnknownRefund(request, app),
+  );
+  app.get(
+    '/api/platform/stopped',
+    { schema: stoppedWorkListSchema, preValidation: async (request) => requirePlatformAdmin(request) },
+    async (request) => handlePlatformStoppedWork(request, app),
+  );
+  app.post(
+    '/api/platform/stopped/:queue/:id/retry',
+    { config: rateLimitConfig(config), schema: stoppedWorkRetrySchema, preValidation: async (request) => requirePlatformAdmin(request) },
+    async (request) => handlePlatformStoppedWorkRetry(request, app),
   );
   app.get('/api/platform/services', async (request) => handlePlatformServices(request, app));
   app.get('/api/platform/health', async (request) => handlePlatformHealth(request, app));

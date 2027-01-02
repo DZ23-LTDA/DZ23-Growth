@@ -264,6 +264,17 @@ export function withSaleTaxes(scope: { tenantId: string; companyId: string }, fr
   return { added, ...totals, rows: [...rows.filter((row) => row.month >= from), ...Object.entries(added).map(([month, cents]): DreAggregateRow => ({ categoryId, month, amountCents: -cents, dreGroup: 'deducoes' }))] };
 }
 
+/**
+ * A empresa paga ao fornecedor a CBS e o IBS que vai recuperar: saem da despesa (o custo do produto já está sem eles) e vão para os tributos fora do
+ * resultado, abatendo o que ela cobrou dos clientes.
+ */
+export function withReformCredits(scope: { tenantId: string; companyId: string }, from: string, rows: readonly DreAggregateRow[], credits: DreTaxFacts['reformCredits'] = []): { rows: readonly DreAggregateRow[]; reformCreditCents: number } {
+  const period = credits.filter((credit) => credit.month >= from);
+  const recoverable = financeSystemCategoryId(scope, 'cbs_ibs_recolhidos');
+  return { reformCreditCents: sumCents(period.map((credit) => credit.cents)), rows: [...rows, ...period.flatMap(({ month, cents, categoryId, dreGroup }): DreAggregateRow[] => [
+    { categoryId, month, amountCents: cents, dreGroup }, { categoryId: recoverable, month, amountCents: -cents, dreGroup: 'tributos_cobrados' }])] };
+}
+
 export function buildDreReport(input: BuildDreReportInput): DreReport {
   const months = dreMonths(input.from, input.to);
   const parts: Array<{ lines: readonly DreLineDraft[]; months: string[] }> = [];

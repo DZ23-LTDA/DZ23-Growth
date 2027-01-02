@@ -1,15 +1,17 @@
 import { sql } from 'drizzle-orm';
 
-import { heldAmong, holdReached, lockLegalHolds, lockPeopleForErase, reachItems } from './legal-hold-reach.js';
+import { withoutLock } from '../../database/index.js';
+import { heldAmong, holdReached, keepLegalHolds, lockLegalHolds, lockPeopleForErase, reachItems } from './legal-hold-reach.js';
 
 import type { FastifyInstance } from 'fastify';
-import type { DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseTransaction, WhileLocked } from '../../database/index.js';
 import type { SubjectScope } from './subject-requests.types.js';
 
 /*
  * R-SEG-19: a exclusão que não tem volta (conversa, arquivo, anexo, foto) confere antes se há processo aberto ligado ao que vai sair.
- * A conferência vale até o fim da transação (`lockLegalHolds`): por isso a exclusão roda dentro dela. Processo registrado ao mesmo tempo
- * é visto ou espera a exclusão acabar.
+ * A conferência vale até o fim da transação (`lockLegalHolds`): a exclusão no banco roda dentro dela. Arquivo e memória saem por um terceiro,
+ * que não pode ser chamado com transação aberta: a trava passa para a conexão (`keepLegalHolds`) e só é solta quando eles saíram. Nos dois
+ * casos, processo registrado ao mesmo tempo é visto ou espera a exclusão acabar.
  */
 
 /** Não diz que existe processo a quem só atende: ele pode correr em segredo. */
@@ -49,13 +51,17 @@ export async function assertNotUnderLegalHold(tx: DatabaseTransaction, scope: Su
 type Backends = Pick<FastifyInstance, 'database' | 'config'>;
 
 /**
- * Confere e apaga na mesma transação. Sem banco fora de produção não há processo a conferir; em produção, banco fora do ar é erro e nada
+ * Confere numa transação e apaga depois dela, com a trava do processo na mão até o arquivo sair: registro de processo no meio espera. Sem banco fora de produção não há processo a conferir; em produção, banco fora do ar é erro e nada
  * é apagado.
  */
-async function eraseUnlessHeld<T>({ database, config }: Backends, scope: SubjectScope, check: (tx: DatabaseTransaction) => Promise<void>, erase: () => Promise<T>): Promise<T> {
+async function eraseUnlessHeld<T>({ database, config }: Backends, scope: SubjectScope, check: (tx: DatabaseTransaction) => Promise<void>, erase: (whileLocked: WhileLocked) => Promise<T>): Promise<T> {
   const connected = await database.health().then((health) => health.status === 'connected').catch(() => false);
-  if (!connected && config.get('NODE_ENV') !== 'production') return erase();
-  return database.withTenantScope(scope, async (tx) => { await check(tx); return erase(); });
+  if (!connected && config.get('NODE_ENV') !== 'production') return erase(withoutLock);
+  return database.withTenantScopeThen(scope, async (tx, hold) => {
+    await check(tx);
+    await lockLegalHolds(tx, scope);
+    await keepLegalHolds(hold, scope);
+  }, (_checked, whileLocked) => erase(whileLocked));
 }
 
 /** O que a edição não pode soltar de uma conversa: a mensagem que ela tira e o vínculo com a pessoa. */
@@ -91,7 +97,7 @@ export async function erasedByRequest({ database, config }: Backends, scope: Sub
 }
 
 /** Apaga um arquivo, que pode ser de uma conversa. */
-export async function eraseAssetUnlessHeld<T>(app: Backends, scope: SubjectScope, assetId: string, erase: () => Promise<T>): Promise<T> {
+export async function eraseAssetUnlessHeld<T>(app: Backends, scope: SubjectScope, assetId: string, erase: (whileLocked: WhileLocked) => Promise<T>): Promise<T> {
   return eraseUnlessHeld(app, scope, async (tx) => {
     const conversationIds = (await tx.execute(sql`SELECT DISTINCT conversation_id::text AS id FROM public.inbox_messages
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND media_asset_id = ${assetId}::uuid`)).rows.map((row) => String(row.id));
@@ -102,7 +108,7 @@ export async function eraseAssetUnlessHeld<T>(app: Backends, scope: SubjectScope
 }
 
 /** Apaga um documento da empresa. Ele não diz de quem é: qualquer processo aberto na empresa o segura. */
-export async function eraseDocumentUnlessHeld<T>(app: Backends, scope: SubjectScope, erase: () => Promise<T>): Promise<T> {
+export async function eraseDocumentUnlessHeld<T>(app: Backends, scope: SubjectScope, erase: (whileLocked: WhileLocked) => Promise<T>): Promise<T> {
   return eraseUnlessHeld(app, scope, async (tx) => {
     await lockLegalHolds(tx, scope);
     if (await companyHasLegalHold(tx, scope)) throw new LegalHoldError('Este documento precisa ficar guardado agora por exigência legal, então nada foi apagado. Fale com quem administra a empresa.');

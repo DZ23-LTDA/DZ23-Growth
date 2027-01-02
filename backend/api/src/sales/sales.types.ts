@@ -110,6 +110,8 @@ export type SalesSettingsPatch = Partial<Omit<SalesSettings, 'quoteFooter'>> & {
 export interface SalesRepository<Tx = DatabaseTransaction> {
   create(tx: Tx, scope: SalesScope, draft: SalesDocumentDraft, actorId: string): Promise<SalesDocument>;
   get(scope: SalesScope, id: string, tx?: Tx): Promise<SalesDocument | null>;
+  /** Os documentos pedidos que existem, pelo id, com o número de consultas de um só (listas que mostram itens). */
+  getMany(scope: SalesScope, ids: readonly string[], tx?: Tx): Promise<Map<string, SalesDocument>>;
   /** Lê travando a linha (`FOR UPDATE`) até o fim da transação: conversão e mudança de estado. */
   lock(tx: Tx, scope: SalesScope, id: string): Promise<SalesDocument | null>;
   /** Documento ativo (não cancelado) gerado a partir de `sourceDocumentId` com o tipo informado. */

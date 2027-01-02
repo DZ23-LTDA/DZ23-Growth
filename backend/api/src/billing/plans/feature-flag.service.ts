@@ -170,12 +170,35 @@ export class FeatureFlagService {
    * empresa. Empresa adicional usa o plano do grupo (DEC-67). Fora de rota HTTP (robô, agenda), use requireFeature.
    */
   async requireModuleFeature(input: FeatureCheckInput): Promise<void> {
-    const featureKey = sanitizeFeatureKey(input.featureKey);
-    const license = await this.licenses.evaluateWriteAccess(input);
-    const denied = license.allowed
-      ? await this.checkLicensedFeature(input, featureKey, license).then((result) => (result.allowed ? undefined : result.reasonCode))
-      : (await this.findOverride(input.tenantId, input.companyId, featureKey))?.enabled === false ? 'BILLING_FEATURE_OVERRIDE_DISABLED' : undefined;
-    if (denied) throw new BillingFeatureError(denied, 'Este recurso não está liberado no seu plano.', 403);
+    await this.moduleFeatures(input)(input.featureKey);
+  }
+
+  /**
+   * A mesma conferência para vários recursos de UM pedido: licença, liberações e plano lidos uma vez, e cada recurso com uma linha só na
+   * trilha. Nunca guardar entre pedidos: o estorno e a troca de plano valem no pedido seguinte.
+   */
+  moduleFeatures(input: Omit<FeatureCheckInput, 'featureKey'>): (featureKey: string) => Promise<void> {
+    const load = async () => {
+      const license = await this.licenses.evaluateWriteAccess(input);
+      const overrides = await this.repository.listFeatures(input.tenantId, input.companyId);
+      return { license, overrides, planFeatures: license.allowed ? await this.planFeaturesForLicense(license) : [] };
+    };
+    let loaded: ReturnType<typeof load> | undefined;
+    const check = async (featureKey: string): Promise<string | undefined> => {
+      loaded ??= load();
+      const { license, overrides, planFeatures } = await loaded;
+      if (!license.allowed) return overrideOf(overrides, input.companyId, featureKey)?.enabled === false ? 'BILLING_FEATURE_OVERRIDE_DISABLED' : undefined;
+      const result = await this.evaluateLoadedFeature(input, featureKey, license, overrides, planFeatures);
+      return result.allowed ? undefined : result.reasonCode;
+    };
+    const decided = new Map<string, Promise<string | undefined>>();
+    return async (key) => {
+      const featureKey = sanitizeFeatureKey(key);
+      const decision = decided.get(featureKey) ?? check(featureKey);
+      decided.set(featureKey, decision);
+      const denied = await decision;
+      if (denied) throw new BillingFeatureError(denied, 'Este recurso não está liberado no seu plano.', 403);
+    };
   }
 
   async getPlanLimits(input: {
@@ -216,9 +239,7 @@ export class FeatureFlagService {
     companyId: string,
     featureKey: string,
   ): Promise<FeatureFlag | undefined> {
-    const overrides = await this.repository.listFeatures(tenantId, companyId);
-    return overrides.find((flag) => flag.featureKey === featureKey && flag.companyId === companyId)
-      ?? overrides.find((flag) => flag.featureKey === featureKey && !flag.companyId);
+    return overrideOf(await this.repository.listFeatures(tenantId, companyId), companyId, featureKey);
   }
 
   private async evaluateLoadedFeature(
@@ -264,8 +285,7 @@ export class FeatureFlagService {
       };
     }
 
-    const override = overrides.find((flag) => flag.featureKey === featureKey && flag.companyId === input.companyId)
-      ?? overrides.find((flag) => flag.featureKey === featureKey && !flag.companyId);
+    const override = overrideOf(overrides, input.companyId, featureKey);
     const planFeature = planFeatures.find((feature) => feature.featureKey === featureKey);
     const result: FeatureCheckResult = override
       ? {
@@ -360,6 +380,12 @@ export class FeatureFlagService {
       createdAt: new Date().toISOString(),
     });
   }
+}
+
+/** A liberação da própria empresa vence a do grupo inteiro. */
+function overrideOf(overrides: readonly FeatureFlag[], companyId: string, featureKey: string): FeatureFlag | undefined {
+  return overrides.find((flag) => flag.featureKey === featureKey && flag.companyId === companyId)
+    ?? overrides.find((flag) => flag.featureKey === featureKey && !flag.companyId);
 }
 
 function sanitizeFeatureKey(value: string): string {

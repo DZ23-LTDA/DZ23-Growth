@@ -84,6 +84,7 @@ function regraOperacao(corpo: Record<string, unknown>): Detalhe[] {
   if (indIEDest === '1' && vazio(IE)) problemas.push(regra('dest/IE', 'E17 (728): NF-e sem informação da IE do destinatário'));
   if (indIEDest === '2' && !vazio(IE)) problemas.push(regra('dest/IE', 'E17 (791): destinatário isento de IE com a informação da IE', 'informado'));
   if (idDest === '3' && indIEDest !== '9') problemas.push(regra('dest/indIEDest', 'E16a (790): operação com exterior para destinatário contribuinte de ICMS', String(indIEDest)));
+  if (tpNF === '1' && idDest !== '3' && indIEDest === '9' && corpo.indFinal !== '1') problemas.push(regra('indFinal', 'E16a-40 (696): operação com não contribuinte tem de ser com consumidor final', String(corpo.indFinal)));
   if (tpNF === '1' && !vazio(dest.uf)) {
     const mesmaUf = dest.uf === emitente.uf;
     if (idDest === '2' && mesmaUf && dest.documento !== emitente.cnpj) problemas.push(regra('idDest', 'E12 (772): operação interestadual e UF de destino igual à UF do emitente', '2'));

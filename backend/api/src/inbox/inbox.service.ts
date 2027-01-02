@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../companies/business-time-zone.js';
-import type { InboxRepository } from './inbox.repository.js';
+import type { ConversationQuery, InboxRepository } from './inbox.repository.js';
 import type { InboxConversationPatch } from './inbox.repository.js';
 import { InboxError, conversationNotFound } from './inbox.types.js';
 import type {
@@ -44,9 +44,9 @@ export class InboxService {
     private readonly outbound?: OutboundMessageEnqueuer,
   ) {}
 
-  async list(scope: InboxScope) {
+  async list(scope: InboxScope, query?: ConversationQuery) {
     validateScope(scope);
-    const conversations = await this.repository.listConversations(scope);
+    const conversations = await this.repository.listConversations(scope, query);
     if (conversations.length === 0) return [];
     const conversationIds = conversations.map((conversation) => conversation.id);
     const [messagesByConversationId, recipientsByConversationId] = await Promise.all([

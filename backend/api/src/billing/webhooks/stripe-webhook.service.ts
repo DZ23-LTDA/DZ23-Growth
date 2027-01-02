@@ -20,14 +20,15 @@ import {
   stripeSubscriptionSnapshot,
   subscriptionStatusFromStripe,
 } from '../stripe-subscription-snapshot.js';
-import { PAYMENT_WITHOUT_SUBSCRIPTION } from './pending-billing-notices.js';
+import { STRIPE_API_VERSION } from '../stripe-api-version.js';
+import { CHECKOUT_NOT_CURRENT, PAYMENT_WITHOUT_SUBSCRIPTION } from './pending-billing-notices.js';
 
 import type { BillingProvisioningService } from '../provisioning/index.js';
 import type { StripeSubscriptionSnapshot } from '../stripe-subscription-snapshot.js';
 import type { PaymentMovement } from '../payment-movements.js';
 import type { BillingCheckoutGateway, CheckoutEventState, ResolvedPaymentSubscription } from '../billing.gateway.js';
 import type { PlanChangeService } from '../subscriptions/plan-change.service.js';
-import type { BillingRepository, PaymentClosure, PaymentReleaseTrail, SubscriptionTombstone, WebhookEventCompletion, WebhookEventRecord } from '../repositories/index.js';
+import type { BillingEventRecord, BillingRepository, PaymentClosure, PaymentReleaseTrail, SubscriptionTombstone, WebhookEventCompletion, WebhookEventRecord } from '../repositories/index.js';
 import type { AnalyticsService } from '../../analytics/index.js';
 
 /** Avisos que o servidor trata; o endpoint da Stripe precisa mandar todos (scripts/verificar-avisos-stripe.ts confere). */
@@ -81,10 +82,12 @@ export type StripePaymentResolver = {
 /** Relê na Stripe um checkout que falhou aqui: o aviso como foi enviado e como o pagamento e a assinatura estão agora. */
 export type StripeCheckoutReader = Pick<BillingCheckoutGateway, 'retrieveCheckoutSession'> & {
   retrieveCheckoutEvent(stripeEventId: string, checkoutSessionId?: string): Promise<CheckoutEventState | undefined>;
-};
+} & Pick<BillingCheckoutGateway, 'undoCheckout'>;
 
 /** Plano da assinatura conforme a Stripe: releitura, devolução só da diferença e a conferência de que não há outra viva. */
 export type SubscriptionPlanKeeper = Pick<PlanChangeService, 'sync' | 'syncOthers' | 'countsPaidTime' | 'expectResume' | 'mayRenew' | 'hasOtherLiveSubscription'>;
+/** Lê um aviso na própria Stripe, pelo código dele. undefined = a Stripe não tem mais o aviso. */
+export type StripeEventReader = { retrieveEvent(stripeEventId: string): Promise<unknown> };
 
 type WebhookScope = { tenantId: string; companyId: string };
 type ReleaseAudit = { requestId?: string; actorId?: string };
@@ -126,6 +129,7 @@ export class StripeWebhookService {
     private readonly paymentResolver?: StripePaymentResolver,
     private readonly checkoutReader?: StripeCheckoutReader,
     private readonly plans?: SubscriptionPlanKeeper,
+    private readonly eventReader?: StripeEventReader,
   ) {}
 
   setAnalytics(analytics: AnalyticsService): void {
@@ -144,6 +148,28 @@ export class StripeWebhookService {
       throw new StripeWebhookError(verification.code, 'Stripe webhook signature is invalid.', 400);
     }
 
+    return this.processVerified(rawBody, input.receivedAt);
+  }
+
+  /**
+   * Processa de novo um aviso que ficou sem conclusão. O aviso é lido na própria Stripe (nada vem de quem pediu além do código) e segue o
+   * mesmo caminho e a mesma reserva do recebimento: duas repetições, ou a repetição junto com o reenvio da Stripe, aplicam uma vez só.
+   */
+  async reprocess(stripeEventId: string): Promise<StripeWebhookResult> {
+    if (!this.eventReader) throw new StripeWebhookError('STRIPE_EVENT_READER_UNAVAILABLE', 'Stripe event reader is not configured.', 503);
+    const event = await this.eventReader.retrieveEvent(stripeEventId) as { id?: unknown; type?: unknown; api_version?: unknown } | undefined;
+    if (!event) throw new StripeWebhookError('STRIPE_EVENT_NOT_AVAILABLE', 'Stripe no longer has this event.', 409);
+    if (event.id !== stripeEventId) throw new StripeWebhookError('STRIPE_EVENT_MISMATCH', 'Stripe answered with another event.', 502);
+    // O checkout pago sem acesso tem caminho próprio (releaseCheckout), que confere o pagamento, a devolução e a outra assinatura antes de liberar.
+    if (event.type === 'checkout.session.completed') throw releaseRefusal('BILLING_RELEASE_EVENT_NOT_FOUND');
+    // O aviso lido vem no formato da versão em que nasceu; interpretado no formato errado, ele seria dado como concluído sem efeito.
+    if (event.api_version !== STRIPE_API_VERSION) {
+      throw new StripeWebhookError('STRIPE_EVENT_OTHER_VERSION', 'Stripe event was created in another API version; resend it from the Stripe dashboard.', 409);
+    }
+    return this.processVerified(Buffer.from(JSON.stringify(event)));
+  }
+
+  private async processVerified(rawBody: Buffer, receivedAt?: Date): Promise<StripeWebhookResult> {
     const parsed = parseWebhookPayload(rawBody);
     // `account` só vem em aviso de conta conectada (Connect), que tem endereço e segredo próprios. Aqui é a
     // assinatura do DZ23: aviso de outra conta não paga, não estorna e não cancela nada.
@@ -151,7 +177,7 @@ export class StripeWebhookService {
       ? 'STRIPE_WEBHOOK_OTHER_ACCOUNT'
       : allowedWebhookTypes.has(parsed.type) ? undefined : 'STRIPE_WEBHOOK_UNSUPPORTED_EVENT';
     if (refused) {
-      await this.recordWebhookFailure(parsed, rawBody, refused, input.receivedAt);
+      await this.recordWebhookFailure(parsed, rawBody, refused, receivedAt);
       return {
         processed: false,
         duplicate: false,
@@ -192,7 +218,7 @@ export class StripeWebhookService {
       throw new StripeWebhookError('STRIPE_WEBHOOK_EVENT_IN_PROGRESS', 'Stripe webhook event is already being processed; retry later.', 409);
     }
 
-    return this.settleClaimed(parsed, { token: claim.token, payloadHash, receivedAt: input.receivedAt });
+    return this.settleClaimed(parsed, { token: claim.token, payloadHash, receivedAt });
   }
 
   /**
@@ -1018,6 +1044,10 @@ export class StripeWebhookService {
     const scope = { tenantId: event.tenantId, companyId: event.companyId };
     const already = await this.repository.getSubscriptionByStripeId(stripeSubscriptionId);
     if (already) return sameScopeOrConflict(already, scope);
+    await this.requireCurrentCheckout(event, stripeSubscriptionId, {
+      current: async () => (await this.repository.getLatestCheckoutEvent(scope.tenantId, scope.companyId))?.metadata.checkoutSessionId,
+      event: { ...scope, eventType: 'checkout_session_created', metadata: { planCode: event.planCode, checkoutType: 'authenticated' } },
+    });
     const { snapshot, readAt, failure } = await this.readSubscription(stripeSubscriptionId);
     if (failure) {
       // F0-D6d (Codex D6c, ALTO; Qwen H): sem a assinatura da Stripe não há período,
@@ -1048,6 +1078,35 @@ export class StripeWebhookService {
       const marker = await this.repository.getSubscriptionTombstone(stripeSubscriptionId);
       return this.saveAuthenticatedCheckout({ ...event, ...scope }, plan.id, stripeSubscriptionId, snapshot, readAt, marker);
     });
+  }
+
+  /**
+   * Só o pagamento da sessão vigente cria assinatura. Uma sessão que perdeu a vez e não pôde ser encerrada ainda pode ser paga: a assinatura dela
+   * é cancelada na hora, o dinheiro é devolvido, e o caso entra nos pagamentos sem acesso da administração master, para uma pessoa conferir. Sem
+   * nenhuma sessão gravada, a paga vira a vigente, e um pedido ainda em curso perde a vez.
+   */
+  private async requireCurrentCheckout(
+    event: ParsedStripeWebhookPayload,
+    stripeSubscriptionId: string,
+    known: { current: () => Promise<unknown>; event: Pick<BillingEventRecord, 'tenantId' | 'companyId' | 'eventType' | 'metadata'> },
+  ): Promise<void> {
+    const { checkoutSessionId } = event;
+    if (!checkoutSessionId) return;
+    let current = await known.current();
+    if (current === undefined) {
+      const { metadata } = known.event;
+      if (await this.repository.recordCurrentCheckout({
+        ...known.event, id: crypto.randomUUID(), status: 'recorded', metadata: { ...metadata, checkoutSessionId, provider: 'stripe' }, createdAt: new Date().toISOString(),
+      }, undefined)) return;
+      current = await known.current();
+    }
+    if (current === checkoutSessionId) return;
+    try {
+      await this.checkoutReader?.undoCheckout?.({ checkoutSessionId, stripeSubscriptionId });
+    } catch {
+      throw new StripeWebhookError('BILLING_CHECKOUT_UNDO_UNAVAILABLE', 'The replaced checkout could not be canceled and refunded; retry later.', 503);
+    }
+    throw new StripeWebhookError(CHECKOUT_NOT_CURRENT, 'This checkout had been replaced by another one; its subscription was canceled and refunded.', 409);
   }
 
   private async saveAuthenticatedCheckout(
@@ -1151,6 +1210,13 @@ export class StripeWebhookService {
     ) {
       throw new StripeWebhookError('BILLING_PROVISIONING_METADATA_INVALID', 'Billing provisioning metadata is invalid.', 400);
     }
+    const { ownerEmail } = event;
+    if (event.stripeSubscriptionId && !await this.repository.getSubscriptionByStripeId(event.stripeSubscriptionId)) {
+      await this.requireCurrentCheckout(event, event.stripeSubscriptionId, {
+        current: async () => (await this.repository.getLatestPublicCheckout(ownerEmail))?.checkoutSessionId,
+        event: { tenantId: 'public_checkout', eventType: 'public_checkout_session_created', metadata: { planCode: event.planCode, ownerEmail, checkoutType: 'tenant_provisioning' } },
+      });
+    }
     // F0-D6c: status, fim do teste e período vêm da assinatura na Stripe.
     const read = event.stripeSubscriptionId ? await this.readSubscription(event.stripeSubscriptionId) : {};
     const provisioned = await this.provisioning.provisionFromCheckout({
@@ -1189,6 +1255,10 @@ export class StripeWebhookService {
     }
     if (event.stripeSubscriptionId) {
       await this.tagSubscriptionScope(event.stripeSubscriptionId, provisioned.tenantId, provisioned.companyId);
+    }
+    // O cadastro está gravado, mas ninguém entra sem o e-mail: o aviso não fecha, e a próxima entrega só envia de novo.
+    if (provisioned.emailStatus === 'failed') {
+      throw new StripeWebhookError('BILLING_FIRST_ACCESS_EMAIL_FAILED', 'O cadastro foi criado, mas o e-mail de primeiro acesso não saiu. Tente de novo em instantes.', 503);
     }
     return { tenantId: provisioned.tenantId, companyId: provisioned.companyId };
   }

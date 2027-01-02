@@ -471,6 +471,14 @@ describe('F4-E3: entradas, prévia e lacunas', () => {
     expect(codeOf(await failure(env.service.list(own)))).toBe('FISCAL_VOID_OWN_ONLY');
   });
 
+  it('faixa longa: todo número com nota viva sai das lacunas, e as faixas são conferidas numa leitura só', async () => {
+    const env = setup();
+    env.provider.gapNumbers = [2, ...Array.from({ length: 31 }, (_, i) => 100 + i)];
+    for (let number = 100; number < 130; number += 1) await env.issueNumber(number);
+    expect((await env.service.gaps(env.actor(), { establishmentId: SINTETICO_EST, type: 'nfe', series: '1' })).ranges)
+      .toEqual([{ from: 2, to: 2, count: 1 }, { from: 130, to: 130, count: 1 }]);
+  });
+
   it('lacunas do emissor: ficam só as que o DZ23 ainda não inutilizou nem emitiu; origem lacuna_emissor só aceita faixa dentro de lacuna', async () => {
     const env = setup();
     env.provider.gapNumbers = [3, 4, 5, 9, 10, 11, 12];

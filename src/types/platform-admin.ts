@@ -48,6 +48,37 @@ export interface PlatformCompany {
   createdAt: string;
 }
 
+export type PlatformStoppedQueueName =
+  | "avisos_da_stripe" | "notas_em_duvida" | "arquivos_fiscais" | "devolucoes_de_cota" | "relatorios" | "apagamentos"
+  | "assinaturas_desconhecidas" | "avisos_de_pagamento" | "pacotes_fiscais" | "vendas_do_caixa" | "mensagens" | "cobrancas" | "emails" | "redefinicoes_de_senha";
+
+export interface PlatformStoppedItem {
+  queue: PlatformStoppedQueueName;
+  id: string;
+  companyId: string | null;
+  reason: string | null;
+  attempts: number | null;
+  stoppedAt: string;
+  /** Já está na vez de tentar de novo. */
+  waiting: boolean;
+  lastRetry: { at: string; outcome: string } | null;
+}
+
+export interface PlatformStoppedQueue {
+  queue: PlatformStoppedQueueName;
+  retryable: boolean;
+  total: number;
+  items: PlatformStoppedItem[];
+}
+
+export interface PlatformStoppedRetry {
+  id: string;
+  ok: boolean;
+  retried: true;
+  status: "requeued" | "processed" | "kept";
+  reason: string | null;
+}
+
 export interface PlatformSecondFactorRequest {
   id: string;
   userId: string;

@@ -85,6 +85,8 @@ export interface DdaRepository<Tx = unknown> {
   insertIfNew(tx: Tx, scope: FinanceScope, row: NewDdaBoleto): Promise<boolean>;
   find(tx: Tx, scope: FinanceScope, id: string, options?: { lock?: boolean }): Promise<DdaBoletoRow | null>;
   findByInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<DdaBoletoRow | null>;
+  /** Das parcelas pedidas, as que já têm boleto ligado. */
+  linkedInstallments(tx: Tx, scope: FinanceScope, installmentIds: readonly string[]): Promise<Set<string>>;
   list(tx: Tx, scope: FinanceScope, filter: DdaListFilter): Promise<{ items: DdaBoletoRow[]; total: number }>;
   /** Boletos ligados (lançados ou vinculados) ainda não marcados como pagos. */
   listLinkedUnpaid(tx: Tx, scope: FinanceScope, limit: number): Promise<DdaBoletoRow[]>;
@@ -101,6 +103,8 @@ export interface DdaSupplier extends ReachableParty {
 
 export interface DdaSupplierDirectory<Tx = unknown> {
   findByDocument(tx: Tx, scope: FinanceScope, document: string): Promise<DdaSupplier | null>;
+  /** A mesma escolha de `findByDocument`, para vários documentos de uma vez. */
+  findByDocuments(tx: Tx, scope: FinanceScope, documents: readonly string[]): Promise<Map<string, DdaSupplier>>;
   findById(tx: Tx, scope: FinanceScope, id: string): Promise<DdaSupplier | null>;
   /** Cria o fornecedor (pessoa jurídica pelo CNPJ, física pelo CPF) com o id informado (idempotente por HKDF). */
   create(tx: Tx, scope: FinanceScope, input: { id: string; name: string; document: string }, actorId: string): Promise<DdaSupplier>;
@@ -183,6 +187,11 @@ export class InMemoryDdaRepository implements DdaRepository<unknown> {
     return row ? this.copy(row) : null;
   }
 
+  async linkedInstallments(_tx: unknown, scope: FinanceScope, installmentIds: readonly string[]): Promise<Set<string>> {
+    const wanted = new Set(installmentIds.map(lower));
+    return new Set([...this.rows.values()].flatMap((row) => (this.same(scope, row) && row.installmentId !== null && wanted.has(row.installmentId) ? [row.installmentId] : [])));
+  }
+
   async list(_tx: unknown, scope: FinanceScope, filter: DdaListFilter): Promise<{ items: DdaBoletoRow[]; total: number }> {
     const matches = [...this.rows.values()]
       .filter((row) => this.same(scope, row) && (filter.status === undefined || row.status === filter.status))
@@ -231,6 +240,15 @@ export class InMemoryDdaSupplierDirectory implements DdaSupplierDirectory<unknow
     const found = [...this.suppliers.values()].find((row) => row.scope.tenantId === scope.tenantId && row.scope.companyId === scope.companyId
       && row.document === document);
     return found ? { id: found.id, name: found.name, document: found.document } : null;
+  }
+
+  async findByDocuments(tx: unknown, scope: FinanceScope, documents: readonly string[]): Promise<Map<string, DdaSupplier>> {
+    const found = new Map<string, DdaSupplier>();
+    for (const document of documents) {
+      const supplier = await this.findByDocument(tx, scope, document);
+      if (supplier) found.set(document, supplier);
+    }
+    return found;
   }
 
   async findById(_tx: unknown, scope: FinanceScope, id: string): Promise<DdaSupplier | null> {
@@ -305,6 +323,17 @@ export class DrizzleDdaRepository implements DdaRepository<DatabaseTransaction> 
     return rows[0] ? toRow(rows[0]) : null;
   }
 
+  async linkedInstallments(tx: DatabaseTransaction, scope: FinanceScope, installmentIds: readonly string[]): Promise<Set<string>> {
+    const ids = installmentIds.filter(isDdaUuid);
+    if (ids.length === 0) return new Set();
+    const rows = (await tx.execute(sql`
+      SELECT b.installment_id::text AS installment_id FROM public.fin_dda_boletos AS b
+       WHERE b.tenant_id = ${scope.tenantId} AND b.company_id = ${scope.companyId}
+         AND b.installment_id = ANY (pg_catalog.string_to_array(${ids.join(',')}, ',')::uuid[])
+    `)).rows as Array<{ installment_id: string }>;
+    return new Set(rows.map((row) => row.installment_id));
+  }
+
   async list(tx: DatabaseTransaction, scope: FinanceScope, filter: DdaListFilter): Promise<{ items: DdaBoletoRow[]; total: number }> {
     const where = sql.join([
       sql`b.tenant_id = ${scope.tenantId} AND b.company_id = ${scope.companyId}`,
@@ -362,16 +391,21 @@ export class PostgresDdaSupplierDirectory implements DdaSupplierDirectory<Databa
   }
 
   async findByDocument(tx: DatabaseTransaction, scope: FinanceScope, document: string): Promise<DdaSupplier | null> {
-    if (!documentKindOf(document)) return null;
+    return (await this.findByDocuments(tx, scope, [document])).get(document) ?? null;
+  }
+
+  async findByDocuments(tx: DatabaseTransaction, scope: FinanceScope, documents: readonly string[]): Promise<Map<string, DdaSupplier>> {
+    const wanted = [...new Set(documents.filter((document) => documentKindOf(document)))];
+    if (wanted.length === 0) return new Map();
     const rows = (await tx.execute(sql`
-      SELECT party.id::text AS id, party.name, party.document_value
+      SELECT DISTINCT ON (party.document_value) party.id::text AS id, party.name, party.document_value
         FROM public.parties AS party
-       WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.document_value = ${document}
+       WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId}
+         AND party.document_value = ANY (pg_catalog.string_to_array(${wanted.join(',')}, ','))
          AND party.deleted_at IS NULL AND party.anonymized_at IS NULL
-       ORDER BY party.created_at, party.id
-       LIMIT 1
-    `)).rows as Array<{ id: string; name: string; document_value: string | null }>;
-    return rows[0] ? { id: rows[0].id, name: rows[0].name, document: rows[0].document_value } : null;
+       ORDER BY party.document_value, party.created_at, party.id
+    `)).rows as Array<{ id: string; name: string; document_value: string }>;
+    return new Map(rows.map((row) => [row.document_value, { id: row.id, name: row.name, document: row.document_value }]));
   }
 
   async findById(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<DdaSupplier | null> {

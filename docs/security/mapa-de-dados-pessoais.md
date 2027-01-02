@@ -4,7 +4,7 @@ Gerado do esquema do banco por `npm run privacidade:mapa` (em `backend`). Não e
 `backend/api/src/privacy/data-map/personal-data-map.ts` e gere de novo. O teste `seg-mapa-de-dados.integration.test.ts` compara este
 arquivo com o banco e reprova coluna nova sem decisão.
 
-São 371 tabelas; 330 guardam dado que identifica ou pode citar uma pessoa. Base legal e prazo são proposta técnica: a
+São 372 tabelas; 331 guardam dado que identifica ou pode citar uma pessoa. Base legal e prazo são proposta técnica: a
 validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matriz-de-guarda.md`).
 
 ## Aceite dos termos
@@ -531,6 +531,7 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `observability_audit_events` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
 | `observability_integration_audit_events` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
 | `operational_onboarding_audit_events` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
+| `platform_stopped_work_retries` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
 | `secret_rotation_attestations` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
 | `tenant_branding_audit_events` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
 | `workspace_activity_events` | Pessoa do sistema (dono do registro ou quem fez): `actor_id`<br>Texto livre (pode citar pessoas): `snapshot` |

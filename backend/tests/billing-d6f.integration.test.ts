@@ -393,6 +393,11 @@ describeWithDatabase('cobrança F0-D6f no Postgres real', () => {
         },
       });
       const event = authenticatedCheckout(`cs_d6f_retry_${run}`, stripeId, `evt_d6f_retry_${run}`);
+      // Só a sessão vigente da empresa abre assinatura: esta foi aberta depois das outras.
+      const anterior = (await repository.getLatestCheckoutEvent(scope.tenantId, scope.companyId))?.metadata.checkoutSessionId;
+      expect(await repository.recordCurrentCheckout({
+        id: randomUUID(), ...scope, eventType: 'checkout_session_created', status: 'recorded', metadata: { checkoutSessionId: `cs_d6f_retry_${run}` }, createdAt: new Date().toISOString(),
+      }, typeof anterior === 'string' ? anterior : undefined)).toBe(true);
       await expect(signed(webhooks, event)).rejects.toMatchObject({ statusCode: 503 });
       const { rows } = await admin.query('SELECT status, claimed_at FROM public.webhook_events WHERE stripe_event_id = $1', [`evt_d6f_retry_${run}`]);
       expect(rows).toEqual([{ status: 'received', claimed_at: null }]);

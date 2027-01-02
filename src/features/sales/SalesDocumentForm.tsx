@@ -854,7 +854,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
 
         <div className="flex select-none flex-col-reverse gap-2 border-t border-border pt-4 sm:sticky sm:bottom-0 sm:z-10 sm:-mx-4 sm:flex-row sm:items-center sm:justify-end sm:bg-background/95 sm:px-4 sm:py-3 sm:backdrop-blur">
           <p className="text-sm sm:mr-auto">
-            {recurring ? "Cada cobrança" : "Total"}{beforeTaxes ? " sem os impostos: " : ": "}
+            {beforeTaxes ? `${recurring ? "Cada cobrança" : "Total"} sem os impostos: ` : `${recurring ? "Cliente paga em cada cobrança" : "Cliente paga"}: `}
             <span className="font-semibold tabular-nums">{brl(totals.totals.totalCents)}</span>
           </p>
           <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Cancelar</Button>

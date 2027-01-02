@@ -3,6 +3,8 @@ import { sql } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/index.js';
 
 export const PAYMENT_WITHOUT_SUBSCRIPTION = 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION';
+/** Pagamento de uma sessão já substituída: a assinatura foi cancelada e o dinheiro devolvido. */
+export const CHECKOUT_NOT_CURRENT = 'BILLING_CHECKOUT_NOT_CURRENT';
 
 export type PendingBillingNotice = { id: string; type: string; reason: string | null; receivedAt: string };
 /** Checkout pago cujo acesso não saiu. `id`: o aviso, que libera de novo ou encerra. */

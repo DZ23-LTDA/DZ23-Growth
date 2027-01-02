@@ -216,6 +216,15 @@ export class DrizzlePricingRepository implements PricingRepository<DatabaseTrans
     return this.read(scope, tx, (t) => this.loadSalesperson(t, scope, id, false));
   }
 
+  /** O nome de cada vendedor pedido que existe, numa leitura só (também o inativo). */
+  async salespersonNames(scope: PricingScope, ids: readonly string[]): Promise<Map<string, string>> {
+    const wanted = [...new Set(ids.filter(isUuid).map((id) => id.toLowerCase()))];
+    if (wanted.length === 0) return new Map();
+    return this.read(scope, undefined, async (t) => new Map((await t.select({ id: salespeople.id, name: salespeople.name }).from(salespeople)
+      .where(and(eq(salespeople.tenantId, scope.tenantId), eq(salespeople.companyId, scope.companyId), inArray(salespeople.id, wanted), isNull(salespeople.deletedAt))))
+      .map((row) => [row.id, row.name])));
+  }
+
   async findSalespersonByUserId(scope: PricingScope, userId: string, tx?: DatabaseTransaction): Promise<Salesperson | null> {
     return this.read(scope, tx, async (t) => {
       const [row] = await t.select().from(salespeople)

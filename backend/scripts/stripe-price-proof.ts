@@ -156,7 +156,7 @@ async function runCli(): Promise<void> {
     return;
   }
   const { default: Stripe } = await import('stripe');
-  const { STRIPE_API_VERSION } = await import('../api/src/billing/stripe-node.gateway.js');
+  const { STRIPE_API_VERSION } = await import('../api/src/billing/stripe-api-version.js');
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: STRIPE_API_VERSION });
   const result = await proveStripePrices({
     env: process.env,

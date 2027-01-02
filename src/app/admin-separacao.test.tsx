@@ -122,10 +122,10 @@ const router = createBrowserRouter([
     expect(admin).toEqual(["/empresas", "/empresas/detalhe", "/usuarios", "/visao-geral"]);
   });
 
-  it("a raiz real do Admin Master continua inteira (as 20 telas do menu)", () => {
+  it("a raiz real do Admin Master continua inteira (as 21 telas do menu)", () => {
     const admin = derive(routerSource).filter((route) => route.scope === "admin").map((route) => route.path);
-    expect(admin).toHaveLength(20);
-    expect(admin).toEqual(expect.arrayContaining(["/visao-geral", "/usuarios", "/configuracoes"]));
+    expect(admin).toHaveLength(21);
+    expect(admin).toEqual(expect.arrayContaining(["/visao-geral", "/usuarios", "/o-que-parou", "/configuracoes"]));
   });
 });
 

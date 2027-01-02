@@ -344,7 +344,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
               <dd className="text-right">{brl(totals.taxesOnTopCents!)}</dd>
             </>
           ) : null}
-          <dt className="font-semibold">Total</dt>
+          <dt className="font-semibold">{doc.status === "cancelada" ? "Total" : "Cliente paga"}</dt>
           <dd className="text-right font-semibold">{brl(totals.totalCents)}</dd>
         </dl>
         {doc.approvedDiscountBy ? <p className="text-muted-foreground">Desconto aprovado por quem aprova vendas, só para este cliente, estes itens e estes preços. Mudar ou duplicar pede nova aprovação.</p> : null}

@@ -47,11 +47,8 @@ export class ResendProvisioningEmailSender implements ProvisioningEmailSender, T
     }
 
     const response = await fetch('https://api.resend.com/emails', {
-      // Node's fetch has no default timeout. This call runs inside the
-      // provisioning transaction, which holds a pg_advisory_xact_lock and a
-      // pool connection: a provider that accepts the socket and never answers
-      // would pin all three indefinitely, while the payment webhook that
-      // triggered it retries and stacks more of them onto the same pool.
+      // O fetch do Node não tem tempo limite: sem este, um provedor que aceita e não responde prenderia o aviso do pagamento. O prazo fica
+      // abaixo de FIRST_ACCESS_SEND_STALE_MS, para um envio em curso não ser tomado por outro.
       signal: AbortSignal.timeout(10_000),
       method: 'POST',
       headers: {

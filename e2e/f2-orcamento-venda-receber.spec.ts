@@ -273,7 +273,7 @@ async function createQuote(page: Page, company: F2Company, _isMobile: boolean): 
   await form.getByRole("textbox", { name: "Frete" }).fill("15,00");
   await form.getByText("Parcelado", { exact: true }).click();
   await form.getByLabel("Número de parcelas").fill("3");
-  await expect(form.getByText(`Total: ${formatCents(TOTAL_CENTS)}`)).toBeVisible();
+  await expect(form.getByText(`Cliente paga: ${formatCents(TOTAL_CENTS)}`)).toBeVisible();
 
   await form.getByRole("button", { name: "Salvar", exact: true }).click();
   await expect(page).toHaveURL(/documento=/u);

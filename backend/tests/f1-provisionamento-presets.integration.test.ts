@@ -234,6 +234,40 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
     expect(rows).toEqual([{ preset_key: 'dono' }]);
   });
 
+  it('o envio do primeiro acesso tem um dono por vez, e quem já entrou continua com o cadastro concluído', async () => {
+    const repository = new DrizzleBillingProvisioningRepository(database);
+    const id = randomUUID();
+    const scope = { id, tenantId, companyId: companies.plain };
+    const inicio = Date.now();
+    const reservar = (minuto: number) => repository.claimFirstAccessEmail({
+      ...scope, setupTokenHash: randomUUID(), setupTokenExpiresAt: new Date(inicio + 3_600_000), now: new Date(inicio + minuto * 60_000), staleBefore: new Date(inicio + (minuto - 1) * 60_000),
+    });
+    const estado = async () => (await admin.query('SELECT status, email_status, error_code, setup_token_hash FROM billing_onboarding_requests WHERE id = $1', [id])).rows[0] as Record<string, unknown>;
+    await admin.query(`INSERT INTO billing_onboarding_requests (id, checkout_session_id, owner_email, owner_name, company_name, tenant_slug, company_slug, plan_code, interval, status, tenant_id, company_id)
+      VALUES ($1, $2, $3, 'Pessoa', 'Empresa', 'e', 'e', 'starter', 'monthly', 'provisioned', $4, $5)`, [id, `cs_${id}`, `${id}@example.com`, tenantId, companies.plain]);
+    try {
+      const reservas = (await Promise.all(Array.from({ length: 6 }, () => reservar(0)))).filter((item) => item !== undefined);
+      expect(reservas).toHaveLength(1);
+      expect(await reservar(0.5)).toBeUndefined();
+      expect(await repository.claimFirstAccessEmail({ ...scope, tenantId: randomUUID(), setupTokenHash: 'x', setupTokenExpiresAt: new Date(), now: new Date(), staleBefore: new Date(inicio + 9e6) })).toBeUndefined();
+
+      // O envio que caiu no meio é retomado com outro link; o resultado atrasado do primeiro não vale mais.
+      const segunda = (await reservar(2))!;
+      await repository.finishFirstAccessEmail({ ...scope, setupTokenHash: reservas[0]!.setupTokenHash!, now: new Date(), emailStatus: 'sent' });
+      expect(await estado()).toMatchObject({ status: 'provisioned', email_status: 'sending', setup_token_hash: segunda.setupTokenHash });
+      await repository.finishFirstAccessEmail({ ...scope, setupTokenHash: segunda.setupTokenHash!, now: new Date(), emailStatus: 'failed', errorCode: 'EMAIL_PROVIDER_FAILED' });
+      expect(await estado()).toMatchObject({ status: 'provisioned', email_status: 'failed', error_code: 'EMAIL_PROVIDER_FAILED' });
+
+      const terceira = (await reservar(2))!;
+      await repository.markOnboardingCompleted({ ...scope, consumedAt: new Date() });
+      await repository.finishFirstAccessEmail({ ...scope, setupTokenHash: terceira.setupTokenHash!, now: new Date(), emailStatus: 'sent' });
+      expect(await estado()).toMatchObject({ status: 'completed', email_status: 'sent', error_code: null });
+      expect(await reservar(99)).toBeUndefined();
+    } finally {
+      await admin.query('DELETE FROM billing_onboarding_requests WHERE id = $1', [id]);
+    }
+  });
+
   it('empresa criada pelo dono inicial da plataforma nasce com os 11 perfis', async () => {
     const repository = new DrizzlePlatformOwnerRepository(database);
     const company = await repository.createCompany({ tenantId, slug: `c3-plataforma-${randomUUID().slice(0, 8)}`, name: 'Empresa da plataforma' });

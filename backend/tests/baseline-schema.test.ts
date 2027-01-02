@@ -262,6 +262,7 @@ const FORWARD_MIGRATIONS = [
   '20261229000690_seg_registro_de_apagamentos_sequencia.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
   '20261229000700_seg_midia_da_sofia.sql', // SEG-13: seg13-midia-da-sofia.integration.test.ts
   '20261229000710_seg_estado_da_recuperacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000730_plataforma_trabalho_parado.sql', // plataforma-parados.integration.test.ts
   '20261229000760_seg_origem_do_aceite.sql', // seg-origem-do-aceite.integration.test.ts
   '20261229000770_seg_quem_criou_a_etiqueta.sql', // seg-etiqueta-e-resposta-pronta.integration.test.ts
   '20261229000800_seg_hora_do_ultimo_codigo_da_conta.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts, juncao-seg-2.integration.test.ts

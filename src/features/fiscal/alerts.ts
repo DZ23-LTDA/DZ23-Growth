@@ -7,10 +7,12 @@
  */
 import { FISCAL_BUYERS_PATH, FISCAL_PATH, FISCAL_YEAR_END_PATH, SALES_PATH, fiscalDocumentPath, fiscalReceivedPath, fiscalSetupLink } from "./paths";
 import { dateBr } from "./format";
+import { formatInstant } from "@/lib/instante";
 
 import { buyersTexts } from "./buyers/texts";
 import { yearEndTexts } from "./year-end/texts";
 
+import type { InstantZone } from "@/lib/instante";
 import type { FiscalCertificateStatus, FiscalEnvironment } from "./api";
 import type { BuyersToIdentify } from "./buyers/api";
 import type { YearEndPending } from "./year-end/api";
@@ -56,6 +58,10 @@ export interface FiscalAlertInput {
    * estabelecimento delas (`null` = mais de um, ou nenhum). `null`, ausente ou 0 = nenhuma, ou o servidor não informou.
    */
   autoIssuePending?: { establishmentId: string | null; count: number } | null;
+  /** Desde quando a emissão automática está parada (o servidor decide o prazo); `null` = em dia ou sem resposta. */
+  autoIssueDelayedSince?: string | null;
+  /** Fuso da empresa; `null` = ainda não lido. */
+  zone?: InstantZone;
   /** Vendas confirmadas sem nota viva (`count` = todas; `items` = as primeiras, a mais recente antes). `null` = sem acesso ou sem resposta. */
   salesWithoutDocument?: { count: number; items: ReadonlyArray<{ number: string; partyName: string | null; issueDate: string }> } | null;
   /** R27-AVISO: vendas de antes da virada ainda sem nota; só vira aviso quando o servidor manda (`notify`). */
@@ -153,6 +159,16 @@ export function buildFiscalAlerts(input: FiscalAlertInput): FiscalAlert[] {
   }
   // Antes da virada o aviso das vendas de antes dela já conta as mesmas vendas: um assunto, um aviso.
   const sales = yearEnd?.phase === "antes_da_virada" ? null : input.salesWithoutDocument;
+  if (input.autoIssueDelayedSince) {
+    alerts.push({
+      id: "emissao-automatica-atrasada",
+      kind: "emissao-automatica",
+      title: `A emissão automática está atrasada desde ${formatInstant(input.autoIssueDelayedSince, input.zone ?? null)}`,
+      detail: "Nada se perdeu: as notas saem sozinhas assim que o sistema voltar ao normal. Se houver pressa, emita pela tela da venda.",
+      to: FISCAL_PATH,
+      actionLabel: "Ver as notas",
+    });
+  }
   if (sales && sales.count > 0) {
     const latest = sales.items[0];
     const lead = sales.count === 1 ? "Emita a nota ou confira por que ela não saiu." : "Emita as notas ou confira por que elas não saíram.";

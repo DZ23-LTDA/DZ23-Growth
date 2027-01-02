@@ -52,10 +52,7 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
   /** Operação dona da composição do preço. */
   priceOrigin: CompositionOriginRef;
 }): Promise<OriginFiscalPayload> {
-  const products = new Map<string, Awaited<ReturnType<FiscalOriginSources<Tx>['product']>>>();
-  for (const line of sale.items) {
-    if (!products.has(line.itemId)) products.set(line.itemId, await sources.product(tx, scope, line.itemId));
-  }
+  const products = await sources.products(tx, scope, sale.items.map((line) => line.itemId));
   let recipient: OriginFiscalPayload['recipient'] = null;
   if (!extra.consumer) {
     const party = await sources.party(tx, scope, sale.partyId, extra.factDate);

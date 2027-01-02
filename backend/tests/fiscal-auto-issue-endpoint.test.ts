@@ -171,7 +171,7 @@ describe('FIX-O8 (item 12): erro ao ler o perfil no "só os seus" não vira 403 
     const noCompany = await buildFixture({ failingAccess: new AccessContextError() });
     const list = await noCompany.send('financeiro-1', 'GET', '/api/fiscal/v2/auto-issue/pendings');
     expect(list.statusCode).toBe(200);
-    expect(JSON.parse(list.body).data).toEqual({ items: [], count: 0, restricted: true });
+    expect(JSON.parse(list.body).data).toEqual({ items: [], count: 0, restricted: true, delayedSince: null });
     expect(errorCode((await noCompany.send('financeiro-1', 'POST', `/api/fiscal/v2/auto-issue/pendings/${UNKNOWN}/resolve`, { resolution: 'feito SINTETICO' })).body)).toBe('ACCESS_OWN_ONLY');
   });
 });
@@ -211,7 +211,7 @@ describe('F4-H2: pendências da emissão automática', () => {
     expect(data(list).items[0]).not.toHaveProperty('dedupeKey');
 
     const seller = await send('vendedor-1', 'GET', '/api/fiscal/v2/auto-issue/pendings');
-    expect(data(seller)).toEqual({ items: [], count: 0, restricted: true });
+    expect(data(seller)).toEqual({ items: [], count: 0, restricted: true, delayedSince: null });
     expect((await send('vendedor-1', 'POST', '/api/fiscal/v2/auto-issue/pendings/0c5a0000-0000-4000-8000-0000000000c1/resolve', { resolution: 'emiti à mão' })).statusCode).toBe(403);
     expect((await send('atendente-1', 'GET', '/api/fiscal/v2/auto-issue/pendings')).statusCode).toBe(403);
 
@@ -243,7 +243,7 @@ describe('FIX-O9 (item 8): count das pendências (o sino usa o total, não o tam
     expect(page.items).toHaveLength(1);
     expect(data(await send('financeiro-1', 'GET', '/api/fiscal/v2/auto-issue/pendings')).count).toBe(3);
     expect(data(await send('financeiro-1', 'GET', `/api/fiscal/v2/auto-issue/pendings?status=aberta&establishmentId=${FILIAL}`)).count).toBe(0);
-    expect(data(await send('vendedor-1', 'GET', '/api/fiscal/v2/auto-issue/pendings'))).toEqual({ items: [], count: 0, restricted: true });
+    expect(data(await send('vendedor-1', 'GET', '/api/fiscal/v2/auto-issue/pendings'))).toEqual({ items: [], count: 0, restricted: true, delayedSince: null });
   });
 });
 

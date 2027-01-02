@@ -4,6 +4,7 @@
  * nota (estabelecimento, ambiente, validade fiscal), uma exportação ativa por pedido e "só os seus" pelo dono da origem.
  */
 
+import { inMemoryQueue } from '../../database/transaction/in-memory-queue.js';
 import { AUTO_SEND_PDF_GRACE_MS } from './delivery.types.js';
 
 import type { FiscalDocumentRow, FiscalScope, InMemoryFiscalIssuanceBackend } from '../issuance/index.js';
@@ -118,10 +119,6 @@ export class InMemoryFiscalDeliveryRepository implements FiscalDeliveryRepositor
   async putSettings(_tx: unknown, scope: FiscalScope, settings: FiscalDeliverySettings): Promise<FiscalDeliverySettings> {
     this.settings.set(`${scope.tenantId}|${scope.companyId}|${settings.establishmentId}`, { ...structuredClone(settings), tenantId: scope.tenantId, companyId: scope.companyId });
     return structuredClone(settings);
-  }
-
-  async lock(): Promise<void> {
-    // Em memória a transação é uma só chamada por vez (JS de um fio): nada a travar.
   }
 
   async findDelivery(_tx: unknown, scope: FiscalScope, key: { documentId: string; kind: FiscalDeliveryKind; idempotencyKey: string }): Promise<FiscalDeliveryRow | null> {
@@ -287,5 +284,6 @@ export function inMemoryFiscalDeliveryBackend(options: {
   establishments: Readonly<Record<string, FiscalDeliveryEstablishment>>;
 }): InMemoryFiscalDeliveryBackend {
   const repository = new InMemoryFiscalDeliveryRepository(options.issuance, options.archive, options.establishments);
-  return { repository, transaction: async (_scope, work) => work(undefined) };
+  const inTurn = inMemoryQueue();
+  return { repository, transaction: async (_scope, work) => work(undefined), transactionThen: (_scope, decide, act) => inTurn(async (queue) => act(await decide(undefined, queue))) };
 }

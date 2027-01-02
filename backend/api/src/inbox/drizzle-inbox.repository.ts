@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import type { DatabaseService } from '../database/index.js';
-import type { InboxConversationPatch, InboxRepository } from './inbox.repository.js';
+import type { ConversationQuery, InboxConversationPatch, InboxRepository } from './inbox.repository.js';
 import {
   inboxAuditEvents,
   inboxBusinessHours,
@@ -49,16 +49,18 @@ export class DrizzleInboxRepository implements InboxRepository {
   businessTimeZone(scope: InboxScope): Promise<string> {
     return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (tx) => readCompanyTimeZone(tx, scope));
   }
-  async listConversations(scope: InboxScope) {
-    return this.database.withTenantScope(scope, async (tx) =>
-      (
-        await tx
-          .select()
-          .from(inboxConversations)
-          .where(scopeWhere(scope, inboxConversations))
-          .orderBy(desc(inboxConversations.updatedAt))
-      ).map(conversation),
-    );
+  async listConversations(scope: InboxScope, query: ConversationQuery = {}) {
+    return this.database.withTenantScope(scope, async (tx) => {
+      const conversations = tx
+        .select()
+        .from(inboxConversations)
+        .where(and(
+          scopeWhere(scope, inboxConversations),
+          query.assigneeActorId === undefined ? undefined : eq(inboxConversations.assigneeActorId, query.assigneeActorId),
+        ))
+        .orderBy(desc(inboxConversations.updatedAt), desc(inboxConversations.id));
+      return (await (query.window ? conversations.limit(query.window.limit).offset(query.window.offset) : conversations)).map(conversation);
+    });
   }
   async findConversation(scope: InboxScope, id: string) {
     return this.database.withTenantScope(scope, async (tx) => {

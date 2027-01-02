@@ -44,6 +44,11 @@ describe("ReformaTab — aba Reforma Tributária (F4-I6)", () => {
     await screen.findByRole("link", { name: "Abrir a nota 1-401" });
   });
 
+  it("traz a ajuda sobre CBS e IBS (REQ-R27-047)", async () => {
+    renderTab();
+    expect(await screen.findByText("Ajuda: o que muda com CBS e IBS em 2027")).toBeInTheDocument();
+  });
+
   it("a conferência da apuração nota a nota aparece como 'chega depois'", async () => {
     renderTab();
     const later = await screen.findByRole("region", { name: "Conferência da apuração nota a nota" });

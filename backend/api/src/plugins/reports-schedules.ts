@@ -2,7 +2,7 @@ import { requireAccess, requireAnyAccess } from '../access-control/require-acces
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { REPORT_DATASETS } from '../reports/builder/datasets/index.js';
-import { buildReportScope, postgresCompanyTimeZone } from '../reports/engine/index.js';
+import { buildReportScope, companyModuleGate, postgresCompanyTimeZone } from '../reports/engine/index.js';
 import { postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { postgresRequesterAccess } from '../reports/export/requester-access.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
@@ -147,17 +147,7 @@ const idOf = (request: FastifyRequest): string => {
 export async function registerReportsSchedulesRoutes(app: FastifyInstance, dependencies: ReportsSchedulesPluginDependencies = {}): Promise<void> {
   const now = dependencies.now ?? (() => new Date());
   const timeZoneOf = dependencies.timeZoneOf ?? postgresCompanyTimeZone(app.database);
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
-    try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      // Módulo desligado, fora da licença ou do plano (4xx): o relatório some. Falha do banco (5xx) sobe.
-      const status = (error as { statusCode?: unknown })?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  });
+  const moduleEnabled = dependencies.moduleEnabled ?? companyModuleGate(app);
   const requesterAccess = dependencies.requesterAccess ?? (dependencies.backend ? undefined : postgresRequesterAccess(postgresReportExportBackend(app.database), app.access));
   /** O relatório personalizado também é fonte: basta um conjunto do construtor com acesso e módulo ligado para a pessoa ter o que agendar. */
   const hasDataset = async (scope: ReportScope): Promise<boolean> => {

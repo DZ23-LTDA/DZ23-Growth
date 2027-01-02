@@ -11,13 +11,17 @@ import type {
   InboxTeam,
   InboxTeamMember,
 } from './inbox.types.js';
+import type { RowWindow } from '../core/list-page.js';
+
+export type ConversationQuery = { assigneeActorId?: string; window?: RowWindow };
 
 export type InboxConversationPatch = Omit<Partial<InboxConversation>, 'assigneeActorId'> & {
   assigneeActorId?: string | null;
 };
 
 export interface InboxRepository {
-  listConversations(scope: InboxScope): Promise<InboxConversation[]>;
+  /** As mais movimentadas primeiro; `assigneeActorId` traz só as atribuídas à pessoa. */
+  listConversations(scope: InboxScope, query?: ConversationQuery): Promise<InboxConversation[]>;
   findConversation(scope: InboxScope, id: string): Promise<InboxConversation | undefined>;
   createConversation(value: InboxConversation, audit: InboxAuditEvent): Promise<InboxConversation>;
   compareAndSwapConversation(input: {

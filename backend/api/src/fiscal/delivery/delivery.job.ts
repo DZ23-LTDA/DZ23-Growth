@@ -113,7 +113,7 @@ export function defaultFiscalExportRuntime(ctx: FinanceJobContext): FiscalExport
   const users = new DrizzleUserRepository(new DrizzleUserPersistenceClient(ctx.database));
   const exporter = new FiscalBatchExportService({
     backend: postgresFiscalDeliveryBackend(ctx.database), storage: new StorageService(config) as unknown as FiscalDeliveryStorage,
-    clock: { now: () => new Date(ctx.now.getTime()) }, logger: logger(ctx), markedSales: postgresMarkedSales(ctx.database, userDisplayNameResolver({ getUserById: (userId) => users.getUserById({ userId }) })),
+    clock: { now: () => new Date(ctx.now.getTime()) }, logger: logger(ctx), markedSales: postgresMarkedSales(ctx.database, userDisplayNameResolver(users)),
   });
   return { exporter: exporter as unknown as FiscalBatchExportService<unknown>, ...systemAudit(ctx, FISCAL_EXPORT_JOB, 'sistema:exportacao-fiscal') };
 }

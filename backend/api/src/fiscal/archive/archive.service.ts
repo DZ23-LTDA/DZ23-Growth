@@ -218,6 +218,13 @@ export function toFiscalFileView(row: FiscalFileRow): FiscalFile {
   return view;
 }
 
+type PendingObject = { key: string; contentType: string; log: Record<string, string> };
+
+/** O arquivo passou na conferência e falta subir: a transação é desfeita (nada foi gravado) e `storeNow` continua. */
+class UploadFirst extends Error {
+  constructor(readonly object: PendingObject) { super('FISCAL_ARCHIVE_UPLOAD_FIRST'); }
+}
+
 export class FiscalArchiveService<Tx = unknown> {
   constructor(private readonly deps: FiscalArchiveServiceDeps<Tx>) {}
 
@@ -225,11 +232,11 @@ export class FiscalArchiveService<Tx = unknown> {
     return this.deps.backend.repository;
   }
 
-  /** Confere e guarda um arquivo da nota, dentro da transação de quem chama (a trilha vai junto). */
-  async store(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult> {
+  /** Confere e registra um arquivo da nota (a trilha vai junto). `uploaded`: o objeto que já está no armazenamento. */
+  private async store(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput, uploaded: string | null): Promise<FiscalFileStoreResult> {
     if (!(FISCAL_FILE_KINDS as readonly string[]).includes(input.kind)) throw new FiscalArchiveError('FISCAL_FILE_NOT_ALLOWED', { reason: 'tipo' });
-    if (input.kind === 'xml_recebido') return this.storeReceived(tx, ctx, input);
-    if (input.kind === 'xml_inutilizacao') return this.storeVoid(tx, ctx, input);
+    if (input.kind === 'xml_recebido') return this.storeReceived(tx, ctx, input, uploaded);
+    if (input.kind === 'xml_inutilizacao') return this.storeVoid(tx, ctx, input, uploaded);
     if (input.numberVoidId !== undefined) throw new FiscalArchiveError('FISCAL_FILE_NOT_ALLOWED', { reason: 'alvo' });
     if (!(input.body instanceof Uint8Array)) throw new FiscalArchiveError('FISCAL_XML_INVALID', { reason: 'corpo' });
     if (typeof input.documentId !== 'string') throw new FiscalArchiveError('FISCAL_DOCUMENT_NOT_FOUND');
@@ -271,13 +278,7 @@ export class FiscalArchiveService<Tx = unknown> {
     }
     const base = document.accessKey ?? document.id;
     const objectKey = `fiscal/${ctx.tenantId}/${ctx.companyId}/${competence}/${base}-${input.kind}${eventId ? `-${eventId}` : ''}-${sha256.slice(0, 16)}.${xml ? 'xml' : 'pdf'}`;
-    try {
-      await this.deps.storage.putObject({ key: objectKey, body: Buffer.from(input.body), contentType: xml ? 'application/xml' : 'application/pdf' });
-    } catch (error) {
-      this.deps.logger?.error({ event: 'fiscal.archive.storage_failed', documentId: document.id, kind: input.kind, code: (error as { code?: string }).code ?? null },
-        'o armazenamento não gravou o arquivo fiscal');
-      throw new FiscalArchiveError('FISCAL_ARCHIVE_STORAGE_UNAVAILABLE');
-    }
+    if (uploaded !== objectKey) throw new UploadFirst({ key: objectKey, contentType: xml ? 'application/xml' : 'application/pdf', log: { documentId: document.id, kind: input.kind } });
 
     const policy = await this.repository.currentPolicy(tx);
     const row: FiscalFileRow = {
@@ -301,9 +302,32 @@ export class FiscalArchiveService<Tx = unknown> {
     return { fileId: row.id, sha256, replay: false };
   }
 
-  /** `store` na própria transação da empresa. */
+  /**
+   * Confere, guarda no armazenamento e registra. O armazenamento é um terceiro: a conferência termina a transação dela, o objeto sobe fora de
+   * qualquer uma, e o registro confere tudo de novo antes de gravar. O caminho do objeto sai do conteúdo: subir duas vezes dá no mesmo.
+   */
   async storeNow(ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult> {
-    return this.deps.backend.transaction(ctx, (tx) => this.store(tx, ctx, input));
+    let uploaded: string | null = null;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.deps.backend.transaction(ctx, (tx) => this.store(tx, ctx, input, uploaded));
+      } catch (error) {
+        // Uma segunda volta só se a nota mudou de competência no meio; mais do que isso não é normal.
+        if (!(error instanceof UploadFirst) || attempt >= 2) throw error;
+        await this.upload(error.object, input.body);
+        uploaded = error.object.key;
+      }
+    }
+  }
+
+  private async upload(object: PendingObject, body: Uint8Array): Promise<void> {
+    try {
+      await this.deps.storage.putObject({ key: object.key, body: Buffer.from(body), contentType: object.contentType });
+    } catch (error) {
+      this.deps.logger?.error({ event: 'fiscal.archive.storage_failed', ...object.log, code: (error as { code?: string }).code ?? null },
+        'o armazenamento não gravou o arquivo fiscal');
+      throw new FiscalArchiveError('FISCAL_ARCHIVE_STORAGE_UNAVAILABLE');
+    }
   }
 
   /**
@@ -312,7 +336,7 @@ export class FiscalArchiveService<Tx = unknown> {
    * ambiente da captura e marca do simulador SÓ (e sempre) em simulação. Divergência → 422 FISCAL_XML_MISMATCH e nada
    * é gravado. Idempotente por (recebido, tipo, sha256). O banco carimba de novo pelo recebido.
    */
-  private async storeReceived(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult> {
+  private async storeReceived(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput, uploaded: string | null): Promise<FiscalFileStoreResult> {
     const port = this.deps.received;
     if (!port) throw new FiscalArchiveError('FISCAL_RECEIVED_ARCHIVE_NOT_READY');
     if (input.documentId !== undefined || input.eventId !== undefined) throw new FiscalArchiveError('FISCAL_FILE_NOT_ALLOWED', { reason: 'alvo' });
@@ -339,13 +363,7 @@ export class FiscalArchiveService<Tx = unknown> {
       throw new FiscalArchiveError('FISCAL_FILE_NOT_ALLOWED', { reason: 'escopo' });
     }
     const objectKey = `fiscal/${ctx.tenantId}/${ctx.companyId}/${received.competence}/${received.accessKey}-xml_recebido-${sha256.slice(0, 16)}.xml`;
-    try {
-      await this.deps.storage.putObject({ key: objectKey, body: Buffer.from(input.body), contentType: 'application/xml' });
-    } catch (error) {
-      this.deps.logger?.error({ event: 'fiscal.archive.storage_failed', receivedId: received.id, kind: input.kind, code: (error as { code?: string }).code ?? null },
-        'o armazenamento não gravou o XML recebido');
-      throw new FiscalArchiveError('FISCAL_ARCHIVE_STORAGE_UNAVAILABLE');
-    }
+    if (uploaded !== objectKey) throw new UploadFirst({ key: objectKey, contentType: 'application/xml', log: { receivedId: received.id, kind: input.kind } });
     const policy = await this.repository.currentPolicy(tx);
     const row: FiscalFileRow = {
       id: randomUUID(), tenantId: ctx.tenantId, companyId: ctx.companyId, documentId: null, receivedId: received.id, eventId: null, kind: 'xml_recebido',
@@ -374,7 +392,7 @@ export class FiscalArchiveService<Tx = unknown> {
    * simulador SÓ (e sempre) em simulação. Divergência → 422 FISCAL_XML_MISMATCH e nada é gravado. Idempotente por
    * (inutilização, sha256). Competência = mês do registro no fuso do estabelecimento (o banco carimba de novo).
    */
-  private async storeVoid(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult> {
+  private async storeVoid(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput, uploaded: string | null): Promise<FiscalFileStoreResult> {
     if (input.documentId !== undefined || input.receivedId !== undefined || input.eventId !== undefined) throw new FiscalArchiveError('FISCAL_FILE_NOT_ALLOWED', { reason: 'alvo' });
     if (!(input.body instanceof Uint8Array)) throw new FiscalArchiveError('FISCAL_XML_INVALID', { reason: 'corpo' });
     const numberVoid = typeof input.numberVoidId === 'string' ? await this.repository.findNumberVoid(tx, ctx, input.numberVoidId) : null;
@@ -404,13 +422,7 @@ export class FiscalArchiveService<Tx = unknown> {
     }
     const name = `inut-${numberVoid.model}-${numberVoid.series}-${numberVoid.from}-${numberVoid.to}`;
     const objectKey = `fiscal/${ctx.tenantId}/${ctx.companyId}/${competence}/${name}-xml_inutilizacao-${sha256.slice(0, 16)}.xml`;
-    try {
-      await this.deps.storage.putObject({ key: objectKey, body: Buffer.from(input.body), contentType: 'application/xml' });
-    } catch (error) {
-      this.deps.logger?.error({ event: 'fiscal.archive.storage_failed', numberVoidId: numberVoid.id, kind: input.kind, code: (error as { code?: string }).code ?? null },
-        'o armazenamento não gravou o XML da inutilização');
-      throw new FiscalArchiveError('FISCAL_ARCHIVE_STORAGE_UNAVAILABLE');
-    }
+    if (uploaded !== objectKey) throw new UploadFirst({ key: objectKey, contentType: 'application/xml', log: { numberVoidId: numberVoid.id, kind: input.kind } });
     const policy = await this.repository.currentPolicy(tx);
     const row: FiscalFileRow = {
       id: randomUUID(), tenantId: ctx.tenantId, companyId: ctx.companyId, documentId: null, receivedId: null, numberVoidId: numberVoid.id, eventId: null,

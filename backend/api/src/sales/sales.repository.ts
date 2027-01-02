@@ -137,6 +137,12 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
     return this.read(scope, tx, async (t) => (await this.load(t, checkScope(scope), id, false))?.doc ?? null);
   }
 
+  async getMany(scope: SalesScope, ids: readonly string[], tx?: DatabaseTransaction): Promise<Map<string, SalesDocument>> {
+    const wanted = [...new Set(ids.filter(isUuid).map((id) => id.toLowerCase()))];
+    if (wanted.length === 0) return new Map();
+    return this.read(scope, tx, async (t) => new Map((await this.loadMany(t, checkScope(scope), wanted, false)).map(({ doc }) => [doc.id, doc])));
+  }
+
   async lock(tx: DatabaseTransaction, scope: SalesScope, id: string): Promise<SalesDocument | null> {
     if (!isUuid(id)) return null;
     return (await this.load(tx, checkScope(scope), id, true))?.doc ?? null;
@@ -317,24 +323,34 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
   }
 
   private async load(tx: DatabaseTransaction, scope: SalesScope, id: string, lock: boolean): Promise<DocumentMeta | null> {
+    return (await this.loadMany(tx, scope, [id.toLowerCase()], lock))[0] ?? null;
+  }
+
+  private async loadMany(tx: DatabaseTransaction, scope: SalesScope, ids: readonly string[], lock: boolean): Promise<DocumentMeta[]> {
     const query = tx.select(DOCUMENT_COLUMNS).from(salesDocuments)
       .where(and(
         eq(salesDocuments.tenantId, scope.tenantId),
         eq(salesDocuments.companyId, scope.companyId),
-        eq(salesDocuments.id, id.toLowerCase()),
+        inArray(salesDocuments.id, [...ids]),
         isNull(salesDocuments.deletedAt),
       ))
-      .limit(1);
-    const [row] = lock ? await query.for('update') : await query;
-    if (!row) return null;
+      .orderBy(asc(salesDocuments.id));
+    const rows = lock ? await query.for('update') : await query;
+    if (rows.length === 0) return [];
+    const found = rows.map((row) => row.id);
     const [items, installments] = await Promise.all([
-      tx.select().from(salesDocumentItems).where(and(byDocument(salesDocumentItems, scope, row.id))).orderBy(asc(salesDocumentItems.position)),
-      tx.select().from(salesDocumentInstallments).where(and(byDocument(salesDocumentInstallments, scope, row.id))).orderBy(asc(salesDocumentInstallments.number)),
+      tx.select().from(salesDocumentItems).where(byDocument(salesDocumentItems, scope, ...found)).orderBy(asc(salesDocumentItems.position)),
+      tx.select().from(salesDocumentInstallments).where(byDocument(salesDocumentInstallments, scope, ...found)).orderBy(asc(salesDocumentInstallments.number)),
     ]);
-    return {
-      doc: { ...headerFromRow(row), items: items.map(itemFromRow), installments: installments.map(installmentFromRow) },
+    const itemsOf = byDocumentId(items);
+    const installmentsOf = byDocumentId(installments);
+    return rows.map((row) => ({
+      doc: {
+        ...headerFromRow(row), items: (itemsOf.get(row.id) ?? []).map(itemFromRow),
+        installments: (installmentsOf.get(row.id) ?? []).map(installmentFromRow),
+      },
       legacySource: row.legacySource ?? undefined,
-    };
+    }));
   }
 
   private async insertLines(tx: DatabaseTransaction, scope: SalesScope, documentId: string, prepared: PreparedSalesDocument, actor: string, items: boolean, installments = true): Promise<void> {
@@ -397,8 +413,19 @@ async function guard<T>(operation: PromiseLike<T>): Promise<T> {
   }
 }
 
-function byDocument(table: typeof salesDocumentItems | typeof salesDocumentInstallments | typeof salesDocumentEvents, scope: SalesScope, documentId: string) {
-  return and(eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), eq(table.documentId, documentId));
+/** As linhas de cada documento, na ordem em que vieram. */
+function byDocumentId<Row extends { documentId: string }>(rows: readonly Row[]): Map<string, Row[]> {
+  const grouped = new Map<string, Row[]>();
+  for (const row of rows) {
+    const list = grouped.get(row.documentId);
+    if (list) list.push(row);
+    else grouped.set(row.documentId, [row]);
+  }
+  return grouped;
+}
+
+function byDocument(table: typeof salesDocumentItems | typeof salesDocumentInstallments | typeof salesDocumentEvents, scope: SalesScope, ...documentIds: string[]) {
+  return and(eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), inArray(table.documentId, documentIds));
 }
 
 /** Colunas que a alteração regrava (as fixas — tipo, número, origem, criação — ficam de fora). */

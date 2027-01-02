@@ -64,11 +64,12 @@ export interface FiscalOriginSources<Tx = unknown> {
    * país, `pais_bacen`) é a dessa data, nunca o "hoje" do servidor.
    */
   party(tx: Tx, scope: FiscalScope, id: string, factDate: string): Promise<OriginParty | null>;
-  product(tx: Tx, scope: FiscalScope, id: string): Promise<OriginProduct | null>;
   /** R27-B6: composição do preço gravada da operação; `null` = nada é cobrado por fora. */
   priceComposition(tx: Tx, scope: FiscalScope, origin: CompositionOriginRef): Promise<SaleTaxSplit | null>;
   /** PEND-146: o título só com o IPI e o ICMS-ST da venda cobrada sem eles; `null` = não há (ou foi cancelado). */
   taxSupplement?(tx: Tx, scope: FiscalScope, saleId: string): Promise<{ dueDate: string; amountCents: number; method: string } | null>;
+  /** Os produtos pedidos que existem, pelo id, numa leitura só. */
+  products(tx: Tx, scope: FiscalScope, ids: readonly string[]): Promise<Map<string, OriginProduct>>;
   contract(tx: Tx, scope: FiscalScope, id: string): Promise<RecurringContract | null>;
   contractBillings(tx: Tx, scope: FiscalScope, contractId: string): Promise<ContractBilling[]>;
   /**
@@ -183,21 +184,23 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         })),
       };
     },
-    async product(tx, scope, id) {
-      if (!UUID.test(id)) return null;
-      const [row] = await tx.select({
+    async products(tx, scope, ids) {
+      const wanted = [...new Set(ids.filter((id) => UUID.test(id)))];
+      if (wanted.length === 0) return new Map();
+      const rows = await tx.select({
         id: catalogItems.id, type: catalogItems.type, name: catalogItems.name, ncm: catalogItems.ncm, cest: catalogItems.cest, origin: catalogItems.origin,
         nbs: catalogItems.nbs, cclasstrib: catalogItems.cclasstrib, indOp: catalogItems.indOp, serviceCodeLc116: catalogItems.serviceCodeLc116,
         cTribNac: catalogItems.cTribNac,
         sku: catalogItems.sku, unit: catalogItems.unit, gtin: catalogItems.gtin,
       }).from(catalogItems)
-        .where(and(eq(catalogItems.tenantId, scope.tenantId), eq(catalogItems.companyId, scope.companyId), eq(catalogItems.id, id), isNull(catalogItems.deletedAt)));
-      if (!row) return null;
-      const fiscal: CatalogItem['fiscal'] = Object.fromEntries(Object.entries({
-        ncm: present(row.ncm), cest: present(row.cest), nbs: present(row.nbs), cClassTrib: present(row.cclasstrib), indOp: present(row.indOp),
-        serviceCodeLc116: present(row.serviceCodeLc116), cTribNac: present(row.cTribNac), origin: row.origin === null ? undefined : (row.origin as CatalogOrigin),
-      }).filter(([, value]) => value !== undefined));
-      return { id: row.id, type: row.type, name: row.name, fiscal, sku: row.sku, unit: row.unit, ...(row.gtin ? { gtin: row.gtin } : {}) };
+        .where(and(eq(catalogItems.tenantId, scope.tenantId), eq(catalogItems.companyId, scope.companyId), inArray(catalogItems.id, wanted), isNull(catalogItems.deletedAt)));
+      return new Map(rows.map((row) => {
+        const fiscal: CatalogItem['fiscal'] = Object.fromEntries(Object.entries({
+          ncm: present(row.ncm), cest: present(row.cest), nbs: present(row.nbs), cClassTrib: present(row.cclasstrib), indOp: present(row.indOp),
+          serviceCodeLc116: present(row.serviceCodeLc116), cTribNac: present(row.cTribNac), origin: row.origin === null ? undefined : (row.origin as CatalogOrigin),
+        }).filter(([, value]) => value !== undefined));
+        return [row.id, { id: row.id, type: row.type, name: row.name, fiscal, sku: row.sku, unit: row.unit, ...(row.gtin ? { gtin: row.gtin } : {}) }];
+      }));
     },
     contract: (tx, scope, id) => contracts.get(scope, id, tx),
     contractBillings: (tx, scope, contractId) => contracts.listBillings(scope, contractId, tx),
@@ -254,7 +257,8 @@ export function inMemoryFiscalOriginSources(repositories: {
       const party = await repositories.parties.get(scope, id);
       return party && !party.anonymizedAt ? party : null;
     },
-    product: (_tx, scope, id) => repositories.catalog.get(scope, id),
+    products: async (_tx, scope, ids) => new Map((await Promise.all([...new Set(ids)].map((id) => repositories.catalog.get(scope, id))))
+      .flatMap((item) => (item ? [[item.id, item]] : []))),
     contract: async (_tx, scope, id) => (repositories.contracts ? repositories.contracts.get(scope, id) : null),
     contractBillings: async (_tx, scope, contractId) => (repositories.contracts ? repositories.contracts.listBillings(scope, contractId) : []),
     posSaleDay: async (_tx, _scope, posSaleId) => {

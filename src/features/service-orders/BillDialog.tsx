@@ -174,7 +174,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
                   <p className="flex justify-between gap-3"><span>{totalDifferenceLabel(data.taxesOnTopCents!)}</span><span className="tabular-nums">{brl(data.taxesOnTopCents!)}</span></p>
                 </>
               ) : null}
-              <p className="flex justify-between gap-3 font-semibold"><span>Total da venda</span><span className="tabular-nums">{brl(data.totalCents)}</span></p>
+              <p className="flex justify-between gap-3 font-semibold"><span>{data.totalPending ? "Total (ainda pode mudar)" : "Cliente paga"}</span><span className="tabular-nums">{brl(data.totalCents)}</span></p>
             </div>
             <div className="space-y-1">
               <h3 className="font-medium">Parcelas estimadas</h3>

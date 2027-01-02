@@ -149,6 +149,31 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
     });
   }
 
+  async findByCodes(scope: CatalogScope, codes: { gtins: readonly string[]; skus: readonly string[] }): Promise<{ byGtin: Map<string, CatalogItem>; bySku: Map<string, CatalogItem> }> {
+    const checked = assertScope(scope);
+    return this.database.withTenantScope(checked, async (tx) => {
+      const owners = new Map<string, string>();
+      // A ordem de `skuOwners` põe o item antes da variação: vale o primeiro dono.
+      for (const owner of await this.skuOwners(tx, checked, codes.skus, null)) if (!owners.has(owner.sku)) owners.set(owner.sku, owner.itemId);
+      const gtins = [...new Set(codes.gtins)];
+      const found = gtins.length === 0 ? [] : (await tx.execute(sql`
+        SELECT DISTINCT ON (code.gtin) code.gtin, i.id::text AS id
+          FROM pg_catalog.jsonb_array_elements_text(${JSON.stringify(gtins)}::jsonb) AS code(gtin)
+         CROSS JOIN LATERAL (
+            SELECT own.id FROM public.catalog_items own WHERE own.tenant_id = ${checked.tenantId} AND own.company_id = ${checked.companyId} AND own.gtin = code.gtin
+             UNION
+            SELECT v.item_id FROM public.catalog_item_variants v WHERE v.tenant_id = ${checked.tenantId} AND v.company_id = ${checked.companyId} AND v.gtin = code.gtin AND v.deleted_at IS NULL
+          ) AS owner
+          JOIN public.catalog_items i ON i.tenant_id = ${checked.tenantId} AND i.company_id = ${checked.companyId} AND i.id = owner.id
+         WHERE i.deleted_at IS NULL AND i.active
+         ORDER BY code.gtin, dz23_private.search_normalize(i.name), pg_catalog.lower(i.sku), i.id
+      `)).rows as Row[];
+      const items = new Map((await this.loadItems(tx, checked, [...new Set([...owners.values(), ...found.map((row) => String(row.id))])])).map((item) => [item.id, item]));
+      const pick = (pairs: ReadonlyArray<readonly [string, string]>) => new Map(pairs.flatMap(([code, id]) => (items.has(id) ? [[code, items.get(id)!] as const] : [])));
+      return { byGtin: pick(found.map((row) => [String(row.gtin), String(row.id)])), bySku: pick([...owners]) };
+    });
+  }
+
   async create(tx: DatabaseTransaction, scope: CatalogScope, input: CatalogItemInput, actorId: string, options: CatalogCreateOptions = {}): Promise<CatalogItem> {
     const checked = assertScope(scope);
     if (options.id !== undefined && !UUID_PATTERN.test(options.id)) throw new Error('CATALOG_ITEM_ID_INVALID');

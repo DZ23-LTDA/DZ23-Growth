@@ -155,6 +155,7 @@ class UnavailableBillingRepository implements BillingRepository {
   async getCheckoutEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async getLatestCheckoutEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async getLatestPublicCheckout(): Promise<never> { throw new BillingUnavailableError(); }
+  async recordCurrentCheckout(): Promise<never> { throw new BillingUnavailableError(); }
   async getWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async recordWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async claimWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }

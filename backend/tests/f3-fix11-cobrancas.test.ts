@@ -138,9 +138,11 @@ describe('F3-FIX11 (a): tarifa e líquido da cobrança paga', () => {
     repository.seedInstallment(CHARGES_SCOPE, chargeInstallment());
     const lookups: string[] = [];
     const providerFees: ChargeProviderFeeReader<unknown> = {
-      async find(_tx, _scope, provider, providerChargeId) {
-        lookups.push(`${provider}:${providerChargeId}`);
-        return fees.get(`${provider}:${providerChargeId}`) ?? null;
+      async find(_tx, _scope, charges) {
+        return charges.map(({ provider, providerChargeId }) => {
+          lookups.push(`${provider}:${providerChargeId}`);
+          return fees.get(`${provider}:${providerChargeId}`) ?? null;
+        });
       },
     };
     const service = new ChargesService<unknown>({

@@ -400,6 +400,14 @@ export class DrizzleBillingRepository implements BillingRepository {
     }
   }
 
+  async recordCurrentCheckout(event: BillingEventRecord, previous: string | undefined): Promise<boolean> {
+    try {
+      return await this.client.recordCurrentCheckout(event, previous);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
   async getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined> {
     try {
       return await this.client.getWebhookEvent(stripeEventId);

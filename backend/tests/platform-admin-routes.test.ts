@@ -339,13 +339,9 @@ describe('Platform admin API routes', () => {
       rotationStarted: false,
       manualRotationRequired: true,
     });
-    expect(retryResponse.statusCode).toBe(200);
-    expect(retryResponse.json().data).toMatchObject({
-      id: 'meta-whatsapp',
-      ok: false,
-      retried: false,
-      reason: expect.any(String),
-    });
+    // Canal não é aviso: só se repete o que está parado, e a resposta nunca finge que repetiu.
+    expect(retryResponse.statusCode).toBe(404);
+    expect(retryResponse.json().error).toMatchObject({ code: 'PLATFORM_STOPPED_WORK_NOT_FOUND' });
   });
 
   it('records and reads sanitized secret rotation evidence through the protected platform contract', async () => {

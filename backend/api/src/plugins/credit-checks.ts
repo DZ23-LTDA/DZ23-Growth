@@ -123,7 +123,7 @@ const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND'], 'Cadastro não encontrado (
 const E409 = errorEnvelope(409, ['CREDIT_IDEMPOTENCY_KEY_REUSED'], 'A chave de envio já foi usada em outra consulta');
 const E422 = errorEnvelope(422, ['CREDIT_PARTY_DOCUMENT_REQUIRED', 'CREDIT_PARTY_ANONYMIZED', 'CREDIT_DOCUMENT_NOT_FOUND', 'CREDIT_PROVIDER_REJECTED'], 'Pessoa sem CPF/CNPJ, documento sem registro no provedor ou pedido recusado pelo provedor');
 const E502 = errorEnvelope(502, ['CREDIT_PROVIDER_AUTH', 'CREDIT_PROVIDER_INVALID_RESPONSE'], 'O provedor recusou a credencial ou respondeu fora do contrato; nada foi gravado');
-const E503 = errorEnvelope(503, ['CREDIT_PROVIDER_NOT_CONFIGURED', 'CREDIT_PROVIDER_UNAVAILABLE', 'CREDIT_PROVIDER_RATE_LIMITED', 'AUDIT_WRITE_FAILED'], 'Consulta pronta aguardando a credencial do provedor, provedor fora do ar ou auditoria que não gravou; nada foi gravado');
+const E503 = errorEnvelope(503, ['CREDIT_PROVIDER_NOT_CONFIGURED', 'CREDIT_PROVIDER_UNAVAILABLE', 'CREDIT_PROVIDER_RATE_LIMITED', 'AUDIT_WRITE_FAILED', 'CREDIT_CHECK_NOT_RECORDED'], 'Consulta pronta aguardando a credencial do provedor, provedor fora do ar ou auditoria que não gravou; nada foi gravado. CREDIT_CHECK_NOT_RECORDED: consultada e cobrada, sem gravar; não repetir');
 const E504 = errorEnvelope(504, ['CREDIT_PROVIDER_TIMEOUT'], 'O provedor não respondeu em 10 segundos; nada foi gravado');
 
 // Sem `format: uuid`: id fora do formato responde 404 (como o inexistente), não 400 antes do perfil.

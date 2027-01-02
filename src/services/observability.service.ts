@@ -1,3 +1,4 @@
+import { pagePath, readAllPages } from '@/lib/all-pages';
 import { runtime } from '@/config/runtime';
 import { api } from '@/lib/api';
 import { useMonitoringStore, type Incident, type IncidentSeverity, type ObservabilityIntegration, type ObservabilityMetricsSnapshot, type ObservabilityProvider } from '@/stores/monitoringStore';
@@ -86,7 +87,10 @@ export const observabilityService = {
   },
   async listIncidents(): Promise<Incident[]> {
     if (!runtime.USE_REST_API) return useMonitoringStore.getState().incidents;
-    return unwrap(await api.get<Envelope<Incident[]>>('/api/observability/incidents', { retry: false }));
+    return readAllPages(async (page) => {
+      const answer = await api.get<Envelope<Incident[]> & { meta?: { hasMore?: boolean } }>(pagePath('/api/observability/incidents', page), { retry: false });
+      return { data: unwrap(answer), ...(answer.meta ? { meta: answer.meta } : {}) };
+    });
   },
 
   async openIncident(input: { service: string; severity: IncidentSeverity; message: string; source: string }): Promise<Incident> {

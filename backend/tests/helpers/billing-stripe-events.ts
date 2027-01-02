@@ -38,6 +38,8 @@ export function segBilling(input: {
   gateway?: (repository: BillingRepository) => BillingCheckoutGateway;
   /** STRIPE_PRICE_* que ligam planos a preços. */
   precos?: NodeJS.ProcessEnv;
+  /** O que a Stripe devolve ao ler um aviso pelo código. */
+  avisos?: (id: string) => Promise<unknown>;
   /** Outro repositório (Postgres) no lugar do de memória. */
   repository?: BillingRepository;
 } = {}): { billing: BillingService; repository: BillingRepository; subscription: BillingSubscription } {
@@ -70,20 +72,23 @@ export function segBilling(input: {
       input.retomadas?.push(id);
       return true;
     },
+    ...(input.avisos ? { retrieveEvent: input.avisos } : {}),
     ...(input.renovacao?.cancelSubscription ? { cancelSubscription: input.renovacao.cancelSubscription.bind(input.renovacao) } : {}),
   };
   return { billing: new BillingService(repository, { stripeWebhookSecret: STRIPE_TEST_SECRET, checkoutGateway: input.gateway?.(repository) ?? gateway }), repository, subscription };
 }
 
 /** Entrega o aviso em POST /api/webhooks/stripe, assinado como a Stripe assina. `secret` errado = aviso que não veio da Stripe. */
-export async function avisar(app: FastifyInstance, event: Record<string, unknown>, secret = STRIPE_TEST_SECRET) {
+/** O aviso como a Stripe o manda: o corpo e a assinatura dele. */
+export function assinado(event: Record<string, unknown>, secret = STRIPE_TEST_SECRET): { payload: string; signature: string } {
   const payload = JSON.stringify(event);
   const timestamp = Math.floor(Date.now() / 1000);
-  const v1 = createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex');
-  return app.inject({
-    method: 'POST', url: '/api/webhooks/stripe',
-    headers: { 'content-type': 'application/json', 'stripe-signature': `t=${timestamp},v1=${v1}` }, payload,
-  });
+  return { payload, signature: `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}` };
+}
+
+export async function avisar(app: FastifyInstance, event: Record<string, unknown>, secret = STRIPE_TEST_SECRET) {
+  const { payload, signature } = assinado(event, secret);
+  return app.inject({ method: 'POST', url: '/api/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signature }, payload });
 }
 
 const s = (at: number) => Math.floor(at / 1000);

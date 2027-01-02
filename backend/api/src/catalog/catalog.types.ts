@@ -284,6 +284,11 @@ export interface CatalogRepository<Tx> {
   list(scope: CatalogScope, query: CatalogListQuery): Promise<CatalogListResult>;
   get(scope: CatalogScope, id: string): Promise<CatalogItem | null>;
   findBySku(scope: CatalogScope, sku: string): Promise<CatalogSkuMatch | null>;
+  /**
+   * Vários códigos de uma vez: o item ATIVO de cada GTIN (no item ou numa variação; havendo mais de um, o primeiro da lista do catálogo) e o
+   * item vivo dono de cada SKU, pela forma minúscula.
+   */
+  findByCodes(scope: CatalogScope, codes: { gtins: readonly string[]; skus: readonly string[] }): Promise<{ byGtin: Map<string, CatalogItem>; bySku: Map<string, CatalogItem> }>;
   create(tx: Tx, scope: CatalogScope, input: CatalogItemInput, actorId: string, options?: CatalogCreateOptions): Promise<CatalogItem>;
   update(tx: Tx, scope: CatalogScope, id: string, patch: CatalogItemPatch, actorId: string): Promise<{ before: CatalogItem; after: CatalogItem }>;
   /** F2-FIX2: trava o item vivo na transação (FOR UPDATE) e o devolve; inexistente → CATALOG_ITEM_NOT_FOUND. */

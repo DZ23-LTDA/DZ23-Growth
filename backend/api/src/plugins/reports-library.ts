@@ -3,7 +3,7 @@ import { AccessDeniedError, accessDeniedMessage, requireAnyAccess } from '../acc
 import { successResponse } from '../core/responses.js';
 import { METRIC_CATALOG, ReportCatalogError } from '../reports/catalog/index.js';
 import {
-  ReportEngineError, assertLibrary, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf, runReport,
+  ReportEngineError, assertLibrary, buildReportScope, companyModuleGate, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf, runReport,
 } from '../reports/engine/index.js';
 import { reportDeniedMessage } from '../reports/library/denied-message.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
@@ -160,17 +160,7 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
   const now = dependencies.now ?? (() => new Date());
   const executor = dependencies.executor ?? postgresReportReadExecutor(app.database);
   const timeZoneOf = dependencies.timeZoneOf ?? postgresCompanyTimeZone(app.database);
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
-    try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      // Módulo desligado, fora da licença ou do plano (4xx): o relatório some. Falha do banco (5xx) sobe.
-      const status = (error as { statusCode?: unknown })?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  });
+  const moduleEnabled = dependencies.moduleEnabled ?? companyModuleGate(app);
   /** Alvos que revelam alguma métrica do catálogo (portão do catálogo: relatórios: ver OU um deles). */
   const metricTargets: AccessTarget[] = [VIEW_REPORTS, ...new Map(catalog.flatMap((metric) => metric.revealedBy)
     .map((target) => [target.resource, { resource: target.resource as AccessTarget['resource'], action: 'view' as const }])).values()];

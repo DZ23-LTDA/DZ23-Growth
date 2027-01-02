@@ -34,6 +34,14 @@ export class DrizzleUserPersistenceClient implements UserPersistenceClient {
     return row ? userFromRpcRow(row) : undefined;
   }
 
+  async findUsersByIds(userIds: readonly string[]): Promise<UserPersistenceRow[]> {
+    const result = await this.client.execute(sql`
+      SELECT found.* FROM pg_catalog.jsonb_array_elements_text(${JSON.stringify(userIds)}::jsonb) AS wanted(id)
+       CROSS JOIN LATERAL lookup_user_by_id(wanted.id) AS found
+    `);
+    return (result.rows as UserRpcRow[]).map(userFromRpcRow);
+  }
+
   async findUserByEmail(email: string): Promise<UserPersistenceRow | undefined> {
     const result = await this.client.execute(sql`
       SELECT * FROM lookup_user_by_email(${email})

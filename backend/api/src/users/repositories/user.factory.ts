@@ -105,6 +105,10 @@ class UnavailableUserRepository implements UserRepository {
     throw new UsersUnavailableError();
   }
 
+  async getUsersByIds(): Promise<never> {
+    throw new UsersUnavailableError();
+  }
+
   async getUserByEmail(): Promise<never> {
     throw new UsersUnavailableError();
   }

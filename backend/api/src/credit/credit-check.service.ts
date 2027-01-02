@@ -1,11 +1,12 @@
 import { hkdfSync } from 'node:crypto';
 
+import { isTransientDatabaseError } from '../database/transient-error.js';
 import { creditProviderNotConfigured, creditStatusFor, isCreditReport, CreditProviderError } from './credit-check.port.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
 import type { PartyScope } from '../parties/index.js';
-import type { CreditCheckProvider } from './credit-check.port.js';
+import type { CreditCheckProvider, CreditReport } from './credit-check.port.js';
 import type { CreditCheck, CreditChecksStore, CreditParty } from './credit-checks.repository.js';
 
 /**
@@ -21,9 +22,10 @@ import type { CreditCheck, CreditChecksStore, CreditParty } from './credit-check
  *   5. Consulta feita: grava o resumo, muda `parties.credit_status` pela recomendação e grava
  *      `credit.check` na trilha, tudo na mesma transação. A trilha NÃO leva o resultado detalhado.
  *
- * Custo conhecido (registrado nas decisões): a chamada ao provedor acontece com a transação aberta e
- * a pessoa travada (até 10 s). Se a gravação ou a auditoria falharem DEPOIS da resposta paga, a
- * consulta já foi cobrada pelo provedor e não fica registrada (falha fechada: nada sem auditoria).
+ * O provedor é chamado FORA da transação: a conferência termina antes, e a fila da pessoa e da chave continua
+ * por uma trava da conexão (`transactionThen`), então dois cliques ainda geram UMA cobrança. Custo conhecido: se a
+ * gravação ou a auditoria falharem DEPOIS da resposta paga, a consulta já foi cobrada pelo provedor e não fica
+ * registrada (falha fechada: nada sem auditoria).
  */
 export const CREDIT_REUSE_WINDOW_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -34,6 +36,7 @@ export type CreditApiErrorCode =
   | 'CREDIT_PARTY_DOCUMENT_REQUIRED'
   | 'CREDIT_IDEMPOTENCY_KEY_REUSED'
   | 'CREDIT_PARTY_ANONYMIZED'
+  | 'CREDIT_CHECK_NOT_RECORDED'
   | 'PARTY_NOT_FOUND'
   | 'ACCESS_ACTION_DENIED';
 
@@ -89,6 +92,13 @@ export type CreditCheckCommand = { confirmCost?: boolean; force?: boolean; idemp
 
 export type CreditCheckResult = { check: CreditCheck; reused: boolean };
 
+type Prepared = { done: CreditCheckResult } | { ask: { provider: CreditCheckProvider; document: Parameters<CreditCheckProvider['check']>[0]['document'] } };
+
+type PaidCheck = { id: string; partyId: string; report: CreditReport; idempotencyKey: string };
+
+/** Cada tentativa já espera até o limite de trava do banco. */
+const RECORD_ATTEMPTS = 3;
+
 export class CreditCheckService<Tx = unknown> {
   private readonly store: CreditChecksStore<Tx>;
   private readonly provider: CreditCheckProvider | null;
@@ -123,7 +133,10 @@ export class CreditCheckService<Tx = unknown> {
     const { scope, actorId } = context;
     const id = idempotentCreditCheckId(scope, actorId, partyId, command.idempotencyKey);
 
-    return this.store.transaction(scope, async (tx) => {
+    return this.store.transactionThen<Prepared, CreditCheckResult>(scope, async (tx, queue) => {
+      // A fila antes da leitura: o segundo pedido igual só lê depois que o primeiro gravou.
+      await queue(`chave:${command.idempotencyKey}`);
+      await queue(`pessoa:${partyId}`);
       const party = await this.store.lockParty(tx, scope, partyId);
       if (!party) throw creditPartyNotFound();
       context.authorize(party);
@@ -136,28 +149,60 @@ export class CreditCheckService<Tx = unknown> {
       // cobrança nem nova auditoria. Mesma chave em outra consulta: 409 sem chamar (e pagar) o provedor.
       const sameKey = await this.store.findByIdempotencyKey(tx, scope, command.idempotencyKey);
       if (sameKey) {
-        if (sameKey.partyId === partyId && sameKey.requestedBy === actorId) return { check: sameKey, reused: false };
+        if (sameKey.partyId === partyId && sameKey.requestedBy === actorId) return { done: { check: sameKey, reused: false } };
         throw idempotencyKeyReused();
       }
 
       if (!command.force) {
         const recent = await this.store.latestSince(tx, scope, partyId, new Date(this.now().getTime() - CREDIT_REUSE_WINDOW_DAYS * DAY_MS));
-        if (recent) return { check: recent, reused: true };
+        if (recent) return { done: { check: recent, reused: true } };
       }
 
       if (!party.document) {
         throw new CreditApiError(422, 'CREDIT_PARTY_DOCUMENT_REQUIRED', 'Esta pessoa não tem CPF nem CNPJ no cadastro. Preencha o documento para consultar o crédito.');
       }
       if (!this.provider) throw creditProviderNotConfigured();
-
-      const report = await this.provider.check({ document: { kind: party.document.kind, value: party.document.value }, purpose: 'concessao_credito' });
-      if (!isCreditReport(report) || report.provider !== this.provider.id) {
+      return { ask: { provider: this.provider, document: { kind: party.document.kind, value: party.document.value } } };
+    }, async (prepared) => {
+      if ('done' in prepared) return prepared.done;
+      const { provider, document } = prepared.ask;
+      const report = await provider.check({ document, purpose: 'concessao_credito' });
+      if (!isCreditReport(report) || report.provider !== provider.id) {
         throw new CreditProviderError('CREDIT_PROVIDER_INVALID_RESPONSE', 'O provedor devolveu um relatório em formato inesperado. Nada foi gravado; avise o suporte do DZ23.', 502);
       }
+      return this.recordPaid(context, { id, partyId, report, idempotencyKey: command.idempotencyKey });
+    });
+  }
 
+  /** A consulta já foi paga: o banco ocupado não pode virar um convite a pagar de novo. Insiste; se não der, diz para não repetir. */
+  private async recordPaid(context: CreditWriteContext, done: PaidCheck): Promise<CreditCheckResult> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.record(context, done);
+      } catch (error) {
+        if (!isTransientDatabaseError(error)) throw error;
+        if (attempt === RECORD_ATTEMPTS) {
+          throw new CreditApiError(503, 'CREDIT_CHECK_NOT_RECORDED',
+            'A consulta foi feita e cobrada pelo provedor, mas o resultado não foi gravado. Não consulte de novo agora: avise o suporte do DZ23.');
+        }
+      }
+    }
+  }
+
+  /** Grava a consulta feita, a situação da pessoa e a trilha, tudo junto. A pessoa pode ter mudado durante a consulta: confere de novo. */
+  private async record(context: CreditWriteContext, done: PaidCheck): Promise<CreditCheckResult> {
+    const { scope, actorId } = context;
+    const { id, partyId, report, idempotencyKey } = done;
+    return this.store.transaction(scope, async (tx) => {
+      const party = await this.store.lockParty(tx, scope, partyId);
+      if (!party) throw creditPartyNotFound();
+      if (party.anonymized) throw creditPartyAnonymized();
+      // A tentativa anterior pode ter gravado e a resposta se perdeu.
+      const saved = await this.store.findById(tx, scope, id);
+      if (saved) return { check: saved, reused: false };
       let check: CreditCheck;
       try {
-        check = await this.store.insert(tx, scope, { id, partyId, report, requestedBy: actorId, idempotencyKey: command.idempotencyKey, createdAt: this.now() });
+        check = await this.store.insert(tx, scope, { id, partyId, report, requestedBy: actorId, idempotencyKey, createdAt: this.now() });
       } catch (error) {
         // Mesma chave com outra pessoa consultada (id diferente, chave igual): recusa sem gravar.
         if (isIdempotencyConflict(error)) throw idempotencyKeyReused();

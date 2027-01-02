@@ -213,6 +213,11 @@ export interface BillingRepository {
   getLatestCheckoutEvent(tenantId: string, companyId: string): Promise<BillingEventRecord | undefined>;
   /** O último checkout aberto pelo site com este e-mail, antes de existir empresa. */
   getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined>;
+  /**
+   * Grava a sessão de checkout como a vigente da empresa (ou do e-mail, no site), só se a vigente ainda for `previous`, a lida no começo do
+   * pedido. false = outro pedido gravou antes, e nada mudou. Quem decide é o banco: vale mesmo para quem perdeu a trava no meio.
+   */
+  recordCurrentCheckout(event: BillingEventRecord, previous: string | undefined): Promise<boolean>;
   getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined>;
   recordWebhookEvent(event: WebhookEventRecord): Promise<WebhookEventRecord>;
   claimWebhookEvent(input: WebhookEventClaimInput): Promise<WebhookEventClaim>;

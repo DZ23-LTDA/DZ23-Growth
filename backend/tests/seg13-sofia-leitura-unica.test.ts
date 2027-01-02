@@ -156,6 +156,7 @@ const ELSEWHERE: Readonly<Record<string, { why: string; reaches: Readonly<Record
       'privacy/subject-requests/legal-hold-guard: companyHasLegalHold': 1,
       'privacy/subject-requests/legal-hold-guard: underLegalHold': 1,
       'privacy/subject-requests/legal-hold-reach: holdReached': 1,
+      'privacy/subject-requests/legal-hold-reach: keepLegalHolds': 1,
       'privacy/subject-requests/legal-hold-reach: lockLegalHolds': 1,
       'privacy/subject-requests/legal-hold-reach: reachItems': 1,
       'privacy/subject-requests/party-conversations.eraser: eraseConversations': 1,

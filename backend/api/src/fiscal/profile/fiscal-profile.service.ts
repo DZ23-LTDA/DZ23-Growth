@@ -327,6 +327,14 @@ export class FiscalProfileService<Tx = unknown> {
     });
   }
 
+  /** `findAt` de vários estabelecimentos da empresa numa leitura só; quem não tem perfil (ou não é da empresa) fica de fora. */
+  async findManyAt(scope: FiscalProfileScope, wanted: ReadonlyArray<{ establishmentId: string; factDate: string }>, knownAt?: Date | string): Promise<Map<string, FiscalProfileVersion>> {
+    const dates = new Map(wanted.map(({ establishmentId, factDate }) => [establishmentId, dateOf(factDate)]));
+    const known = this.known(knownAt);
+    const rows = await this.run(scope, (tx) => this.backend.repository.profileRowsOf(tx, scope, [...dates.keys()], known));
+    return new Map(rows.filter((row) => isVisibleAt(row, dates.get(row.establishmentId)!, known)).map((row) => [row.establishmentId, toFiscalProfileVersion(row)]));
+  }
+
   /** Linha do tempo (vigência) conhecida em `knownAt` (padrão: agora). */
   async timeline(scope: FiscalProfileScope, establishmentId: string, knownAt?: Date | string): Promise<FiscalProfileVersion[]> {
     const known = this.knownOrCurrent(knownAt);

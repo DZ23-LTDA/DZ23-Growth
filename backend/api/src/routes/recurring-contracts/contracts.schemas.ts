@@ -4,6 +4,7 @@ import { PRICE_TAX_MODES } from '../../../../shared/src/price-tax.js';
 import { PUBLIC_BUYER_CODES } from '../../../../shared/src/public-buyer.js';
 import { BILLING_FREQUENCIES, MAX_BILLING_DATES } from '../../../../shared/src/recurrence.js';
 import { PAYMENT_METHODS, SALES_DISCOUNT_TYPES } from '../../../../shared/src/sales.js';
+import { listPageQuerySchema } from '../../core/list-page.js';
 import { versionSchema } from '../../database/row-version.js';
 import {
   ADJUSTMENT_INDEXES,
@@ -118,7 +119,7 @@ export const endContractBodySchema = z.object({ date: DATE, version: VERSION.opt
 export const transitionBodySchema = z.object({ version: VERSION.optional() }).strict();
 export const activateBodySchema = z.object({ version: VERSION.optional(), expectedTotalCents: CENTS.optional() }).strict();
 
-export const listContractsQuerySchema = z.object({
+export const listContractsQuerySchema = listPageQuerySchema.extend({
   companyId: z.string().optional(),
   status: z.enum(CONTRACT_STATUSES).optional(),
   partyId: ID.optional(),
@@ -212,8 +213,8 @@ const contractBodyDoc = {
 export const listContractsRouteSchema = {
   tags, security,
   summary: 'Lista os contratos recorrentes da empresa da sessão',
-  description: 'Query: status (rascunho | ativo | suspenso | encerrado), partyId, q (número, pessoa ou observações). Exige contracts.view; "só os seus" filtra pelo dono.',
-  response: { 200: ok('{ items }: resumo de cada contrato (sem itens), do maior número para o menor'), 400: E400, 401: E401, 403: E403 },
+  description: 'Query: status (rascunho | ativo | suspenso | encerrado), partyId, q (número, pessoa ou observações), page e pageSize (200 por padrão e no máximo). Exige contracts.view; "só os seus" filtra pelo dono.',
+  response: { 200: ok('{ items }: resumo de cada contrato (sem itens), do maior número para o menor; meta: page, pageSize e hasMore'), 400: E400, 401: E401, 403: E403 },
 } as const;
 
 export const getContractRouteSchema = {

@@ -4,10 +4,11 @@
  * `provider_health_checks` pela função `dz23_private.f3_record_finance_worker_health` (só o papel do
  * agendador executa; ver `postgresFinanceWorkerHealthSink`). No mesmo processo (desenvolvimento e
  * testes) também vale a memória do runtime (`financeWorkerJobHealth`, por rotina E empresa).
- * Regra: 3 ou mais falhas seguidas numa rotina → `degradado`; mostra sempre a PIOR rotina. Nada de rede.
+ * Regra: 3 ou mais falhas seguidas numa rotina → `degradado` (a conferência dos pagamentos, na primeira); mostra sempre a PIOR rotina. Nada de rede.
  */
 import { sql } from 'drizzle-orm';
 
+import { PAYMENTS_RECONCILIATION_JOB } from '../../../payments/reconciliation/payments-reconciliation.job.js';
 import { FINANCE_JOBS } from '../../../scheduler/finance-jobs.js';
 import { financeWorkerJobHealth } from '../../../scheduler/finance-worker.runtime.js';
 
@@ -17,16 +18,23 @@ import type { ProviderHealthEntryFactory, ProviderMode, StoredProviderHealth } f
 
 export const FINANCE_WORKER_HEALTH_PREFIX = 'worker:';
 export const FINANCE_WORKER_DEGRADED_AFTER = 3;
+/** Rotina diária que avisa diferença de dinheiro: esperar três dias esconderia a diferença. */
+const DEGRADED_AFTER_BY_JOB: Readonly<Record<string, number>> = { [PAYMENTS_RECONCILIATION_JOB]: 1 };
+const isDegraded = (state: JobState) => state.consecutiveFailures >= (DEGRADED_AFTER_BY_JOB[state.job] ?? FINANCE_WORKER_DEGRADED_AFTER);
 
 type JobState = { job: string; consecutiveFailures: number; lastSuccessAt: string | null; checkedAt: string | null };
 
 function summarize(states: readonly JobState[], checkedAt: string): { health: ProviderHealth; lastSuccessAt: string | null } | null {
   if (states.length === 0) return null;
-  const worst = [...states].sort((left, right) => right.consecutiveFailures - left.consecutiveFailures || left.job.localeCompare(right.job))[0]!;
+  const worst = [...states].sort((left, right) => Number(isDegraded(right)) - Number(isDegraded(left)) || right.consecutiveFailures - left.consecutiveFailures || left.job.localeCompare(right.job))[0]!;
   const successes = states.map((state) => state.lastSuccessAt).filter((at): at is string => at !== null).sort();
   const lastSuccessAt = successes.length === states.length ? successes[0]! : (successes.at(-1) ?? null);
   const latest = states.map((state) => state.checkedAt).filter((at): at is string => at !== null).sort().at(-1) ?? checkedAt;
-  if (worst.consecutiveFailures >= FINANCE_WORKER_DEGRADED_AFTER) {
+  if (isDegraded(worst)) {
+    if (worst.job === PAYMENTS_RECONCILIATION_JOB) {
+      return { health: { status: 'degradado', checkedAt: latest, latencyMs: null,
+        message: 'A conferência dos pagamentos achou diferença entre o provedor, o sistema e o extrato, ou não conseguiu conferir tudo. Nada foi corrigido: veja a trilha.' }, lastSuccessAt };
+    }
     return { health: { status: 'degradado', checkedAt: latest, latencyMs: null, message: `A rotina "${worst.job}" falhou ${worst.consecutiveFailures} vezes seguidas.` }, lastSuccessAt };
   }
   if (worst.consecutiveFailures > 0) {

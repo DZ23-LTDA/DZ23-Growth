@@ -42,6 +42,8 @@ export interface FiscalProfileRepository<Tx = unknown> {
   establishmentExists(tx: Tx, scope: FiscalProfileScope, establishmentId: string, lock: boolean): Promise<boolean>;
   /** Versões do estabelecimento conhecidas em `knownAt` (`null` = as correntes), por `validFrom`. */
   profileRows(tx: Tx, scope: FiscalProfileScope, establishmentId: string, knownAt: string | null): Promise<ProfileRow[]>;
+  /** Igual a `profileRows`, para vários estabelecimentos numa leitura só. */
+  profileRowsOf(tx: Tx, scope: FiscalProfileScope, establishmentIds: readonly string[], knownAt: string | null): Promise<ProfileRow[]>;
   /** Todas as versões (história), por `recordedAt` e `validFrom`. */
   profileHistory(tx: Tx, scope: FiscalProfileScope, establishmentId: string): Promise<ProfileRow[]>;
   profileByRequestKey(tx: Tx, scope: FiscalProfileScope, requestKey: string): Promise<ProfileRow | null>;
@@ -142,9 +144,15 @@ export class PostgresFiscalProfileRepository implements FiscalProfileRepository<
   }
 
   async profileRows(tx: DatabaseTransaction, scope: FiscalProfileScope, establishmentId: string, knownAt: string | null): Promise<ProfileRow[]> {
+    return this.profileRowsOf(tx, scope, [establishmentId], knownAt);
+  }
+
+  async profileRowsOf(tx: DatabaseTransaction, scope: FiscalProfileScope, establishmentIds: readonly string[], knownAt: string | null): Promise<ProfileRow[]> {
+    if (establishmentIds.length === 0) return [];
     const result = await exec(tx).execute(sql`
       SELECT ${PROFILE_COLUMNS} FROM public.fiscal_profile_versions AS p
-       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.establishment_id = ${establishmentId}::uuid
+       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId}
+         AND p.establishment_id IN (${sql.join(establishmentIds.map((id) => sql`${id}::uuid`), sql`, `)})
          AND ${knownFilter('p', knownAt)}
        ORDER BY p.valid_from`);
     return (result.rows as ProfileDbRow[]).map(profileFromDb);

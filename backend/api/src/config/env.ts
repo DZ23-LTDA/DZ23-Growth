@@ -84,6 +84,11 @@ export const envSchema = z.object({
   DATABASE_IDLE_TIMEOUT: z.coerce.number().int().positive().default(30000),
   DATABASE_CONNECTION_TIMEOUT: z.coerce.number().int().positive().default(5000),
   DATABASE_STATEMENT_TIMEOUT: z.coerce.number().int().positive().default(30000),
+  // Transação parada entre dois comandos segura trava e conexão: passou disto, o banco a encerra. O trabalho longo (importação, relatório) não
+  // é afetado: o que conta é o tempo SEM comando.
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT: z.coerce.number().int().min(1_000).max(600_000).default(60_000),
+  // Espera por uma trava de outro: melhor responder "tente de novo" do que segurar a fila inteira.
+  DATABASE_LOCK_TIMEOUT: z.coerce.number().int().min(100).max(600_000).default(15_000),
   DATABASE_SSL: booleanString.default(() => false),
   DATABASE_RETRY_ATTEMPTS: z.coerce.number().int().positive().default(1),
   DATABASE_RETRY_BACKOFF: z.coerce.number().int().min(0).default(250),
@@ -607,6 +612,8 @@ export const OMNICHANNEL_WORKER_ENV_KEYS = [
   'DATABASE_SSL',
   'DATABASE_CONNECTION_TIMEOUT',
   'DATABASE_STATEMENT_TIMEOUT',
+  'DATABASE_IDLE_IN_TRANSACTION_TIMEOUT',
+  'DATABASE_LOCK_TIMEOUT',
   'OMNICHANNEL_WORKER_HEALTH_PORT',
   'OMNICHANNEL_WORKER_HEALTH_HOST',
   'OMNICHANNEL_WORKER_INTERVAL_MS',

@@ -117,13 +117,21 @@ export function establishmentsFromBackend(backend: EstablishmentRowsSource): Fis
 
 /* ------------------------------------------------------------------------------------------------- perfil */
 
-export interface ProfileFinder {
-  findAt(scope: FiscalRoutingScope, establishmentId: string, factDate: string, knownAt?: Date | string): Promise<{
-    fiscalProviderOverride: 'focus_nfe' | null;
-    fiscalProviderModels?: readonly DocumentKind[] | null;
-    emissionEnvironment: 'homologacao' | 'producao';
-  } | null>;
+interface FoundProfile {
+  fiscalProviderOverride: 'focus_nfe' | null;
+  fiscalProviderModels?: readonly DocumentKind[] | null;
+  emissionEnvironment: 'homologacao' | 'producao';
 }
+
+export interface ProfileFinder {
+  findAt(scope: FiscalRoutingScope, establishmentId: string, factDate: string, knownAt?: Date | string): Promise<FoundProfile | null>;
+  findManyAt?(scope: FiscalRoutingScope, wanted: ReadonlyArray<{ establishmentId: string; factDate: string }>, knownAt?: Date | string): Promise<Map<string, FoundProfile>>;
+}
+
+const routingProfileOf = (found: FoundProfile): FiscalRoutingProfile => ({
+  fiscalProviderOverride: found.fiscalProviderOverride, fiscalProviderModels: found.fiscalProviderModels ?? null, emissionEnvironment: found.emissionEnvironment,
+});
+const timeZoneOf = (establishment: { timeZone: string } | null) => (establishment && isBusinessTimeZone(establishment.timeZone) ? establishment.timeZone : DEFAULT_BUSINESS_TIME_ZONE);
 
 /** Perfil vigente HOJE no fuso do estabelecimento, como conhecido agora (relógio injetado). */
 export function profilesFromService(
@@ -134,20 +142,27 @@ export function profilesFromService(
   return {
     async current(scope, establishmentId): Promise<FiscalRoutingProfile | null> {
       const establishment = await establishments.find(scope, establishmentId);
-      const timeZone = establishment && isBusinessTimeZone(establishment.timeZone) ? establishment.timeZone : DEFAULT_BUSINESS_TIME_ZONE;
       const now = clock.now();
-      const found = await service.findAt(scope, establishmentId, businessDateOf(now, timeZone), now);
-      return found
-        ? { fiscalProviderOverride: found.fiscalProviderOverride, fiscalProviderModels: found.fiscalProviderModels ?? null, emissionEnvironment: found.emissionEnvironment }
-        : null;
+      const found = await service.findAt(scope, establishmentId, businessDateOf(now, timeZoneOf(establishment)), now);
+      return found ? routingProfileOf(found) : null;
     },
+    ...(service.findManyAt
+      ? {
+        async currentOf(scope: FiscalRoutingScope, known: ReadonlyArray<{ id: string; timeZone: string }>) {
+          const now = clock.now();
+          const found = await service.findManyAt!(scope, known.map((item) => ({ establishmentId: item.id, factDate: businessDateOf(now, timeZoneOf(item)) })), now);
+          return new Map([...found].map(([id, profile]) => [id, routingProfileOf(profile)]));
+        },
+      }
+      : {}),
   };
 }
 
 /** A Focus (ponte) está escolhida em algum estabelecimento ativo da empresa, para algum modelo? (cartão de saúde) */
 export async function focusReserveEnabled(scope: FiscalRoutingScope, establishments: Pick<FiscalEstablishmentsSource, 'list'>, profiles: FiscalRoutingProfiles): Promise<boolean> {
-  for (const establishment of await establishments.list(scope)) {
-    if (!establishment.active) continue;
+  const active = (await establishments.list(scope)).filter((establishment) => establishment.active);
+  if (profiles.currentOf) return [...(await profiles.currentOf(scope, active)).values()].some((profile) => profile.fiscalProviderOverride === 'focus_nfe');
+  for (const establishment of active) {
     if ((await profiles.current(scope, establishment.id))?.fiscalProviderOverride === 'focus_nfe') return true;
   }
   return false;

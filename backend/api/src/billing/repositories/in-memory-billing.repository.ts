@@ -424,17 +424,26 @@ export class InMemoryBillingRepository implements BillingRepository {
     }
 
     async getLatestCheckoutEvent(tenantId: string, companyId: string): Promise<BillingEventRecord | undefined> {
-      return [...this.events.values()]
-        .filter((event) => event.eventType === 'checkout_session_created'
-          && event.tenantId === tenantId && event.companyId === companyId)
-        .reverse().sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+      return this.latestCheckout((event) => event.eventType === 'checkout_session_created' && event.tenantId === tenantId && event.companyId === companyId);
     }
 
   async getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined> {
-    const latest = [...this.events.values()]
-      .filter((event) => event.eventType === 'public_checkout_session_created' && event.metadata.ownerEmail === ownerEmail)
-      .reverse().sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+    const latest = this.latestCheckout((event) => event.eventType === 'public_checkout_session_created' && event.metadata.ownerEmail === ownerEmail);
     return latest && { checkoutSessionId: String(latest.metadata.checkoutSessionId), createdAt: latest.createdAt };
+  }
+
+  /** Como a transação do Postgres: sem await entre comparar e gravar. */
+  async recordCurrentCheckout(event: BillingEventRecord, previous: string | undefined): Promise<boolean> {
+    const latest = event.companyId
+      ? this.latestCheckout((item) => item.eventType === 'checkout_session_created' && item.tenantId === event.tenantId && item.companyId === event.companyId)
+      : this.latestCheckout((item) => item.eventType === 'public_checkout_session_created' && item.metadata.ownerEmail === event.metadata.ownerEmail);
+    if (latest?.metadata.checkoutSessionId !== previous) return false;
+    this.events.set(event.id, event);
+    return true;
+  }
+
+  private latestCheckout(wanted: (event: BillingEventRecord) => boolean): BillingEventRecord | undefined {
+    return [...this.events.values()].filter(wanted).reverse().sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
   }
 
   async getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined> {

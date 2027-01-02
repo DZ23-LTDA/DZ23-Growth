@@ -21,6 +21,7 @@ import {
 import { salesContractAdjustments, salesContractBillings, salesContractItems, salesContracts } from './contracts.schema.js';
 import { ContractError } from './contracts.types.js';
 
+import type { RowWindow } from '../core/list-page.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type {
   SalesContractAdjustmentRow,
@@ -47,6 +48,8 @@ import type {
 
 export type ContractsScope = { tenantId: string; companyId: string };
 export type ContractQuery = {
+  /** Sem janela, todos: é o que as rotinas e os relatórios leem. */
+  window?: RowWindow | undefined;
   status?: ContractStatus;
   partyId?: string;
   /** Busca no número, na pessoa (nome e fantasia) e nas observações. */
@@ -212,7 +215,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
     if (query.ownerIds !== undefined && query.ownerIds.length === 0) return [];
     const q = query.q?.trim();
     return this.read(scope, tx, async (t) => {
-      const rows = await t.select({
+      const contracts = t.select({
         contract: CONTRACT_COLUMNS,
         itemCount: sql<number>`(SELECT pg_catalog.count(*)::int FROM public.sales_contract_items AS item WHERE item.tenant_id = "sales_contracts"."tenant_id" AND item.company_id = "sales_contracts"."company_id" AND item.contract_id = "sales_contracts"."id")`,
       }).from(salesContracts)
@@ -226,6 +229,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
           q ? sql`pg_catalog.strpos(${salesContracts.searchText}, dz23_private.search_normalize(${q})) > 0` : undefined,
         ))
         .orderBy(desc(salesContracts.number));
+      const rows = await (query.window ? contracts.limit(query.window.limit).offset(query.window.offset) : contracts);
       return rows.map(({ contract, itemCount }) => {
         const { items: _items, terms: _terms, ...summary } = contractFromRows(contract, []);
         return { ...summary, itemCount: Number(itemCount) };

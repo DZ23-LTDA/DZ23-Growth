@@ -179,6 +179,18 @@ describe('DRE: quando o imposto das notas entra', () => {
     expect(report.saleTaxes).toEqual({ included: true, addedCents: 38_378, months: { '2027-01': 38_378 }, notesCents: 38_378, purchaseCreditCents: 0, postedCents: 0, salesWithoutNote: 2 });
   });
 
+  it('CBS e IBS a recuperar das compras saem da despesa para os tributos fora do resultado, só nos meses do período, sem entrar na conta da guia', async () => {
+    const supplies = defaultCategoryId(scope, 'custo_mercadorias');
+    const credit = (month: string, cents: number) => ({ month, cents, categoryId: supplies, dreGroup: 'custos' as const });
+    backend.memory.repository.saleTaxes = { months: JANUARY, purchaseCredits: [], reformCredits: [credit('2026-12', 999), credit('2027-01', 8_610), credit('2027-01', -4_305)], salesWithoutNote: 0 };
+    const report = await dre.report(scope, ALL, { ...period, basis: 'competencia' });
+    const line = (key: string) => report.lines.find((item) => item.key === key)?.totalCents;
+    expect([line('tributos_cobrados'), line('lucro_liquido')]).toEqual([-4_305, -38_378 + 4_305]);
+    expect(report.ledgerCheck).toEqual({ ledgerResultCents: -34_073, reportResultCents: -34_073, differenceCents: 0 });
+    expect(report.saleTaxes).toMatchObject({ addedCents: 38_378, reformCreditCents: 4_305 });
+    expect(saleTaxesNotes(report.saleTaxes).map((text) => text.replace(/\u00a0/gu, ' '))).toEqual(['CBS e IBS a recuperar das compras: R$ 43,05 saíram da despesa e abatem os impostos cobrados do cliente, fora do resultado.']);
+  });
+
   it('a contagem de vendas sem nota vai com as unidades da pessoa, e quem não vê todas fica sabendo; os valores são os mesmos', async () => {
     const asked: unknown[] = [];
     const read = backend.memory.repository.salesTaxes.bind(backend.memory.repository);
