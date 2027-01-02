@@ -136,6 +136,12 @@ export const LICENSE_GATE_EXEMPTIONS: Readonly<Record<string, string>> = {
   'POST /api/pos/v2/offline-sales/:id/stock-now': OBRIGACAO,
   'POST /api/pos/v2/offline-sales/:id/approve': OBRIGACAO,
   'POST /api/pos/v2/offline-sales/:id/contest': OBRIGACAO,
+  // R27: só concluem o que já existe; nenhuma cria venda, nota, título ou cobrança (r27-conclui-sem-assinatura).
+  'POST /api/sales/pending-stock-outputs/:saleId/complete': OBRIGACAO, // a mercadoria já saiu com a venda
+  'POST /api/sales/pending-stock-returns/:returnId/sales/:saleId/complete': OBRIGACAO, // a mercadoria já voltou, e a nota de devolução já saiu
+  'POST /api/finance/cancelled-returns/fix': OBRIGACAO,
+  'POST /api/finance/late-facts/:id/resolve': OBRIGACAO,
+  'POST /api/fiscal/v2/sale-note-marks': OBRIGACAO, // registra que a nota saiu por outro sistema ou é dispensada
   'POST /api/pos/advanced/returns': OBRIGACAO,
   'POST /api/purchases/returns': OBRIGACAO,
   'POST /api/purchases/returns/preview': OBRIGACAO,

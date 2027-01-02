@@ -26,7 +26,7 @@ export const DRE_LINE_KINDS = ['grupos', 'categorias', 'formula', 'titulo'] as c
 export type DreLineKind = (typeof DRE_LINE_KINDS)[number];
 
 /** Grupos que não entram no resultado (aparecem "Fora do resultado" e fora da conferência). */
-export const DRE_NON_RESULT_GROUPS: readonly DreGroup[] = Object.freeze(['investimentos', 'retiradas'] as DreGroup[]);
+export const DRE_NON_RESULT_GROUPS: readonly DreGroup[] = Object.freeze(['investimentos', 'retiradas', 'tributos_cobrados'] as DreGroup[]);
 export const isResultGroup = (group: DreGroup): boolean => !DRE_NON_RESULT_GROUPS.includes(group);
 
 export const MAX_DRE_MONTHS = 24;
@@ -42,6 +42,8 @@ export const DRE_RESULT_LINE_KEY = 'lucro_liquido';
 /** Linha extra do relatório: categorias que não caem em nenhuma linha do layout. */
 export const DRE_UNCLASSIFIED_KEY = 'nao_classificado';
 export const DRE_UNCLASSIFIED_LABEL = 'Não classificado';
+/** Linha extra quando há imposto cobrado do cliente e o modelo não tem linha para ele (R27): não é receita nem despesa da empresa. */
+export const DRE_COLLECTED_TAXES_LABEL = 'Impostos cobrados do cliente (fora do resultado)';
 
 export interface DreFormulaTerm { key: string; sign: 1 | -1 }
 export interface DreFormula { op: 'soma'; terms: DreFormulaTerm[] }
@@ -105,10 +107,15 @@ export interface DreReport {
   /** O perfil só enxerga parte dos centros de custo (ou das contas, no caixa): o DRE soma só o visível. */
   partial: boolean;
   ledgerCheck: DreLedgerCheck;
+  /** Meses do período que mostram o modelo de antes da última mudança, porque já estavam fechados quando ela foi feita (R-DIN-05). Ausente: nenhum. */
+  closedLayoutMonths?: string[];
 }
 
+/** R-DIN-05: as linhas que um modelo tinha depois de `afterMonth` até `throughMonth` (AAAA-MM), guardadas quando ele mudou com o mês fechado. */
+export interface DreClosedLayout { afterMonth: string; throughMonth: string; lines: readonly DreLineDraft[] }
+
 /** Soma do razão por (categoria, mês), na base e no período pedidos, só do que a pessoa enxerga. */
-export interface DreAggregateRow { categoryId: string; month: string; amountCents: number }
+export interface DreAggregateRow { categoryId: string; month: string; amountCents: number; /** O grupo que valia no mês (R-DIN-05); sem ele, o atual da categoria. */ dreGroup?: DreGroup }
 
 export interface DreCategoryInfo { id: string; name: string; kind: 'receita' | 'despesa'; dreGroup: DreGroup }
 

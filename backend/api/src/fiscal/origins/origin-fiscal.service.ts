@@ -14,18 +14,27 @@
  */
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { approximateTaxNotice } from '../approximate-taxes/index.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
+import { originPriceOf } from '../issuance/tax-composer.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
+import { buyerRefusalFor, issueBuyers, readIssueBuyer } from '../issuance/issue-buyer.js';
+import { issueDayOf } from '../issuance/issue-day.js';
+import { assertSaleNotMarked, saleMarks } from '../issuance/sale-mark.js';
 import { isLiveFiscalStatus } from '../issuance/state-machine.js';
+import { paymentIntegrationNotice } from '../payment-integration/index.js';
+import { gateTaxpayerOf, productionReleaseGates, screenRelease, screeningOf } from '../release-gates/index.js';
 import { allowedOriginTypes, buildOriginDraft, originPayloadOf } from './origin-composer.js';
 import { linkFromPayload } from './origin-links.repository.js';
 import { FiscalOriginError, ORIGIN_DOCUMENT_TYPES, groupOfType } from './origin.types.js';
 
-import type { FiscalIssuanceBackend } from '../issuance/fiscal-document.repository.js';
+import type { FiscalIssuanceBackend, FiscalOriginKey } from '../issuance/fiscal-document.repository.js';
 import type {
   FiscalActorContext, FiscalDocumentType, FiscalDocumentV2, FiscalOriginReader, FiscalOriginSnapshot, FiscalScope,
 } from '../issuance/fiscal-document.types.js';
 import type { FiscalIssueInput, FiscalIssueResult } from '../issuance/issuance.service.js';
+import type { IssueBuyerReader } from '../issuance/issue-buyer.js';
+import type { SaleMarkReader } from '../issuance/sale-mark.js';
 import type { FiscalPreview, FiscalPreviewService } from '../tax-engine/preview.service.js';
 import type { OriginDraftDependencies } from './origin-composer.js';
 import type { FiscalOriginLinkRepository } from './origin-links.repository.js';
@@ -59,8 +68,18 @@ export interface OriginFiscalServiceDependencies<Tx = unknown> {
     headOffice(scope: FiscalScope): Promise<{ id: string } | null>;
   };
   preview: Pick<FiscalPreviewService, 'preview'>;
-  issuance: { issue(ctx: FiscalActorContext, input: FiscalIssueInput): Promise<FiscalIssueResult> };
+  issuance: {
+    issue(ctx: FiscalActorContext, input: FiscalIssueInput): Promise<FiscalIssueResult>;
+    /** O dia de emissão da nota que a confirmação reenviaria com a mesma referência; ausente ou `null` = a nota sairia hoje. */
+    resentIssueDay?(scope: FiscalScope, key: FiscalOriginKey, previewHash: string): Promise<string | null>;
+  };
   links: FiscalOriginLinkRepository<Tx>;
+  /** R-27-25: o dia em que a nota sairia, para o aviso da trava na prévia. */
+  clock: { now: () => Date };
+  /** R27: quem compra, para o aviso da venda a órgão público. Padrão: Postgres → o cadastro. */
+  buyers?: IssueBuyerReader<Tx>;
+  /** PEND-226: a marcação de venda sem nota pelo DZ23. Padrão: Postgres → a tabela. */
+  saleMarks?: SaleMarkReader<Tx>;
   logger?: { error(context: Record<string, unknown>, message: string): void };
   /** F4-SRV-TELAS (D): emissor e ambiente da prévia. Ausente: a prévia diz `null` (nunca inventa). */
   issuer?: OriginIssuerDescriber;
@@ -78,6 +97,8 @@ export interface OriginPreviewResult {
   issuer: OriginIssuerView | null;
   factDate: string;
   previewHash: string;
+  /** A trava da Reforma vai recusar (o motivo é o primeiro aviso); ausente = não trava. A tela não oferece a confirmação. */
+  blocked?: true;
   recipient: { partyId: string | null; name: string | null; identified: boolean };
   installments: OriginFiscalPayload['installments'];
   serviceCompetenceDate: string | null;
@@ -135,15 +156,46 @@ export class OriginFiscalService<Tx = unknown> {
     this.assertType(input.type);
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const establishmentId = await this.establishmentFor(scope, input.establishmentId);
-    const snapshot = await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId }));
-    this.assertOwner(ctx, snapshot);
-    const draft = await buildOriginDraft(this.deps.drafts, scope, snapshot, input.type, establishmentId);
-    const preview = await this.deps.preview.preview(scope, {
-      establishmentId, model: input.type as OriginDocumentType, purpose: 'normal', factDate: snapshot.factDate, draft,
+    const { snapshot, buyer } = await this.deps.backend.transaction(scope, async (tx) => {
+      const read = await this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId });
+      this.assertOwner(ctx, read);
+      await assertSaleNotMarked(this.deps.saleMarks ?? saleMarks, tx, scope, read, ctx);
+      return { snapshot: read, buyer: await readIssueBuyer(this.deps.buyers ?? issueBuyers, productionReleaseGates.startsOn, tx, scope, read, input.type) };
     });
-    const payload = originPayloadOf(snapshot);
     const establishment = await this.deps.drafts.establishment(scope, establishmentId);
+    const issuedOn = issueDayOf(this.deps.clock.now(), establishment?.timeZone);
+    const asked = { origin: snapshot, timeZone: establishment?.timeZone };
+    const draft = await buildOriginDraft(this.deps.drafts, scope, snapshot, input.type, establishmentId);
     const issuer = await this.describeIssuer(scope, input.type as OriginDocumentType, establishmentId);
+    const preview = await this.deps.preview.preview(scope, {
+      establishmentId, model: input.type as OriginDocumentType, purpose: 'normal', factDate: snapshot.factDate, draft, ...originPriceOf(snapshot),
+    }).catch((error: unknown) => {
+      // JUNCAO-R27-W1: sem isto a pessoa seria mandada cadastrar regra para uma nota que a trava recusa de qualquer jeito. FIX-R27-W1: só no
+      // lugar de uma recusa de negócio (4xx); falha passageira (banco, rede) sobe como ela é, para a pessoa tentar de novo e o log mostrar.
+      const status = (error as { statusCode?: unknown } | null)?.statusCode;
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        screenRelease(productionReleaseGates, { ...asked, issuedOn, model: input.type as OriginDocumentType, purpose: 'normal',
+          ...(issuer ? { environment: issuer.environment } : {}) });
+      }
+      throw error;
+    });
+    // R27-A1: nota que a trava vai recusar avisa já na prévia, antes do botão de confirmar.
+    const taxpayer = gateTaxpayerOf(preview.input.emitter.profile);
+    const environment = issuer?.environment ?? preview.input.emitter.profile.emissionEnvironment;
+    const screen = (day: string) => productionReleaseGates.screen(screeningOf({ ...asked, issuedOn: day, model: input.type as OriginDocumentType, purpose: 'normal', taxpayer, environment }));
+    let release = screen(issuedOn);
+    if (!release.open) {
+      const resent = await this.deps.issuance.resentIssueDay?.(scope, { originKind: origin.kind, originId: snapshot.id, type: input.type as OriginDocumentType, purpose: 'normal' }, preview.previewHash);
+      if (resent) release = screen(resent);
+    }
+    const notices = [release.open ? null : release, buyerRefusalFor(buyer, taxpayer)].flatMap((notice) => (notice ? [`${notice.message} ${notice.nextStep}`] : []));
+    const payload = originPayloadOf(snapshot);
+    const integration = paymentIntegrationNotice({ uf: establishment?.uf ?? null, model: input.type, crt: preview.input.emitter.profile.crt, issuedOn,
+      payments: payload.installments.map(({ dueDate }, index) => ({ method: payload.paymentMethods?.[index], integrated: Boolean(payload.paymentIntegrations?.[index]),
+        approvedWithoutAcquirer: payload.approvedWithoutAcquirer?.[index] ?? false, later: dueDate > issuedOn })) });
+    const taxes = approximateTaxNotice(this.deps.drafts.approximateTaxes ?? new Map(), { uf: establishment?.uf ?? null, issuedOn, model: input.type, purpose: 'normal',
+      crt: preview.input.emitter.profile.crt, finalConsumer: draft.recipient.finalConsumer,
+      items: draft.items.map((item) => ({ ncm: item.ncm ?? null, nbs: item.nbs ?? null, origin: item.origin ?? null })) });
     const descriptions = new Map(payload.items.map((item) => [item.itemId, item.description]));
     return {
       origin: { kind: origin.kind, id: snapshot.id, label: payload.label },
@@ -154,11 +206,13 @@ export class OriginFiscalService<Tx = unknown> {
       issuer,
       factDate: snapshot.factDate,
       previewHash: preview.previewHash,
+      ...(notices.length > 0 ? { blocked: true as const } : {}),
       recipient: { partyId: payload.recipient?.partyId ?? null, name: payload.recipient?.name ?? null, identified: payload.recipient !== null },
       installments: payload.installments,
       serviceCompetenceDate: payload.serviceCompetenceDate,
       preview: {
-        model: preview.model, purpose: preview.purpose, rules: preview.rules, warnings: preview.warnings, totals: preview.result.totals,
+        model: preview.model, purpose: preview.purpose, rules: preview.rules,
+        warnings: [...notices, ...[integration, taxes].filter((notice) => notice !== null), ...preview.warnings], totals: preview.result.totals,
         items: preview.items.map((item) => ({ ...item, description: descriptions.get(item.itemId) ?? null })),
       },
     };
@@ -252,7 +306,7 @@ export class OriginFiscalService<Tx = unknown> {
       if (error instanceof FiscalOriginError || error instanceof FiscalIssuanceError) return [];
       throw error;
     }
-    const allowed = allowedOriginTypes(origin.kind);
+    const allowed = allowedOriginTypes(origin.kind, payload);
     return (['produto', 'servico'] as const).flatMap((group): OriginItemGroupView[] => {
       const items = payload.items.filter((item) => item.group === group);
       if (items.length === 0) return [];

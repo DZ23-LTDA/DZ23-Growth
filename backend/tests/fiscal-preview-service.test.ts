@@ -81,7 +81,7 @@ describe('F4-C5: prévia de impostos', () => {
     expect(preview.result.totals.icms.amountCents).toBe(18000);
     const lines = preview.items[0]!.taxes;
     const pis = lines.find((line) => line.taxKind === 'pis')!;
-    expect(pis).toMatchObject({ amountCents: 650, rule: 'nacional.pis.cumulativo.lucro-presumido@v1',
+    expect(pis).toMatchObject({ baseCents: 82000, amountCents: 533, rule: 'nacional.pis.cumulativo.lucro-presumido@v1',
       source: { kind: 'catalogo', status: 'oficial', url: 'https://www.planalto.gov.br/ccivil_03/leis/l9715.htm' } });
     expect(pis.source.label).toContain('Lei nº 9.715');
     expect(pis.source.documentSha256).toMatch(/^[0-9a-f]{64}$/u);
@@ -91,7 +91,7 @@ describe('F4-C5: prévia de impostos', () => {
     expect(cbs).toMatchObject({ informative: true, source: { kind: 'catalogo', status: 'oficial' } });
     expect(cbs.source.label).toContain('Lei Complementar nº 214');
     expect(preview.rules.every((rule) => rule.source.kind !== 'desconhecida')).toBe(true);
-    expect(preview.warnings.join(' ')).toContain('PEND-65');
+    expect(preview.warnings.join(' ')).not.toMatch(/PIS/u);
   });
 
   it('regra de operação e TIPI também aparecem como fonte', async () => {
@@ -151,7 +151,7 @@ describe('F4-C5: prévia de impostos', () => {
     expect(await failure(env.service.preview(SCOPE, request({ draft: { ...draft(), items: [] } })))).toMatchObject({ code: 'TAX_CALCULATION_INPUT_INVALID', statusCode: 400 });
   });
 
-  it('PEND-67: IS com valor junto de ICMS cobrado recusa; PEND-65 e regra sem validação viram aviso', () => {
+  it('PEND-67: IS com valor junto de ICMS cobrado recusa; regra sem validação vira aviso', () => {
     const base = { cst: null, baseCents: 1000, ratePpm: 1, ruleId: 'regra-SINTETICO', ruleVersion: 1, withheld: false };
     const gaps = unsupportedCombinationGaps({ items: [{ itemId: 'x', cfop: '5102', grossCents: 1000, allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 },
       warnings: [], taxes: [{ ...base, taxKind: 'icms', amountCents: 180, informative: false }, { ...base, taxKind: 'is', amountCents: 10, informative: false }] }] });
@@ -159,7 +159,7 @@ describe('F4-C5: prévia de impostos', () => {
     expect(gaps[0]!.message).toContain('PEND-67');
     expect(unsupportedCombinationGaps({ items: [{ itemId: 'x', cfop: '5102', grossCents: 1000, allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 },
       warnings: [], taxes: [{ ...base, taxKind: 'icms', amountCents: 180, informative: false }, { ...base, taxKind: 'is', amountCents: 0, informative: false }] }] })).toEqual([]);
-    const warnings = pendingWarnings({ items: [] }, [{ source: { kind: 'empresa', status: 'configurada_empresa', act: 'Regra X SINTETICO', article: null, url: null,
+    const warnings = pendingWarnings([{ source: { kind: 'empresa', status: 'configurada_empresa', act: 'Regra X SINTETICO', article: null, url: null,
       documentSha256: null, validatedBy: null, label: 'Regra X SINTETICO' } }]);
     expect(warnings.join(' ')).toContain('PEND-31');
   });
@@ -181,7 +181,7 @@ describe('F4-C5: compositor do documento (porta da D4)', () => {
     expect(composition.totals).toEqual({ documentCents: 100000, withheldCents: 0, expectedNetCents: 100000 });
     expect(composition.cityIbge).toBe('3550308');
     const snapshot = buildTaxCalculationSnapshot(composition.calculation);
-    expect(snapshot.totalCents).toBe(18000 + 650 + 3000 + 705 + 78);
+    expect(snapshot.totalCents).toBe(18000 + 533 + 2460 + 711 + 79);
     expect(snapshot.factDate).toBe('2026-12-10');
     const document = composition.document as { formato: string; itens: Array<{ impostos: Array<{ tipo: string; valorCents: number; aliquotaPpm: number }> }> };
     expect(document.formato).toBe('dz23-documento-fiscal/1');
@@ -220,5 +220,25 @@ describe('F4-C5: compositor do documento (porta da D4)', () => {
     const stale = await failure(issuance.issue(actor, { origin: { kind: 'manual', id: '44444444-4444-4444-8444-444444444444', manual: changed }, type: 'nfe',
       establishmentId: MATRIZ, previewHash: preview.previewHash, idempotencyKey: 'chave-c5-compositor-2-sintetico' }));
     expect(stale).toMatchObject({ code: 'FISCAL_PREVIEW_STALE' });
+  });
+
+  it.each([
+    ['regime', { regime: 'lucro_real', pisCofinsRegime: 'nao_cumulativo' }],
+    ['só a opção de CBS e IBS', { ibsCbsRegime: 'simples_hibrido' }],
+  ] as const)('FIX-R27-W1: %s trocado entre a prévia e a emissão → 409 FISCAL_PREVIEW_STALE, sem gravar nem falar com o emissor', async (_what, change) => {
+    const { service, context } = setup({ clock: '2026-12-20T14:00:00.000Z' });
+    const provider = new FakeFiscalProvider();
+    const issuance = new FiscalIssuanceService({
+      backend: inMemoryFiscalIssuanceBackend(), composer: createTaxFiscalDocumentComposer(service), calculations: new InMemoryTaxCalculationRepository(),
+      providers: fakeResolver(provider, 'simulacao'), quota: fakeQuota(), clock: { now: () => new Date('2026-12-20T13:00:00.000Z') },
+    });
+    const preview = await service.preview(SCOPE, request());
+    context.state.profiles.set(MATRIZ, { ...context.state.profiles.get(MATRIZ)!, ...change });
+    const error = await failure(issuance.issue({ ...SCOPE, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => {} }, {
+      origin: { kind: 'manual', id: '55555555-5555-4555-8555-555555555555', manual: { factDate: '2026-12-10', recipientPartyId: null,
+        items: [{ itemId: 'mesa', description: 'Mesa SINTETICO', quantity: '1', unitPriceCents: 100000, productId: null }], fiscal: draft() } },
+      type: 'nfe', establishmentId: MATRIZ, previewHash: preview.previewHash, idempotencyKey: 'chave-r27-regime-trocado-sintetico' }));
+    expect(error).toMatchObject({ code: 'FISCAL_PREVIEW_STALE' });
+    expect(provider.issued).toEqual([]);
   });
 });

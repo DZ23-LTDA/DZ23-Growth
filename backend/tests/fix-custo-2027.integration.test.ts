@@ -185,9 +185,9 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
 
   it('Lucro Real e Presumido: custo 820,00, a pagar 1.086,10, crédito de CBS e IBS a confirmar numa tabela própria', async () => {
     for (const establishment of [est.real, est.presumido]) {
-      const entrada = await entrar(establishment, '2027-01-01T00:00:00-03:00');
+      const entrada = await entrar(establishment, '2027-03-01T00:00:00-03:00');
       expect([entrada.custo, entrada.movimento, entrada.conta]).toEqual([82_000, 82_000, 108_610]);
-      expect(entrada.impostos).toEqual([{ issued_on: '2027-01-01', treatment: 'credito_a_confirmar', cbs: 8_528, ibs: 82, somado: 0, credito_cbs: 8_528, credito_ibs: 82, credit_status: 'a_confirmar',
+      expect(entrada.impostos).toEqual([{ issued_on: '2027-03-01', treatment: 'credito_a_confirmar', cbs: 8_528, ibs: 82, somado: 0, credito_cbs: 8_528, credito_ibs: 82, credit_status: 'a_confirmar',
         cobrado: 108_610, amount_due_source: 'vnftot' }]);
       // O recebimento lido do banco traz os impostos da linha (a mesma leitura das telas e da devolução).
       expect(entrada.result.receipt.lines[0]!.reform).toMatchObject({ cbsCreditCents: 8_528, ibsCreditCents: 82, payableCents: 108_610 });
@@ -205,15 +205,15 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
     expect(dia.impostos).toMatchObject([{ somado: 0, credito_cbs: 8_528, credito_ibs: 82, credit_status: 'a_confirmar' }]);
   });
 
-  it('nota de 31/12/2026 recebida em 2027: custo e conta de 2026, nenhuma linha de imposto', async () => {
-    const entrada = await entrar(est.real, '2026-12-31T23:59:59-03:00');
+  it('nota de 28/02/2027 recebida depois: custo e conta de antes da cobrança, nenhuma linha de imposto', async () => {
+    const entrada = await entrar(est.real, '2027-02-28T23:59:59-03:00');
     expect([entrada.custo, entrada.conta]).toEqual([82_000, 100_000]);
     expect(entrada.impostos).toEqual([]);
     expect(entrada.preview.reform).toBeUndefined();
   });
 
   it('sem perfil fiscal e sem vNFTot: soma ao custo e a conta sai pelo valor calculado', async () => {
-    const entrada = await entrar(est.semPerfil, '2027-02-01T10:00:00-03:00', { totais: { vProd: '1000.00', vNF: '1000.00', vCBS: '85.28', vIBS: '0.82' } });
+    const entrada = await entrar(est.semPerfil, '2027-04-01T10:00:00-03:00', { totais: { vProd: '1000.00', vNF: '1000.00', vCBS: '85.28', vIBS: '0.82' } });
     expect([entrada.custo, entrada.conta]).toEqual([108_610, 108_610]);
     expect(entrada.impostos).toMatchObject([{ amount_due_source: 'calculado' }]);
   });
@@ -318,7 +318,7 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
     expect((await recusa(comoApp(A, 'DELETE FROM public.purchase_receipt_line_reform_taxes WHERE id = $1', [linha!.id])))?.[0]).toBe('42501');
     const inserir = (scope: PurchaseScope) => comoApp(scope, `INSERT INTO public.purchase_receipt_line_reform_taxes (tenant_id, company_id, receipt_id, receipt_line_id, issued_on, treatment, cbs_cents, ibs_cents,
         mono_cbs_cents, mono_ibs_cents, selective_cents, added_to_cost_cents, cbs_credit_cents, ibs_credit_cents, credit_status, payable_cents, amount_due_source, created_by)
-      VALUES ($1, $2, $3, $4, '2027-01-01', 'soma_ao_custo', 1, 0, 0, 0, 0, 1, 0, 0, 'sem_credito', 1, 'vnftot', 'x')`, [A.tenantId, A.companyId, linha!.receipt_id, linha!.receipt_line_id]);
+      VALUES ($1, $2, $3, $4, '2027-03-01', 'soma_ao_custo', 1, 0, 0, 0, 0, 1, 0, 0, 'sem_credito', 1, 'vnftot', 'x')`, [A.tenantId, A.companyId, linha!.receipt_id, linha!.receipt_line_id]);
     expect(await recusa(inserir(A))).toEqual(['23514', 'DZ23_PURCHASE_REFORM_TAXES_LINE_INVALID']);
     expect(await recusa(inserir(B))).not.toBeNull();
   });

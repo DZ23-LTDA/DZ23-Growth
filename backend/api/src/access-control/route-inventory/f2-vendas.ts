@@ -24,5 +24,12 @@ export const salesRouteAccess: RouteAccessFragment = {
     'POST /api/sales/documents/:id/status': deny([['sales', 'edit']], OWN),
     'POST /api/sales/documents/:id/cancel': deny([['sales', 'edit']], OWN),
     'POST /api/sales/documents/:id/duplicate': deny([['sales', 'create']], `${OWN} Também precisa ver o documento de origem.`),
+    'GET /api/sales/late-charges': deny([['reports', 'view'], ['finance_receivables', 'view']], 'R27-B6: juros e multas recebidos em vendas com CBS e IBS, da empresa inteira; perfil "só os seus" ou restrito a centro/conta → 403; só leitura.'),
+    'GET /api/sales/uncollected-taxes': deny([['finance_setup', 'approve']], 'R27-B6: prévia das vendas da empresa inteira cobradas sem o IPI e o ICMS-ST; não grava.'),
+    'POST /api/sales/uncollected-taxes/charge': deny([['finance_setup', 'approve']], 'R27-B6: cobra a diferença das vendas escolhidas; prévia velha → 409.'),
+    'GET /api/sales/pending-stock-outputs': deny([['inventory', 'approve']], 'PEND-278: vendas da empresa inteira sem a baixa de estoque; "só os seus" → 403; não grava.'),
+    'POST /api/sales/pending-stock-outputs/:saleId/complete': deny([['inventory', 'approve']], 'PEND-278: completa a baixa de uma venda da empresa inteira; lista velha → 409 INVENTORY_PREVIEW_STALE.'),
+    'GET /api/sales/pending-stock-returns': deny([['inventory', 'approve']], 'PEND-328: devoluções de clientes da empresa inteira sem decisão no estoque; "só os seus" → 403; não grava.'),
+    'POST /api/sales/pending-stock-returns/:returnId/sales/:saleId/complete': deny([['inventory', 'approve']], 'PEND-328: volta ao estoque a mercadoria devolvida, ou anota que não voltou; lista velha → 409 INVENTORY_PREVIEW_STALE.'),
   },
 };

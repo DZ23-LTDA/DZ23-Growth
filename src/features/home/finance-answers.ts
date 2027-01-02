@@ -6,6 +6,8 @@
 import type { CashFlowReport } from "@/features/finance-reports/api";
 import type { TitleListItem, TitlesPage } from "@/features/finance/api";
 
+import { lateDaysOf } from "../../../backend/shared/src/finance";
+
 export const SOON_WINDOW_DAYS = 7;
 export const MONTH_WINDOW_DAYS = 30;
 /** Quantos atrasados o cartão mostra (os maiores atrasos primeiro; o resto fica no "Ver todos"). */
@@ -17,15 +19,8 @@ export function addDays(date: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
-function dayNumber(date: string): number {
-  const [year, month, day] = date.split("-").map(Number) as [number, number, number];
-  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
-}
-
-/** Dias de atraso: hoje menos o vencimento; nunca negativo. */
-export function daysLate(dueDate: string, today: string): number {
-  return Math.max(0, dayNumber(today) - dayNumber(dueDate));
-}
+/** Dias de atraso: a mesma conta da baixa, do boleto e da régua (do próximo dia útil, quando o vencimento não é dia útil). */
+export const daysLate = lateDaysOf;
 
 export function lateText(days: number): string {
   if (days <= 0) return "vence hoje";

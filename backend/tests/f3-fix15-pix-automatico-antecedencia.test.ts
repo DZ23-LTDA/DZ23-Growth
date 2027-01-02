@@ -9,6 +9,7 @@ import {
   InMemoryBillingRuns,
   RecurringBillingJob,
 } from '../api/src/recurring-contracts/billing.job.js';
+import { InMemoryHandCharges } from '../api/src/recurring-contracts/hand-charge.js';
 import { inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
 import { PIX_AUTOMATICO_MANDATE_LEAD_DAYS } from '../api/src/recurring-contracts/contracts.types.js';
 import { PIX_AUTOMATICO_WINDOW_MAX_DAYS } from '../api/src/payments/mandates/mandate-charges.job.js';
@@ -58,7 +59,7 @@ function setup(mandates: BillingMandateSource<InMemoryContractsTransaction> = ne
     parties: new InMemoryBillingParties(),
     mandates,
     indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }),
-    companies: { list: async () => [scope] },
+    handCharges: new InMemoryHandCharges(), companies: { list: async () => [scope] },
     lease: alwaysLease,
     audit: async () => undefined,
   });

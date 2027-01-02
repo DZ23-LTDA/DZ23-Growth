@@ -157,13 +157,23 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
     () => lines.map((line) => ({ productId: line.productId, qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents, discountCents: 0 })),
     [lines],
   );
-  const previewInput = useMemo(() => ({ terminalId, shiftId: shift.id, items, discountCents }), [terminalId, shift.id, items, discountCents]);
+  const previewInput = useMemo(() => ({ terminalId, shiftId: shift.id, items, discountCents, ...(details.clientId ? { clientId: details.clientId } : {}) }), [terminalId, shift.id, items, discountCents, details.clientId]);
   const previewQuery = useSalePreview(previewInput, canSell && !offline);
   // A prévia que vale é a DESTE carrinho (a chave da consulta é o carrinho); sem ela e sem internet, o total é estimado.
   const preview = items.length > 0 ? (previewQuery.data ?? null) : null;
   const estimateCents = preview === null && offline ? estimateOfflineTotal(items) : null;
   const totalCents = preview?.totalCents ?? estimateCents;
-  const previewError = previewQuery.isError && !offline ? posErrorInfo(previewQuery.error).message : null;
+  const previewFailure = previewQuery.isError && !offline ? posErrorInfo(previewQuery.error) : null;
+  const previewError = previewFailure?.message ?? null;
+  // R27: o cliente que o servidor recusou (órgão público) continua recusado neste aparelho se a internet cair em seguida.
+  const [refusedBuyer, setRefusedBuyer] = useState<{ clientId: string; message: string } | null>(null);
+  const refusedNow = previewFailure?.serverCode === "POS_PUBLIC_BUYER" ? previewFailure.message : null;
+  const previewAccepted = previewQuery.isSuccess && !offline;
+  useEffect(() => {
+    if (details.clientId && refusedNow) setRefusedBuyer({ clientId: details.clientId, message: refusedNow });
+    else if (previewAccepted) setRefusedBuyer(null);
+  }, [details.clientId, refusedNow, previewAccepted]);
+  const buyerBlock = refusedBuyer !== null && refusedBuyer.clientId === details.clientId ? refusedBuyer.message : null;
 
   // Guarda o catálogo vendável para a venda sem internet (vence em 12 h; D6). Só com internet: é o catálogo do servidor.
   const products = catalog.data;
@@ -227,6 +237,8 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
 
   const payDisabledReason = lines.length === 0
     ? "Ponha um produto no carrinho."
+    : buyerBlock !== null && offline
+      ? buyerBlock
     : discountInvalid
       ? DISCOUNT_INVALID_REASON
       : totalCents === null

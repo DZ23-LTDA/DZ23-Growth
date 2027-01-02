@@ -1,6 +1,7 @@
 import { boolean, date, integer, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 import type { CommissionBase, CommissionRuleScope, PriceListAppliesTo, PriceListKind } from './pricing.types.js';
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 
 /**
  * F2-C1: tabelas da migração 20261202000600_f2_precos_vendedores_regras.sql. RLS por empresa
@@ -28,6 +29,8 @@ export const priceLists = pgTable('price_lists', {
   validFrom: date('valid_from', { mode: 'string' }),
   validTo: date('valid_to', { mode: 'string' }),
   active: boolean('active').notNull().default(true),
+  /** R27-A3 (migração 20261228000100): nulo = o da empresa (`sales_settings`). */
+  priceTaxMode: text('price_tax_mode').$type<PriceTaxMode>(),
   ...audit,
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
 });

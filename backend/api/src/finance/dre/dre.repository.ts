@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { CATEGORY_GROUP, CATEGORY_GROUP_JOIN } from './category-group.sql.js';
 import { DEFAULT_DRE_LAYOUT_NAME, DEFAULT_DRE_LINES, DRE_DEFAULTS_ACTOR, defaultDreLayoutId, defaultDreLineId } from './default-layout.js';
 import { DRE_GROUPS, DreError, isResultGroup } from './dre.types.js';
 
@@ -13,6 +14,7 @@ import type {
   DreAggregateQuery,
   DreAggregateRow,
   DreCategoryInfo,
+  DreClosedLayout,
   DreErrorCode,
   DreFormula,
   DreGroup,
@@ -40,6 +42,8 @@ export interface DreRepository<Tx = DatabaseTransaction> {
   categories(tx: Tx, scope: FinanceScope): Promise<DreCategoryInfo[]>;
   listLayouts(tx: Tx, scope: FinanceScope): Promise<DreLayout[]>;
   findLayout(tx: Tx, scope: FinanceScope, id: string): Promise<DreLayout | null>;
+  /** As versões guardadas para os meses fechados: do modelo pedido ou, sem ele, do que era o padrão da empresa. O banco as grava sozinho. */
+  closedLayouts(tx: Tx, scope: FinanceScope, layoutId?: string): Promise<DreClosedLayout[]>;
   insertLayout(tx: Tx, scope: FinanceScope, layout: NewDreLayout, actorId: string): Promise<void>;
   updateLayout(tx: Tx, scope: FinanceScope, id: string, patch: DreLayoutPatch, actorId: string): Promise<void>;
   /** Apaga o modelo e as linhas. `false` quando não existe nesta empresa. */
@@ -104,6 +108,9 @@ type LineRow = {
   category_ids: string[] | null; formula: DreFormula | null; show_percent: boolean;
 };
 
+const toFormula = (formula: DreFormula | null): DreFormula | null =>
+  (formula ? { op: 'soma', terms: formula.terms.map((term) => ({ key: term.key, sign: term.sign === -1 ? -1 : 1 })) } : null);
+
 function toLine(row: LineRow): DreLine {
   return {
     id: row.id,
@@ -113,7 +120,7 @@ function toLine(row: LineRow): DreLine {
     kind: row.kind,
     dreGroups: row.dre_groups ? (row.dre_groups as DreGroup[]) : null,
     categoryIds: row.category_ids ? row.category_ids.map(lower) : null,
-    formula: row.formula ? { op: 'soma', terms: row.formula.terms.map((term) => ({ key: term.key, sign: term.sign === -1 ? -1 : 1 })) } : null,
+    formula: toFormula(row.formula),
     showPercent: row.show_percent,
   };
 }
@@ -166,19 +173,22 @@ export class DrizzleDreRepository implements DreRepository<DatabaseTransaction> 
       ...visibilityConditions(query),
     ], sql` AND `);
     const grouped = await tx.execute(sql`
-      SELECT e.category_id::text AS category_id, e.competence AS month, SUM(e.amount_cents)::text AS amount
+      SELECT e.category_id::text AS category_id, e.competence AS month, ${CATEGORY_GROUP} AS dre_group, SUM(e.amount_cents)::text AS amount
         FROM public.fin_ledger_entries AS e
+        JOIN public.fin_categories AS c ON c.tenant_id = e.tenant_id AND c.company_id = e.company_id AND c.id = e.category_id
+        ${CATEGORY_GROUP_JOIN}
        WHERE ${where}
-       GROUP BY e.category_id, e.competence
+       GROUP BY e.category_id, e.competence, ${CATEGORY_GROUP}
        ORDER BY e.competence, e.category_id`);
     // Conferência: a mesma seleção, somada direto pelo grupo da categoria (sem o layout).
     const result = await tx.execute(sql`
       SELECT COALESCE(SUM(e.amount_cents), 0)::text AS amount
         FROM public.fin_ledger_entries AS e
         JOIN public.fin_categories AS c ON c.tenant_id = e.tenant_id AND c.company_id = e.company_id AND c.id = e.category_id
-       WHERE ${where} AND NOT (c.dre_group = ANY (ARRAY['investimentos', 'retiradas']::text[]))`);
-    const rows = (grouped.rows as Array<{ category_id: string; month: string; amount: string }>)
-      .map((row) => ({ categoryId: row.category_id, month: row.month, amountCents: safeCents(row.amount) }))
+        ${CATEGORY_GROUP_JOIN}
+       WHERE ${where} AND NOT (${CATEGORY_GROUP} = ANY (ARRAY['investimentos', 'retiradas', 'tributos_cobrados']::text[]))`);
+    const rows = (grouped.rows as Array<{ category_id: string; month: string; dre_group: DreGroup; amount: string }>)
+      .map((row) => ({ categoryId: row.category_id, month: row.month, dreGroup: row.dre_group, amountCents: safeCents(row.amount) }))
       .filter((row) => row.amountCents !== 0);
     return { rows, ledgerResultCents: safeCents((result.rows[0] as { amount?: string } | undefined)?.amount) };
   }
@@ -212,6 +222,17 @@ export class DrizzleDreRepository implements DreRepository<DatabaseTransaction> 
     const row = layouts.rows[0] as LayoutRow | undefined;
     if (!row) return null;
     return toLayout(row, await this.lines(tx, scope, row.id));
+  }
+
+  async closedLayouts(tx: DatabaseTransaction, scope: FinanceScope, layoutId?: string): Promise<DreClosedLayout[]> {
+    const result = await tx.execute(sql`
+      SELECT h.after_month, h.through_month, h.lines
+        FROM public.fin_dre_closed_layouts AS h
+       WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId}
+         AND ${layoutId === undefined ? sql`h.was_default` : sql`NOT h.was_default AND h.layout_id = ${lower(layoutId)}::uuid`}
+       ORDER BY h.through_month`);
+    return (result.rows as Array<{ after_month: string; through_month: string; lines: DreLineDraft[] }>)
+      .map((row) => ({ afterMonth: row.after_month, throughMonth: row.through_month, lines: row.lines.map((line) => ({ ...cloneDraft(line), formula: toFormula(line.formula) })) }));
   }
 
   async insertLayout(tx: DatabaseTransaction, scope: FinanceScope, layout: NewDreLayout, actorId: string): Promise<void> {
@@ -335,6 +356,11 @@ export class InMemoryDreRepository implements DreRepository<unknown> {
     if (!isDreUuid(id)) return null;
     const found = this.store(scope).get(lower(id));
     return found ? copy(found) : null;
+  }
+
+  /** Sem banco não há gatilho que guarde versões: vale o modelo atual (como no grupo da categoria). */
+  async closedLayouts(): Promise<DreClosedLayout[]> {
+    return [];
   }
 
   async insertLayout(tx: unknown, scope: FinanceScope, layout: NewDreLayout, actorId: string): Promise<void> {

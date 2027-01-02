@@ -32,7 +32,7 @@ export interface ReformReview {
 
 const MESSAGES: Readonly<Record<ReformReviewCode, string>> = {
   TRANSICAO_ART_408: 'O fornecedor marcou este item como ainda tributado por PIS e COFINS (transição do art. 408 da LC 214). A lei não diz se há crédito: nada foi abatido. Confirme com o contador.',
-  PIS_COFINS_EM_2027: 'O item traz PIS ou COFINS numa nota de 2027, quando os dois já acabaram. Nada foi abatido do custo. Confirme com o fornecedor ou o contador.',
+  PIS_COFINS_EM_2027: 'O item traz PIS ou COFINS numa nota de quando os dois já tinham acabado. Nada foi abatido do custo. Confirme com o fornecedor ou o contador.',
   CREDITO_SIMPLES_SEM_VALOR: 'O fornecedor é do Simples e a nota não informa o valor do crédito de CBS e IBS. Nenhum crédito foi estimado. Confirme com o contador.',
   COMBUSTIVEL_MONOFASICO: 'Combustível com CBS e IBS monofásicos: na compra para revenda a lei veda o crédito, então o imposto entrou no custo. Se a compra é para uso próprio, confirme com o contador.',
   SOMA_CBS_DIFERENTE: 'A soma da CBS dos itens é diferente do total de CBS da nota. Confira com o fornecedor.',
@@ -46,7 +46,7 @@ const MESSAGES: Readonly<Record<ReformReviewCode, string>> = {
   IMPOSTO_SELETIVO_NO_CUSTO: 'O item tem Imposto Seletivo: o valor entrou no custo.',
   REGIME_SEM_CREDITO_PRESUMIDO: '',
   CREDITO_SIMPLES_NO_PRECO: 'O fornecedor é do Simples: o crédito de CBS e IBS informado já está dentro do preço. Ele ficou guardado como "a confirmar" e não foi tirado do custo.',
-  SEM_CBS_IBS: 'A nota é de 2027 e não destaca CBS nem IBS. Confira com o fornecedor se está certo.',
+  SEM_CBS_IBS: 'A nota é de quando a CBS e o IBS já são cobrados e não destaca CBS nem IBS. Confira com o fornecedor se está certo.',
 };
 
 /** Emitente do Simples (CRT 1 ou 2) ou MEI (CRT 4). */

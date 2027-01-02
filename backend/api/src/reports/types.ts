@@ -85,6 +85,8 @@ export interface ReportResult<Row> {
    * No construtor o produto em contagem sai das linhas e dos totais, e o sinal avisa que falta dado. Ausente = nenhuma. */
   blindCount?: true;
   limitations: string[];
+  /** Avisos deste período, à vista na tela e em todos os arquivos (a limitação vale sempre e fica no fim). Ausente = nenhum. */
+  notices?: string[];
   /** Instante em que o relatório foi gerado (ISO 8601, UTC). */
   generatedAt: string;
   /** Instante do retrato coerente lido (início da transação READ ONLY REPEATABLE READ; ISO 8601, UTC). */

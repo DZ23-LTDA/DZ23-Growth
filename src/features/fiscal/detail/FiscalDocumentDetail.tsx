@@ -17,6 +17,7 @@ import { IssuePreviewDialog } from "../issue/IssuePreviewDialog";
 import { FISCAL_PATH } from "../paths";
 
 import { detailErrorInfo, type FiscalDocumentDetailData } from "./api";
+import { AuthorityValues } from "./AuthorityValues";
 import { CancelDialog } from "./CancelDialog";
 import { ComplementaryDialog } from "./ComplementaryDialog";
 import { CorrectionLetterDialog } from "./CorrectionLetterDialog";
@@ -185,7 +186,7 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
   const hasFilesNow = HAS_FILES.includes(note.status);
   const filesMissing = hasFilesNow && files.isSuccess && !kindFile("xml_autorizado") && !kindFile("pdf");
   const showCancel = canDelete && authorized && deadline.data?.allowed !== false;
-  const showReissue = canCreate && CAN_REISSUE.includes(note.status);
+  const showReissue = canCreate && CAN_REISSUE.includes(note.status) && note.lateReceipt?.canReissue !== false;
   const showReturn = canCreate && authorized && returnable && actions.data?.returnNote === true;
   const showComplementary = canCreate && authorized && returnable && note.type === "nfe" && actions.data?.complementary === true;
 
@@ -206,6 +207,17 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
             <p className="break-words">{note.rejection.message}</p>
             <p className="text-xs text-muted-foreground">Código {note.rejection.code}</p>
           </div>
+        ) : null}
+        {note.lateReceipt ? (
+          <section aria-label={note.lateReceipt.title} className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+            <p className="font-medium">{note.lateReceipt.title}</p>
+            <ol className="list-decimal space-y-1 break-words pl-5">{note.lateReceipt.steps.map((step) => <li key={step}>{step}</li>)}</ol>
+            <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {note.lateReceipt.sources.map((source) => (
+                <a key={source.url} href={source.url} target="_blank" rel="noreferrer" className="inline-flex min-h-6 items-center underline underline-offset-2">{source.label}</a>
+              ))}
+            </p>
+          </section>
         ) : null}
         <EmissionSituation note={note} contingency={contingency.data ?? null} />
         {note.status === "cancelamento_pendente" ? (
@@ -247,8 +259,14 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
       <section aria-labelledby="valores-da-nota" className="space-y-3">
         <h2 id="valores-da-nota" className="text-lg font-semibold">Valores</h2>
         <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-sm tabular-nums">
-          <dt className="font-medium">Valor da nota</dt>
+          <dt className="font-medium">{note.totals.payableCents === undefined ? "Valor da nota" : "Valor sem CBS e IBS"}</dt>
           <dd className="text-right font-medium">{brl(note.totals.documentCents)}</dd>
+          {note.totals.payableCents === undefined ? null : (
+            <>
+              <dt className="font-medium">Total que o cliente paga</dt>
+              <dd className="text-right font-medium">{brl(note.totals.payableCents)}</dd>
+            </>
+          )}
           {note.totals.withheldCents > 0 ? (
             <>
               <dt className="text-muted-foreground">Retenções</dt>
@@ -259,6 +277,8 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
           <dd className="text-right font-medium">{brl(note.totals.expectedNetCents)}</dd>
         </dl>
       </section>
+
+      <AuthorityValues note={note} canEdit={canEdit} timeZone={noteZone} />
 
       <DocumentTaxes documentId={note.id} />
 
@@ -325,13 +345,13 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
  */
 function EmissionSituation({ note, contingency }: {
   note: FiscalDocumentDetailData;
-  contingency: { modelLabel: string; issuerLabel: string; modes: readonly string[] } | null;
+  contingency: { modelLabel: string; modes: readonly string[] } | null;
 }) {
   let title: string | null = null;
   let text: string | null = null;
   // REQ-F4-119: o emissor não oferece contingência neste modelo — a nota espera a SEFAZ voltar (o motivo vem do servidor).
   const noContingency = contingency !== null && contingency.modes.length === 0 && AWAITING_AUTHORITY.includes(note.status)
-    ? `Contingência indisponível: o emissor ${contingency.issuerLabel} não oferece emissão em contingência para ${contingency.modelLabel}. `
+    ? `Contingência indisponível: o emissor de notas não oferece emissão em contingência para ${contingency.modelLabel}. `
       + "Se a SEFAZ estiver fora do ar, a nota espera ela voltar e o DZ23 consulta até a autorização."
     : null;
   if (note.status === "em_contingencia") {

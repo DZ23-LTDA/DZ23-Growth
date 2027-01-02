@@ -1,6 +1,6 @@
 {
   "formato": "dz23-regras-fiscais/1",
-  "descricao": "F4-C4 (ADR-0004 §2.7 e §2.8): regras nacionais do IBS, da CBS e do Imposto Seletivo. Cada regra cita o ato, o artigo, a URL oficial e o SHA-256 do arquivo guardado pela K1 em referencia/tabelas-fiscais/originais/ (regras pendente_fonte citam a lei que exige o ato que falta). O que vale em cada data sai da vigência da regra, nunca de \"ano\" no código. scenarios com o prefixo \"efeito:\" dizem o efeito da linha: \"efeito:destaque-sem-recolhimento\" (ano-teste: destaque informativo, LC 214 art. 348 § 1º) e \"efeito:provisoria-mp\" (regra baseada em medida provisória não convertida). Nenhuma regra validada pelo contador ainda (validatedBy nulo, PEND-31). Junção: estas regras entram no catálogo nacional (acréscimo em nacionais.json ou carga com --arquivo data/regras-fiscais/reforma.json).",
+  "descricao": "F4-C4 (ADR-0004 §2.7 e §2.8): regras nacionais do IBS, da CBS e do Imposto Seletivo. Cada regra cita o ato, o artigo, a URL oficial e o SHA-256 do arquivo guardado pela K1 em referencia/tabelas-fiscais/originais/ (regras pendente_fonte citam a lei que exige o ato que falta). O que vale em cada data sai da vigência da regra, nunca de \"ano\" no código. scenarios com o prefixo \"efeito:\" dizem o efeito da linha: \"efeito:destaque-sem-recolhimento\" (teste: destaque informativo, em 2026 pela LC 214 art. 348 § 1º e até 28/02/2027 pelo comunicado conjunto CGIBS e RFB de 23/12/2026), \"efeito:provisoria-mp\" (regra baseada em medida provisória não convertida), \"efeito:apurado-na-guia-unica\" (Simples: CBS e IBS no DAS, nota sem valores), \"efeito:grupo-nao-informado\" (MEI: nota sem o grupo) e \"efeito:tributo-extinto\" (o tributo acabou na data da vigência: PIS e COFINS, LC 214 art. 542; a regra está em nacionais.json). Nenhuma regra validada pelo contador ainda (validatedBy nulo, PEND-31). Junção: estas regras entram no catálogo nacional (acréscimo em nacionais.json ou carga com --arquivo data/regras-fiscais/reforma.json). Início da cobrança de CBS, IBS e Imposto Seletivo: o validFrom de nacional.cbs.referencia-2027. Se a data mudar, troque as vigências aqui e em nacionais.json; o programa lê daqui.",
   "regras": [
     {
       "id": "nacional.cbs.ano-teste-2026",
@@ -375,6 +375,37 @@
       "notes": "Não há destaque de IBS municipal em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
     },
     {
+      "id": "nacional.ibs-uf.teste-2027",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 500,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-03-01",
+      "source": {
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 3.2 e resposta \"Atenção!\" (destaque com CBS de 10,4% e IBS de 0,1%, como teste, até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:destaque-sem-recolhimento"
+      ],
+      "notes": "Destaque de teste, sem incidência nem recolhimento: não entra no valor a pagar nem é cobrado do comprador (NT 2025.002-RTC v1.62, p. 7, observação 2). Ainda não validada por contador."
+    },
+    {
       "id": "nacional.ibs-uf.transicao-2027-2028",
       "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
       "taxKind": "ibs_uf",
@@ -388,7 +419,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": "2029-01-01",
       "source": {
         "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
@@ -401,7 +432,38 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Cobrança (sem dispensa de recolhimento). Parágrafo único do art. 344: alíquota reduzida dos regimes diferenciados se aplica (I); regimes específicos com base própria (II) e combustíveis (III) não são calculados automaticamente. Simples Nacional: regra própria."
+      "notes": "Cobrança (sem dispensa de recolhimento). Parágrafo único do art. 344: alíquota reduzida dos regimes diferenciados se aplica (I); regimes específicos com base própria (II) e combustíveis (III) não são calculados automaticamente. Simples Nacional: regra própria. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-mun.teste-2027",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 500,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-03-01",
+      "source": {
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 3.2 e resposta \"Atenção!\" (destaque com CBS de 10,4% e IBS de 0,1%, como teste, até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:destaque-sem-recolhimento"
+      ],
+      "notes": "Destaque de teste, sem incidência nem recolhimento: não entra no valor a pagar nem é cobrado do comprador (NT 2025.002-RTC v1.62, p. 7, observação 2). Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-mun.transicao-2027-2028",
@@ -417,7 +479,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": "2029-01-01",
       "source": {
         "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
@@ -430,36 +492,67 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Cobrança (sem dispensa de recolhimento). Parágrafo único do art. 344: alíquota reduzida dos regimes diferenciados se aplica (I); regimes específicos com base própria (II) e combustíveis (III) não são calculados automaticamente. Simples Nacional: regra própria."
+      "notes": "Cobrança (sem dispensa de recolhimento). Parágrafo único do art. 344: alíquota reduzida dos regimes diferenciados se aplica (I); regimes específicos com base própria (II) e combustíveis (III) não são calculados automaticamente. Simples Nacional: regra própria. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
-      "id": "nacional.cbs.referencia-2027",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.cbs.teste-2027",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "cbs",
       "scope": {
         "kind": "nacional"
       },
       "match": {},
-      "ratePpm": null,
+      "ratePpm": 104000,
       "baseReductionPpm": 0,
       "mvaPpm": null,
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
+      "validTo": "2027-03-01",
+      "source": {
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 3.2 e resposta \"Atenção!\" (destaque com CBS de 10,4% e IBS de 0,1%, como teste, até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:destaque-sem-recolhimento"
+      ],
+      "notes": "Destaque de teste, sem incidência nem recolhimento: não entra no valor a pagar nem é cobrado do comprador (NT 2025.002-RTC v1.62, p. 7, observação 2). Ainda não validada por contador."
+    },
+    {
+      "id": "nacional.cbs.referencia-2027",
+      "documentFile": "regras-fiscais/senado-rsf-61-2026/rsf-61-2026.pdf",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 104000,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
       "validTo": "2028-01-01",
       "source": {
-        "act": "Resolução do Senado Federal com a alíquota de referência da CBS de 2027 (exigida pela LC 214/2025): NÃO PUBLICADA (PRS 76/2026 aprovado em 09/12/2026, sem promulgação)",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "arts. 347 e 349, I e § 1º (alíquota de referência fixada por resolução do Senado; em 2027 reduzida em 0,1 ponto percentual)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Resolução do Senado Federal nº 61, de 2026 (alíquota de referência da CBS de 2027)",
+        "url": "https://legis.senado.leg.br/sdleg-getter/documento/download/7f4d3873-8d5d-4886-9fa6-c94f650ae982",
+        "article": "art. 1º (10,5%), com a redução de 0,1 ponto percentual do art. 347 da LC 214/2025: 10,4%",
+        "publishedOn": "2026-12-11",
+        "capturedOn": "2026-12-25",
+        "documentSha256": "5e097cd805addcc17842e45c402cfd98af0d8a16c61f6d767b988204a891d4e6",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "PEND-36. Valores de notícia (10,5%, 10,4%, 11,3% do TCU) são pista, não fonte. Ao promulgar: baixar a resolução, gravar regra oficial com o arquivo e o hash, e uma versão nova desta com validTo. Atenção ao art. 349, § 2º: sem fixação até 22/12 do ano anterior, valem as alíquotas calculadas pelo TCU (ato a baixar) até a resolução, que vigora no 2º mês seguinte ao da fixação."
+      "notes": "Cobrança. PEND-36 encerrada pela resolução. A redução do art. 347 é proporcional nos regimes diferenciados (§ 1º, I): por isso a cClassTrib reduz a alíquota de 10,4%. Resolução de 10/12/2026, DOU de 11/12/2026, Seção 1, p. 4: antes de 22/12/2026, então vale a alíquota do Senado, e não a regra de reserva do art. 349, § 2º, da LC 214/2025. O redutor de compras públicas (art. 2º da resolução, 39,7%) não é calculado: com o comprador marcado como órgão federal na retenção da NFS-e, o motor recusa; nas outras notas nada identifica o órgão público. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.cbs.referencia-desde-2028",
@@ -549,8 +642,8 @@
       "notes": "Depois da referência, cada ente pode fixar alíquota própria (lei estadual/municipal): regra de UF/município."
     },
     {
-      "id": "nacional.cbs.desde-2027.simples-nacional",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.cbs.teste-2027.simples-nacional",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "cbs",
       "scope": {
         "kind": "nacional"
@@ -565,23 +658,56 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": null,
+      "validTo": "2027-03-01",
       "source": {
-        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
-      "id": "nacional.ibs-uf.desde-2027.simples-nacional",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.cbs.desde-2027.simples-nacional",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Nota Técnica NF-e 2026.005 v1.01: CBS do Simples Nacional sem opção pelo regime regular",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 1 sem Regime Regular do IBS/CBS: não informar gIBSCBS); LC 214/2025, art. 41, § 2º (apuração pela LC 123/2006)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:apurado-na-guia-unica"
+      ],
+      "notes": "O optante recolhe CBS e IBS no DAS: a nota leva CST e cClassTrib, sem valores, e o total não muda. Quem opta pelo regime regular (simples_hibrido) não usa esta regra: sem regra própria o cálculo recusa. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-uf.teste-2027.simples-nacional",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "ibs_uf",
       "scope": {
         "kind": "nacional"
@@ -596,23 +722,56 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": null,
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
-      "id": "nacional.ibs-mun.desde-2027.simples-nacional",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.ibs-uf.desde-2027.simples-nacional",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS estadual do Simples Nacional sem opção pelo regime regular",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 1 sem Regime Regular do IBS/CBS: não informar gIBSCBS); LC 214/2025, art. 41, § 2º (apuração pela LC 123/2006)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:apurado-na-guia-unica"
+      ],
+      "notes": "O optante recolhe CBS e IBS no DAS: a nota leva CST e cClassTrib, sem valores, e o total não muda. Quem opta pelo regime regular (simples_hibrido) não usa esta regra: sem regra própria o cálculo recusa. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-mun.teste-2027.simples-nacional",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "ibs_mun",
       "scope": {
         "kind": "nacional"
@@ -627,19 +786,83 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": null,
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
+    },
+    {
+      "id": "nacional.ibs-mun.desde-2027.simples-nacional",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS municipal do Simples Nacional sem opção pelo regime regular",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 1 sem Regime Regular do IBS/CBS: não informar gIBSCBS); LC 214/2025, art. 41, § 2º (apuração pela LC 123/2006)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:apurado-na-guia-unica"
+      ],
+      "notes": "O optante recolhe CBS e IBS no DAS: a nota leva CST e cClassTrib, sem valores, e o total não muda. Quem opta pelo regime regular (simples_hibrido) não usa esta regra: sem regra própria o cálculo recusa. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.cbs.teste-2027.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-03-01",
+      "source": {
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
       "id": "nacional.cbs.desde-2027.simples-excesso-sublimite",
@@ -657,7 +880,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
@@ -670,7 +893,38 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-uf.teste-2027.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-03-01",
+      "source": {
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-uf.desde-2027.simples-excesso-sublimite",
@@ -688,7 +942,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
@@ -701,7 +955,38 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-mun.teste-2027.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-03-01",
+      "source": {
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-mun.desde-2027.simples-excesso-sublimite",
@@ -719,7 +1004,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
@@ -732,11 +1017,11 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
-      "id": "nacional.cbs.desde-2027.mei",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.cbs.teste-2027.mei",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "cbs",
       "scope": {
         "kind": "nacional"
@@ -751,23 +1036,56 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": null,
+      "validTo": "2027-03-01",
       "source": {
-        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
-      "id": "nacional.ibs-uf.desde-2027.mei",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.cbs.desde-2027.mei",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Nota Técnica NF-e 2026.005 v1.01: CBS do MEI",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 4: não informar o grupo IBSCBS)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:grupo-nao-informado"
+      ],
+      "notes": "O MEI recolhe pelo valor fixo do DAS-MEI: a nota não leva o grupo de CBS e IBS. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-uf.teste-2027.mei",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "ibs_uf",
       "scope": {
         "kind": "nacional"
@@ -782,23 +1100,56 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": null,
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
     },
     {
-      "id": "nacional.ibs-mun.desde-2027.mei",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "id": "nacional.ibs-uf.desde-2027.mei",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS estadual do MEI",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 4: não informar o grupo IBSCBS)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:grupo-nao-informado"
+      ],
+      "notes": "O MEI recolhe pelo valor fixo do DAS-MEI: a nota não leva o grupo de CBS e IBS. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
+    },
+    {
+      "id": "nacional.ibs-mun.teste-2027.mei",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "ibs_mun",
       "scope": {
         "kind": "nacional"
@@ -813,19 +1164,52 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": null,
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "\"Exceção\" (o Simples Nacional sem opção pelo regime regular não é obrigado a destacar CBS e IBS até 28/02/2027)",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "notes": "Sem destaque e sem valor até 28/02/2027, como em 2026. Quem optou por pagar CBS e IBS por fora também não tem cobrança neste período; o destaque de teste dele não é montado. Ainda não validada por contador."
+    },
+    {
+      "id": "nacional.ibs-mun.desde-2027.mei",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS municipal do MEI",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 4: não informar o grupo IBSCBS)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:grupo-nao-informado"
+      ],
+      "notes": "O MEI recolhe pelo valor fixo do DAS-MEI: a nota não leva o grupo de CBS e IBS. Ainda não validada por contador. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.8703",
@@ -843,7 +1227,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 8703): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -858,7 +1242,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.870421",
@@ -876,7 +1260,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 870421): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -891,7 +1275,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.870431",
@@ -909,7 +1293,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 870431): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -924,7 +1308,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.87044100",
@@ -942,7 +1326,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 87044100): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -957,7 +1341,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.87045100",
@@ -975,7 +1359,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 87045100): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -990,7 +1374,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.87046000",
@@ -1008,7 +1392,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 87046000): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1023,7 +1407,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.veiculos.87049000",
@@ -1041,7 +1425,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre veículos (NCM 87049000): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1056,7 +1440,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.aeronaves.8802",
@@ -1074,7 +1458,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre aeronaves (NCM 8802): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1089,7 +1473,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: exceto o código 8802.60.00 (regra própria) e as de uso operacional das Forças Armadas e da segurança pública. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto o código 8802.60.00 (regra própria) e as de uso operacional das Forças Armadas e da segurança pública. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.embarcacoes.8903",
@@ -1107,7 +1491,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre embarcações com motor (NCM 8903): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1122,7 +1506,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: só embarcações com motor; exceto as de uso operacional das Forças Armadas e da segurança pública. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: só embarcações com motor; exceto as de uso operacional das Forças Armadas e da segurança pública. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.fumigenos.2401",
@@ -1140,7 +1524,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre produtos fumígenos (NCM 2401): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1155,7 +1539,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.fumigenos.2402",
@@ -1173,7 +1557,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre produtos fumígenos (NCM 2402): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1188,7 +1572,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.fumigenos.2403",
@@ -1206,7 +1590,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre produtos fumígenos (NCM 2403): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1221,7 +1605,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.fumigenos.2404",
@@ -1239,7 +1623,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre produtos fumígenos (NCM 2404): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1254,7 +1638,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bebidas-alcoolicas.2203",
@@ -1272,7 +1656,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre bebidas alcoólicas (NCM 2203): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1287,7 +1671,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bebidas-alcoolicas.2204",
@@ -1305,7 +1689,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre bebidas alcoólicas (NCM 2204): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1320,7 +1704,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bebidas-alcoolicas.2205",
@@ -1338,7 +1722,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre bebidas alcoólicas (NCM 2205): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1353,7 +1737,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bebidas-alcoolicas.2206",
@@ -1371,7 +1755,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre bebidas alcoólicas (NCM 2206): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1386,7 +1770,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bebidas-alcoolicas.2208",
@@ -1404,7 +1788,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre bebidas alcoólicas (NCM 2208): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1419,7 +1803,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bebidas-acucaradas.22021000",
@@ -1437,7 +1821,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "IS sobre bebidas açucaradas (NCM 22021000): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
@@ -1452,7 +1836,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PEND-47. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+      "notes": "PEND-47. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.aeronaves.88026000",
@@ -1470,7 +1854,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-01-01",
+      "validFrom": "2027-03-01",
       "validTo": null,
       "source": {
         "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
@@ -1483,11 +1867,11 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Não incide: o código 8802.60.00 está fora da lista do Anexo XVII. Regra mais específica que a da posição 8802."
+      "notes": "Não incide: o código 8802.60.00 está fora da lista do Anexo XVII. Regra mais específica que a da posição 8802. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bens-minerais.2601.antes-da-mp",
-      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "is",
       "scope": {
         "kind": "nacional"
@@ -1502,21 +1886,19 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": "2027-02-02",
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IS sobre bens minerais (NCM 2601) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
-        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
-        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
-        "publishedOn": "2026-11-04",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 1 (o Imposto Seletivo incide desde 01/03/2027); resposta sobre o destaque do Imposto Seletivo",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [
-        "efeito:provisoria-mp"
-      ],
-      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+      "scenarios": [],
+      "notes": "Imposto Seletivo não incide nem é destacado até 28/02/2027. Ainda não validada por contador."
     },
     {
       "id": "nacional.is.bens-minerais.2601.mp-1399",
@@ -1534,7 +1916,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-02-02",
+      "validFrom": "2027-03-01",
       "validTo": "2028-01-01",
       "source": {
         "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
@@ -1549,7 +1931,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bens-minerais.2601.desde-2028",
@@ -1584,7 +1966,7 @@
     },
     {
       "id": "nacional.is.bens-minerais.27090010.antes-da-mp",
-      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "is",
       "scope": {
         "kind": "nacional"
@@ -1599,21 +1981,19 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": "2027-02-02",
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IS sobre bens minerais (NCM 27090010) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
-        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
-        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
-        "publishedOn": "2026-11-04",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 1 (o Imposto Seletivo incide desde 01/03/2027); resposta sobre o destaque do Imposto Seletivo",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [
-        "efeito:provisoria-mp"
-      ],
-      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+      "scenarios": [],
+      "notes": "Imposto Seletivo não incide nem é destacado até 28/02/2027. Ainda não validada por contador."
     },
     {
       "id": "nacional.is.bens-minerais.27090010.mp-1399",
@@ -1631,7 +2011,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-02-02",
+      "validFrom": "2027-03-01",
       "validTo": "2028-01-01",
       "source": {
         "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
@@ -1646,7 +2026,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bens-minerais.27090010.desde-2028",
@@ -1681,7 +2061,7 @@
     },
     {
       "id": "nacional.is.bens-minerais.27111100.antes-da-mp",
-      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "is",
       "scope": {
         "kind": "nacional"
@@ -1696,21 +2076,19 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": "2027-02-02",
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IS sobre bens minerais (NCM 27111100) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
-        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
-        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
-        "publishedOn": "2026-11-04",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 1 (o Imposto Seletivo incide desde 01/03/2027); resposta sobre o destaque do Imposto Seletivo",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [
-        "efeito:provisoria-mp"
-      ],
-      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+      "scenarios": [],
+      "notes": "Imposto Seletivo não incide nem é destacado até 28/02/2027. Ainda não validada por contador."
     },
     {
       "id": "nacional.is.bens-minerais.27111100.mp-1399",
@@ -1728,7 +2106,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-02-02",
+      "validFrom": "2027-03-01",
       "validTo": "2028-01-01",
       "source": {
         "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
@@ -1743,7 +2121,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bens-minerais.27111100.desde-2028",
@@ -1778,7 +2156,7 @@
     },
     {
       "id": "nacional.is.bens-minerais.27112100.antes-da-mp",
-      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "documentFile": "regras-fiscais/cgibs-rfb-comunicado-2026-12-23/comunicado-conjunto-cgibs-rfb-2026-12-23.html",
       "taxKind": "is",
       "scope": {
         "kind": "nacional"
@@ -1793,21 +2171,19 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2027-01-01",
-      "validTo": "2027-02-02",
+      "validTo": "2027-03-01",
       "source": {
-        "act": "IS sobre bens minerais (NCM 27112100) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
-        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
-        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
-        "publishedOn": "2026-11-04",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
-        "status": "pendente_fonte",
+        "act": "Comunicado conjunto do Comitê Gestor do IBS e da Receita Federal de 23/12/2026, em cumprimento à decisão do STF nas ADIs 8.053 e 8.071 (21/12/2026, eficácia imediata, referendo do Plenário pendente)",
+        "url": "https://www.cgibs.gov.br/comite-gestor-do-ibs-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria",
+        "article": "item 1 (o Imposto Seletivo incide desde 01/03/2027); resposta sobre o destaque do Imposto Seletivo",
+        "publishedOn": "2026-12-23",
+        "capturedOn": "2027-01-01",
+        "documentSha256": "83399ec5087a1b5d95fb35420af926aca05006feca1ae00da4349be9df341722",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [
-        "efeito:provisoria-mp"
-      ],
-      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+      "scenarios": [],
+      "notes": "Imposto Seletivo não incide nem é destacado até 28/02/2027. Ainda não validada por contador."
     },
     {
       "id": "nacional.is.bens-minerais.27112100.mp-1399",
@@ -1825,7 +2201,7 @@
       "cst": null,
       "csosn": null,
       "cstIbsCbs": null,
-      "validFrom": "2027-02-02",
+      "validFrom": "2027-03-01",
       "validTo": "2028-01-01",
       "source": {
         "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
@@ -1840,7 +2216,7 @@
       "scenarios": [
         "efeito:provisoria-mp"
       ],
-      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia. Cobrança desde 01/03/2027: a decisão do STF nas ADIs 8.053 e 8.071 adiou o início de 01/01 para 01/03/2027 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 1)."
     },
     {
       "id": "nacional.is.bens-minerais.27112100.desde-2028",

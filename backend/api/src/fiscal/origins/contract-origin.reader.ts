@@ -6,6 +6,7 @@
  * - Só ciclo com a cobrança GERADA e a venda dela confirmada (`CONTRACT_CYCLE_NOT_BILLED` / `SALE_NOT_CONFIRMED`).
  * - Itens e valores: os da venda gerada pela cobrança (o que foi faturado na competência, já com reajuste e desconto).
  * - Data do fato e competência do serviço: o 1º dia da competência (AAAA-MM-01). Dono ("só os seus"): o dono do contrato.
+ * - Quando o servidor gravou: a venda gerada pela cobrança, e não o contrato nem a competência.
  * - Enriquecedores (adendo DEC-69): `enrichers/index.ts` (junção: M5 NFCom e M6 NFGas entregam a linha) acrescentam os
  *   dados do modelo no ciclo (`payload.enrichments[<nome>]`).
  */
@@ -54,13 +55,14 @@ export function createContractOriginReader<Tx>(sources: FiscalOriginSources<Tx>,
       const competenceDate = `${billing.competence}-01`;
       const payload = await payloadFromSale(sources, tx as Tx, scope, sale, {
         label: `Contrato nº ${contract.number} — competência ${billing.competence}`, contractId: contract.id, contractBillingId: billing.id,
-        serviceCompetenceDate: competenceDate, factDate: competenceDate,
+        serviceCompetenceDate: competenceDate, factDate: competenceDate, priceOrigin: { kind: 'contrato_ciclo', id: contractCycleOriginId(contract.id, billing.id) },
       });
       const snapshot: FiscalOriginSnapshot = {
         kind: 'contrato_ciclo',
         id: contractCycleOriginId(contract.id, billing.id),
         ownerUserId: contract.ownerId,
         factDate: competenceDate,
+        recordedAt: sale.createdAt,
         recipientPartyId: sale.partyId,
         referencedDocumentId: null,
         payload: { origin: payload },

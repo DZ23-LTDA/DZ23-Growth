@@ -4,7 +4,6 @@ import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
-import { REFORM_COST_SINCE, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, instantWithOffset, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { averageUnitCostDisplay } from '../../../../shared/src/inventory-math.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
@@ -32,6 +31,7 @@ import type {
   ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptChargedAmount, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
   ReceiptEnteredNote, ReceiptEnteredNoteView, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
+import { REFORM_CHARGE_SINCE, reformCharges } from '../../fiscal/tax-rules/index.js';
 
 /**
  * F5-C2: serviço do recebimento de compra (parcial ou total), da conferência e da entrada no estoque com custo.
@@ -178,7 +178,7 @@ export type ReceiptListItem = Receipt & { chargedAmount?: ReceiptChargedAmount }
 type Charged = { cents: number; issuedOn: string; fromNote: boolean };
 const NO_TAX = Object.freeze({ treatment: 'soma_ao_custo', cbsCents: 0, ibsCents: 0, monoCbsCents: 0, monoIbsCents: 0, selectiveCents: 0, addedToCostCents: 0,
   cbsCreditCents: 0, ibsCreditCents: 0, creditStatus: 'sem_credito', amountDueSource: 'informado' } as const);
-const CHARGED_WARNING = 'De 2027 em diante a CBS e o IBS são cobrados por fora do preço. Informe o valor cobrado pelo fornecedor (boleto ou fatura). Sem ele, a conta sai pelo custo digitado, e ligar a nota depois não muda a conta.';
+const CHARGED_WARNING = 'A CBS e o IBS já são cobrados por fora do preço. Informe o valor cobrado pelo fornecedor (boleto ou fatura). Sem ele, a conta sai pelo custo digitado, e ligar a nota depois não muda a conta.';
 
 /** Recebimento feito à mão, sem nota e com valor: o único em que o valor cobrado pode faltar. */
 const mayLackCharged = (record: Pick<Receipt, 'source' | 'receivedFiscalDocumentId' | 'totalCostCents'>) =>
@@ -530,14 +530,14 @@ export class PurchaseReceiptService<Tx = unknown> {
     const today = businessDateOf(this.now(), await this.timeZone(tx, ctx.scope));
     let charged: Charged | 'nao_informado' | null = null;
     if (chargedCents !== null) {
-      if (linkNote || !mayLackCharged(before) || !usesReformCost(today)) {
-        throw invalid('O valor cobrado só é informado no recebimento feito à mão, com valor e sem nota, de 01/01/2027 em diante.');
+      if (linkNote || !mayLackCharged(before) || !reformCharges(today)) {
+        throw invalid('O valor cobrado só é informado no recebimento feito à mão, com valor e sem nota, depois que a CBS e o IBS passam a ser cobrados.');
       }
       charged = { cents: chargedCents, issuedOn: today, fromNote: false };
     } else if (linkNote?.due && linkNote.due.cents > 0 && mayLackCharged(before)) {
       const issuedOn = linkNote.due.issuedOn ?? today;
-      charged = { cents: linkNote.due.cents, issuedOn: usesReformCost(issuedOn) ? issuedOn : REFORM_COST_SINCE, fromNote: true };
-    } else if (!linkNote && mayLackCharged(before) && usesReformCost(today)) charged = 'nao_informado';
+      charged = { cents: linkNote.due.cents, issuedOn: reformCharges(issuedOn) ? issuedOn : REFORM_CHARGE_SINCE, fromNote: true };
+    } else if (!linkNote && mayLackCharged(before) && reformCharges(today)) charged = 'nao_informado';
     return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null, undefined, charged);
   }
 
@@ -837,7 +837,7 @@ export class PurchaseReceiptService<Tx = unknown> {
       const blindCountActive = receipt.lines.some((line) => blind.hidesCompany(line.productId));
       const warning = await this.enteredNotesBefore(tx, ctx, record);
       const asksCharged = (record.status === 'rascunho' || record.status === 'em_conferencia') && mayLackCharged(record)
-        && usesReformCost(businessDateOf(this.now(), await this.timeZone(tx, ctx.scope)));
+        && reformCharges(businessDateOf(this.now(), await this.timeZone(tx, ctx.scope)));
       return {
         receipt, stockEffects: effects, previewHash: receiptPreviewHash(receipt), costVisible,
         pendingDivergenceIds: receipt.divergences.filter((item) => item.blocking && item.acceptedAt === null).map((item) => item.id),
@@ -879,7 +879,7 @@ export class PurchaseReceiptService<Tx = unknown> {
     if (record.status !== 'confirmado' || record.confirmedAt === null || !mayLackCharged(record)) return null;
     const informed = informedShares(record);
     if (informed !== null) return this.chargedView(ctx, informed);
-    return usesReformCost(businessDateOf(new Date(record.confirmedAt), timeZone)) ? { status: 'nao_informado' } : null;
+    return reformCharges(businessDateOf(new Date(record.confirmedAt), timeZone)) ? { status: 'nao_informado' } : null;
   }
 
   /**

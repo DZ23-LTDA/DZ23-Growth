@@ -7,6 +7,7 @@
  *   POST /api/finance/charges/:id/{refresh,cancel,reissue}          (E1)
  *   GET  /api/finance/installments/:id/dunning                      (E7)
  *   POST /api/finance/installments/:id/dunning/{pause,resume}       (E7, charges.edit)
+ *   GET  /api/finance/payment-notices/stopped, POST …/:chargeId/retry (REQ-F3-020, finance_receivables.approve)
  *   GET  /api/finance/unapplied-payments, POST …/:id/resolve        (E5, finance_receivables.approve)
  *   GET|POST /api/sales/contracts/:id/pix-mandate, POST /api/finance/pix-mandates/:id/cancel   (E6)
  *   GET  /api/finance/charges/availability                         (charges.view; só para avisar "aguardando credencial" antes)
@@ -205,6 +206,37 @@ export interface ResolveUnappliedBody {
 
 export async function resolveUnappliedPayment(id: string, body: ResolveUnappliedBody): Promise<UnappliedPayment> {
   return unwrap<{ unappliedPayment: UnappliedPayment }>(await api.post(`/api/finance/unapplied-payments/${enc(id)}/resolve`, body, { skipGlobalErrorHandler: true })).unappliedPayment;
+}
+
+/* ---------------------------------- avisos de pagamento sem baixa (REQ-F3-020) ---------------------------------- */
+
+export type StoppedNoticeReason = "sem_resposta" | "sem_conta" | "sem_credencial" | "nao_confirmado" | "falha";
+
+export interface StoppedNotice {
+  chargeId: string;
+  state: "parado" | "tentando";
+  reason: StoppedNoticeReason;
+  amountCents: number;
+  payerName: string | null;
+  description: string;
+  firstNoticeAt: string;
+  attempts: number;
+  nextCheckAt: string | null;
+}
+
+export interface NoticeRetryResult {
+  state: "pago" | "encerrado" | "parado" | "tentando";
+  reason: StoppedNoticeReason | null;
+}
+
+export async function listStoppedNotices(): Promise<StoppedNotice[]> {
+  const data = unwrap<{ items?: StoppedNotice[] }>(await api.get("/api/finance/payment-notices/stopped", { skipGlobalErrorHandler: true }));
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+/** Pergunta de novo ao provedor; não lança valor e pode ser repetido. */
+export async function retryNotice(chargeId: string): Promise<NoticeRetryResult> {
+  return unwrap<NoticeRetryResult>(await api.post(`/api/finance/payment-notices/${enc(chargeId)}/retry`, {}, { skipGlobalErrorHandler: true }));
 }
 
 /* ---------------------------------- Pix Automático (E6) ---------------------------------- */

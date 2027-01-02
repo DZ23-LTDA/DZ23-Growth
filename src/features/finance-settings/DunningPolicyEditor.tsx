@@ -81,7 +81,7 @@ function StepCard({ step, index, canEdit, canRemove, error, onChange, onRemove }
           </NativeSelect>
         </Field>
       </div>
-      <p id={`${step.key}-dica`} className="-mt-2 text-xs text-muted-foreground">Negativo é antes do vencimento (−3), zero é no dia, positivo é depois (5).</p>
+      <p id={`${step.key}-dica`} className="-mt-2 text-xs text-muted-foreground">Negativo é antes do vencimento (−3), zero é no dia, positivo é depois (5). Vencimento em fim de semana ou feriado bancário, a partir de 01/01/2027: os dias de depois contam do próximo dia útil.</p>
       <fieldset className="space-y-1">
         <legend className="text-sm font-medium">Canais</legend>
         <div className="flex flex-wrap gap-x-5 gap-y-1">

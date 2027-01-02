@@ -51,7 +51,7 @@ describe('F4-M5: impostos da NFCom', () => {
     const item = result.items[0]!;
     expect(item.icms).toEqual({ ICMS00: { CST: '00', vBC_cents: 10_000, pICMS_ppm: 170_000, vICMS_cents: taxOf(10_000, 170_000) } });
     const pis = catalogRate('nacional.pis.cumulativo.lucro-presumido');
-    expect(item.pis).toEqual({ CST: '01', vBC_cents: 10_000, pPIS_ppm: pis, vPIS_cents: taxOf(10_000, pis) });
+    expect(item.pis).toEqual({ CST: '01', vBC_cents: 8_300, pPIS_ppm: pis, vPIS_cents: taxOf(8_300, pis) });
     expect(result.cfop).toBe('5307');
   });
 
@@ -68,8 +68,8 @@ describe('F4-M5: impostos da NFCom', () => {
     const result = await ok(input());
     const item = result.items[0]!;
     const icms = taxOf(10_000, 170_000);
-    const pis = taxOf(10_000, catalogRate('nacional.pis.cumulativo.lucro-presumido'));
-    const cofins = taxOf(10_000, catalogRate('nacional.cofins.cumulativa.lucro-presumido'));
+    const pis = taxOf(8_300, catalogRate('nacional.pis.cumulativo.lucro-presumido'));
+    const cofins = taxOf(8_300, catalogRate('nacional.cofins.cumulativa.lucro-presumido'));
     const base = 10_000 - icms - pis - cofins;
     const cbs = item.reformLines.find((line) => line.taxKind === 'cbs')!;
     expect(cbs).toMatchObject({ ruleId: 'nacional.cbs.ano-teste-2026', baseCents: base, ratePpm: catalogRate('nacional.cbs.ano-teste-2026'), informative: true });

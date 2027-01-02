@@ -12,6 +12,9 @@
  * - Quantidade em texto decimal de até 4 casas; dinheiro em centavos inteiros.
  */
 
+import type { CollectedTaxes, PriceTaxMode } from '../../../../../shared/src/price-tax.js';
+import type { OriginalTaxes, OriginalTaxLine } from '../../tax-engine/calculation.types.js';
+import type { OtherOnTopTax } from '../../price-composition/composition.types.js';
 import type { FiscalCalculationDraft } from '../../tax-engine/preview.service.js';
 import type { FiscalDocumentV2, FiscalScope } from '../../issuance/fiscal-document.types.js';
 import type { Dz23Identification } from '../../providers/translation/dz23-document.js';
@@ -31,6 +34,9 @@ export type ComplementaryKind = (typeof COMPLEMENTARY_KINDS)[number];
 export const RETURNABLE_MODELS = ['nfe', 'nfce'] as const;
 export type ReturnableModel = (typeof RETURNABLE_MODELS)[number];
 
+/** IPI e ICMS-ST de uma linha, em centavos. */
+export type OnTopAmounts = Partial<Record<OtherOnTopTax, number>>;
+
 /** Item da nota original como foi faturado (congelado no pedido). */
 export interface ReturnOriginalItem {
   itemId: string;
@@ -48,9 +54,49 @@ export interface ReturnOriginalItem {
   discountCents: number;
   /** Valor bruto faturado (preço × quantidade, NBR 5891). */
   grossCents: number;
+  /** R27-B6: a nota original saiu com o preço composto; são as partes da linha como foram nela. O cabeçalho da original fica zerado. */
+  composed?: { productCents: number; discountCents: number; freightCents: number; insuranceCents: number; otherCents: number };
+  /**
+   * R27-JAN: CBS e IBS do item na original. `null` = a original não traz base e alíquota que se possa copiar; ausente = pedido gravado
+   * antes desta versão (tratado como `null`).
+   */
+  ibsCbs?: OriginalReform | null;
+  /** FIX-R27-JAN: ICMS (e, na nota emitida, PIS e COFINS) do item na original. `null` = não dá para copiar; ausente = pedido de antes desta versão. */
+  taxes?: Omit<OriginalTaxes, 'accessKey'> | null;
+  /** R-R27-B6-05: IPI e ICMS-ST cobrados na linha da nota original. Ausente: sem os dois, nota recebida ou pedido de antes desta versão. */
+  onTop?: OnTopAmounts;
 }
 
+/** CBS e IBS de um item da original. `lines` vazia = a original legitimamente não tem (fornecedor do Simples ou MEI). */
+export interface OriginalReform {
+  cclasstrib: string | null;
+  baseCents: number;
+  /** Valor da operação do item (com descontos, frete, seguro e outras): a proporção da complementar. `null` na nota recebida. */
+  valueCents: number | null;
+  lines: Array<{
+    taxKind: 'cbs' | 'ibs_uf' | 'ibs_mun';
+    /** Alíquota efetiva. */
+    ratePpm: number;
+    nominalRatePpm?: number;
+    rateReductionPpm?: number;
+    amountCents: number;
+    /** Ausente na nota recebida: o XML não diz (decidido pela data da original). */
+    informative?: boolean;
+  }>;
+}
+
+/** O que uma devolução viva já levou da original, lido do cálculo gravado dela. */
+export interface MirroredPart {
+  baseCents: number;
+  amounts: Record<'cbs' | 'ibs_uf' | 'ibs_mun', number>;
+}
+
+/** Base de ICMS, PIS e COFINS que uma devolução viva já levou da original, por imposto. */
+export type MirroredTaxes = Array<Pick<OriginalTaxLine, 'taxKind' | 'baseCents'>>;
+
 export interface ReturnOriginal {
+  /** R27-B6: como o preço da venda foi combinado (a trava de 2027 é por modo). Ausente: venda sem composição. */
+  priceMode?: PriceTaxMode;
   source: ReturnSource;
   /** Nota emitida pelo DZ23 (`fiscal_documents.id`); null na recebida. */
   documentId: string | null;
@@ -85,6 +131,26 @@ export type ReturnIdentity = Pick<Dz23Identification, 'destinatario' | 'itens' |
 export interface ReturnLine {
   itemId: string;
   quantity: string;
+}
+
+/** Os valores que uma devolução viva levou de uma linha, como o cálculo dela gravou. */
+export interface TakenAmounts {
+  grossCents: number;
+  /** Ausente: devolução de antes desta versão, que não gravava o desconto por item. */
+  discountCents?: number;
+  /** Parte da linha no frete, no seguro, nas outras despesas e no desconto do cabeçalho. */
+  header: ReturnOriginal['header'];
+  onTop: OnTopAmounts;
+}
+
+/**
+ * Linha de devolução já emitida; `mirrored` e `mirroredTaxes` só quando ela copiou CBS e IBS ou os demais da original; `taken` só com o
+ * cálculo dela à mão. Nunca vão para o pedido.
+ */
+export interface ReturnedLine extends ReturnLine {
+  taken?: TakenAmounts;
+  mirrored?: MirroredPart;
+  mirroredTaxes?: MirroredTaxes;
 }
 
 /** Complemento pedido (só aumenta: `amountCents > 0`). */
@@ -124,7 +190,19 @@ export type ReturnOriginalRef = { source: 'emitida'; documentId: string } | { so
  * Portas
  * ---------------------------------------------------------------------------------------------- */
 
+/** Tarefa do pedido que a trava recusou: o que devolver ou complementar, para não se perder até a nota poder sair. */
+export interface HeldReturnTask {
+  id: string;
+  data: {
+    type: 'devolucao_aguarda_liberacao'; title: string; description: string; status: 'open'; priority: 'alta'; source: 'fiscal'; ownerId: string;
+    kind: ReturnRequestKind; documentId: string | null; receivedId: string | null; accessKey: string;
+    lines: ReturnLine[]; complement: ComplementaryInput | null; amountCents: number;
+  };
+}
+
 export interface ReturnRequestRepository<Tx = unknown> {
+  /** Situação da original AGORA, presa até o fim da transação: ela não é cancelada enquanto a nota nova é reservada. `null` = não achada. */
+  originalStatus(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }): Promise<string | null>;
   findById(tx: Tx, scope: FiscalScope, id: string): Promise<ReturnRequestRow | null>;
   findByKey(tx: Tx, scope: FiscalScope, keyHash: string): Promise<ReturnRequestRow | null>;
   /** `false` = a chave já existe (quem chama relê). */
@@ -134,7 +212,9 @@ export interface ReturnRequestRepository<Tx = unknown> {
   /**
    * Linhas das DEVOLUÇÕES da mesma original que têm nota viva (o que já consome o saldo), menos o pedido `exceptRequestId`.
    */
-  liveReturnedLines(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }, exceptRequestId: string | null): Promise<ReturnLine[]>;
+  liveReturnedLines(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }, exceptRequestId: string | null): Promise<ReturnedLine[]>;
+  /** Guarda como tarefa o pedido que a trava recusou; `false` = a mesma tarefa já existe. */
+  hold(tx: Tx, scope: FiscalScope, actorId: string, task: HeldReturnTask): Promise<boolean>;
   /** Pedidos (devolução e complementar) da original, com o id da nota mais recente de cada um. */
   listForOriginal(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }): Promise<Array<ReturnRequestRow & { latestDocumentId: string | null }>>;
 }
@@ -150,8 +230,8 @@ export interface FiscalReturnBackend<Tx = unknown> {
  * `deterministicUuid('dz23:fin-return:v1', [tenant, empresa, fiscalDocumentId])`.
  */
 export interface FinanceReturnPort<Tx = unknown> {
-  recordReturn(tx: Tx, scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string }):
-    Promise<{ outcome: 'abatimento' | 'credito_cliente' | 'misto'; replayed: boolean }>;
+  recordReturn(tx: Tx, scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string; taxes?: CollectedTaxes }):
+    Promise<{ outcome: 'abatimento' | 'credito_cliente' | 'misto' | 'sem_efeito'; replayed: boolean }>;
 }
 
 /** O que a linha do tempo da original mostra (devoluções e complementares, com a nota de cada pedido). */

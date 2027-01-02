@@ -186,9 +186,9 @@ describe('FIX-O17B (T-O16-02): atraso da cobrança vencida em dias de calendári
   });
 
   it.each(SAO_PAULO_HOJE_21)('$label: limites de severidade (6 dias = medium, 7 = high, 29 = high, 30 = critical)', async ({ at }) => {
-    const items = await receivables(at, [
-      receivable('c-6', '2026-12-15'), receivable('c-7', '2026-12-14'), receivable('c-29', '2026-11-22'), receivable('c-30', '2026-11-21'),
-    ]);
+    // 29 e 30 dias depois de um dia útil: 24/11 e 23/11, vistos dois dias depois (23/12).
+    const later = new Date(Date.parse(at) + 2 * 86_400_000).toISOString();
+    const items = [...await receivables(at, [receivable('c-6', '2026-12-15'), receivable('c-7', '2026-12-14')]), ...await receivables(later, [receivable('c-29', '2026-11-24'), receivable('c-30', '2026-11-23')])];
     const byId = new Map(items.map((item) => [item.sourceId, item]));
     expect(byId.get('c-6')).toMatchObject({ severity: 'medium', description: 'Cobrança vencida há 6 dias.' });
     expect(byId.get('c-7')).toMatchObject({ severity: 'high', description: 'Cobrança vencida há 7 dias.' });
@@ -203,29 +203,35 @@ describe('FIX-O17B (T-O16-02): atraso da cobrança vencida em dias de calendári
     expect(byId.get('v-10000')).toMatchObject({ severity: 'critical' });
   });
 
-  it('Manaus (UTC−4): à 0h de 21/12 em Manaus (04h UTC) o vencimento de 19/12 é 2 dias; às 23h de 20/12 (03h UTC) é 1', async () => {
+  it('Manaus (UTC−4): à 0h de 21/12 em Manaus (04h UTC) o vencimento de quinta, 17/12, é 4 dias; às 23h de 20/12 (03h UTC) é 3', async () => {
+    const rows = [receivable('c-17', '2026-12-17')];
+    expect((await receivables('2026-12-21T04:00:00.000Z', rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 4 dias.');
+    expect((await receivables('2026-12-21T03:00:00.000Z', rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 3 dias.');
+  });
+
+  it('vencimento no sábado 19/12: os dias contam da segunda, como na baixa e no boleto', async () => {
     const rows = [receivable('c-19', '2026-12-19')];
-    expect((await receivables('2026-12-21T04:00:00.000Z', rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 2 dias.');
-    expect((await receivables('2026-12-21T03:00:00.000Z', rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 1 dia.');
+    expect((await receivables('2026-12-22T13:00:00.000Z', rows))[0]?.description).toBe('Cobrança vencida há 1 dia.');
+    expect((await receivables('2026-12-31T13:00:00.000Z', rows))[0]?.description).toBe('Cobrança vencida há 10 dias.');
   });
 
   it('o "hoje" da empresa é lido mesmo sem tarefas: o fuso lido (Brasília × Manaus) muda a conta só com o razão', async () => {
     const at = '2026-12-21T03:00:00.000Z'; // 0h de 21/12 em Brasília e 23h de 20/12 em Manaus
-    const rows = [receivable('c-19', '2026-12-19')];
-    expect((await receivables(at, rows, 'America/Sao_Paulo'))[0]?.description).toBe('Cobrança vencida há 2 dias.');
-    expect((await receivables(at, rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 1 dia.');
+    const rows = [receivable('c-17', '2026-12-17')];
+    expect((await receivables(at, rows, 'America/Sao_Paulo'))[0]?.description).toBe('Cobrança vencida há 4 dias.');
+    expect((await receivables(at, rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 3 dias.');
   });
 
   it('com tarefas e razão juntos, o fuso é lido uma vez e vale para os dois', async () => {
     let reads = 0;
     const service = new DashboardService(
       { listAll: async (input: { resource: string }) => (input.resource === 'tasks' ? [task('data-19', { dueDate: '2026-12-19' })] : []) },
-      () => new Date('2026-12-21T04:00:00.000Z'), undefined, { load: async () => snapshot([receivable('c-19', '2026-12-19')]) },
+      () => new Date('2026-12-21T04:00:00.000Z'), undefined, { load: async () => snapshot([receivable('c-17', '2026-12-17')]) },
       async () => { reads += 1; return 'America/Manaus'; },
     );
     const result = await service.summary(query, new Set(['tasks', 'finance'] as const));
     expect(reads).toBe(1);
-    expect(result.attention.items.map((item) => item.description).sort()).toEqual(['Cobrança vencida há 2 dias.', 'Tarefa atrasada há 2 dias.']);
+    expect(result.attention.items.map((item) => item.description).sort()).toEqual(['Cobrança vencida há 4 dias.', 'Tarefa atrasada há 2 dias.']);
   });
 
   it('fuso ilegível (só o razão): o razão fica indisponível no painel, igual às tarefas na O16B, e o erro é registrado no conjunto do razão', async () => {

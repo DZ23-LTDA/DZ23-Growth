@@ -10,11 +10,15 @@ import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
 import { FiscalDocumentsList } from "@/features/fiscal/FiscalDocumentsList";
+import { BuyersStrip } from "@/features/fiscal/buyers/BuyersStrip";
+import { BuyersToIdentifyList } from "@/features/fiscal/buyers/BuyersToIdentifyList";
 import { LegacyDocumentsSection } from "@/features/fiscal/legacy/LegacyDocumentsSection";
 import { useFiscalModels } from "@/features/fiscal/hooks";
-import { FISCAL_SETUP_PATH, SALES_PATH } from "@/features/fiscal/paths";
+import { BUYERS_PENDING, FISCAL_SETUP_PATH, PENDING_PARAM, SALES_PATH, YEAR_END_PENDING } from "@/features/fiscal/paths";
 import { ALL_TAB_ID, buildFiscalTabs, modelPanel } from "@/features/fiscal/tabs";
 import { useVehicles } from "@/features/fiscal/transport/hooks";
+import { YearEndSalesList } from "@/features/fiscal/year-end/YearEndSalesList";
+import { YearEndStrip } from "@/features/fiscal/year-end/YearEndStrip";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
 import type { FiscalDocumentModel } from "@/features/fiscal/api";
@@ -40,7 +44,7 @@ export function FiscalPage() {
   // F4-J2: o comprador entra só pelas recebidas; sem ver as emitidas, nada de modelos, lista de emitidas nem aviso deles.
   const seesIssued = can("fiscal", "view");
   const models = useFiscalModels({ enabled: seesIssued });
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [chosenTab, setChosenTab] = useState<string | null>(null);
 
   // F4-M8a (DEC-63): só quem ainda não tem MDF-e entre as abas do ramo pergunta se a empresa tem veículo (carga própria).
@@ -54,6 +58,17 @@ export function FiscalPage() {
   const requestedTab = layout.tabs.find((tab) => tab.id === params.get(TAB_PARAM))?.id;
   const firstTab = fromSearch ? ALL_TAB_ID : (requestedTab ?? layout.tabs[0]?.id ?? ALL_TAB_ID);
   const activeId = chosenTab ?? firstTab;
+  // R27-AVISO: `?pendencia=vendas-sem-nota` (sino) troca as notas pela lista das vendas de antes da virada sem nota.
+  // R27: ?pendencia=tipo-de-comprador, a lista dos clientes que falta identificar.
+  const pending = seesIssued ? params.get(PENDING_PARAM) : null;
+  const yearEndOpen = pending === YEAR_END_PENDING;
+  const buyersOpen = pending === BUYERS_PENDING;
+  const togglePending = (list: string) => setParams((current) => {
+    const next = new URLSearchParams(current);
+    if (pending === list) next.delete(PENDING_PARAM);
+    else next.set(PENDING_PARAM, list);
+    return next;
+  });
 
   const activeTab = layout.tabs.find((tab) => tab.id === activeId);
   const moreType = layout.more.find((item) => item.model === activeId);
@@ -97,40 +112,46 @@ export function FiscalPage() {
         </div>
       ) : null}
 
-      <Tabs value={activeId} onValueChange={setChosenTab}>
-        <div className="flex flex-wrap items-end gap-3">
-          <TabsList className="h-auto flex-wrap">
-            {layout.tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id}>{tab.label}</TabsTrigger>)}
-          </TabsList>
-          {layout.more.length > 0 ? (
-            <Field label="Mais tipos" className="w-56">
-              <NativeSelect value={moreType ? moreType.model : ""} onChange={(event) => { if (event.target.value) setChosenTab(event.target.value); }}>
-                <option value="" disabled>Escolha um tipo</option>
-                {layout.more.map((item) => <option key={item.model} value={item.model}>{item.label}</option>)}
-              </NativeSelect>
-            </Field>
+      {seesIssued ? <YearEndStrip open={yearEndOpen} onToggle={() => togglePending(YEAR_END_PENDING)} /> : null}
+      {seesIssued ? <BuyersStrip open={buyersOpen} onToggle={() => togglePending(BUYERS_PENDING)} /> : null}
+      {yearEndOpen ? <YearEndSalesList /> : buyersOpen ? <BuyersToIdentifyList /> : (
+        <>
+          <Tabs value={activeId} onValueChange={setChosenTab}>
+            <div className="flex flex-wrap items-end gap-3">
+              <TabsList className="h-auto flex-wrap">
+                {layout.tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id}>{tab.label}</TabsTrigger>)}
+              </TabsList>
+              {layout.more.length > 0 ? (
+                <Field label="Mais tipos" className="w-56">
+                  <NativeSelect value={moreType ? moreType.model : ""} onChange={(event) => { if (event.target.value) setChosenTab(event.target.value); }}>
+                    <option value="" disabled>Escolha um tipo</option>
+                    {layout.more.map((item) => <option key={item.model} value={item.model}>{item.label}</option>)}
+                  </NativeSelect>
+                </Field>
+              ) : null}
+            </div>
+            {layout.tabs.map((tab) => (
+              <TabsContent key={tab.id} value={tab.id} className="mt-4">
+                {tab.id === activeId ? (
+                  tab.kind === "extra" ? tab.extra.render() : (
+                    <div className="space-y-6">
+                      {tab.kind === "model" ? modelPanel(tab.model) : null}
+                      <FiscalDocumentsList type={tab.kind === "model" ? tab.model : undefined} types={tab.kind === "model" ? tab.models : undefined} />
+                      {tab.kind === "all" ? <LegacyDocumentsSection /> : null}
+                    </div>
+                  )
+                ) : null}
+              </TabsContent>
+            ))}
+          </Tabs>
+          {moreType ? (
+            <div key={moreType.model} className="space-y-6">
+              {modelPanel(moreType.model)}
+              <FiscalDocumentsList type={moreType.model} />
+            </div>
           ) : null}
-        </div>
-        {layout.tabs.map((tab) => (
-          <TabsContent key={tab.id} value={tab.id} className="mt-4">
-            {tab.id === activeId ? (
-              tab.kind === "extra" ? tab.extra.render() : (
-                <div className="space-y-6">
-                  {tab.kind === "model" ? modelPanel(tab.model) : null}
-                  <FiscalDocumentsList type={tab.kind === "model" ? tab.model : undefined} types={tab.kind === "model" ? tab.models : undefined} />
-                  {tab.kind === "all" ? <LegacyDocumentsSection /> : null}
-                </div>
-              )
-            ) : null}
-          </TabsContent>
-        ))}
-      </Tabs>
-      {moreType ? (
-        <div key={moreType.model} className="space-y-6">
-          {modelPanel(moreType.model)}
-          <FiscalDocumentsList type={moreType.model} />
-        </div>
-      ) : null}
+        </>
+      )}
     </div>
   );
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { mapProviderStatus } from '../api/src/fiscal/providers/status-mapping.js';
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
+import { eventOutcomeFromV2 } from '../api/src/fiscal/providers/open-notas/v2/status-v2.js';
+import { eventoPublico, type Json } from './helpers/open-notas-contrato.js';
 import { CNPJ_SINTETICO, chave44Sintetica } from './fixtures/open-notas/documentos-v2.js';
 
 import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
@@ -15,6 +17,13 @@ import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
 const chave = chave44Sintetica('55', 91);
 const reference = 'O7SINTETICO' + 'Y'.repeat(21);
 const evento = { tpEvento: '110111', nProt: '135260000000091', cStat: '135', dhRegEvento: '2026-12-11T11:00:00-03:00' };
+/** R27-B0: o emissor com um evento só, no contrato publicado — o evento na resposta do pedido, o documento na rota dele, sem XML do evento. */
+const emissorCom = (corpo: Json, status = 201) => (async (url: string | URL | Request, init?: RequestInit) => {
+  const post = init?.method === 'POST';
+  const documento = /\/documentos\/[^/]+$/u.test(new URL(String(url)).pathname) ? corpo.documento : undefined;
+  const body = post ? eventoPublico(corpo) : documento ?? { codigo: 'DOCUMENTO_NAO_ENCONTRADO', status: 404 };
+  return new Response(JSON.stringify(body), { status: post ? status : documento ? 200 : 404, headers: { 'content-type': 'application/json' } });
+}) as typeof fetch;
 const autorizacao = { chave, nProt: '135260000000090', cStat: '100', tpAmb: '2', dhRecbto: '2026-12-11T10:00:00-03:00' };
 
 describe('F4-FIX-O7 item 3: cancelamento pelo open_notas_br v2 (mapeamento)', () => {
@@ -56,9 +65,9 @@ describe('F4-FIX-O7 item 3: resposta do pedido de evento no open_notas_br v2', (
   const ctx: ProviderContext = {
     tenantId: 'tenant-sintetico', companyId: 'empresa-a', emitterCnpj: CNPJ_SINTETICO, environment: 'simulacao', credential: { apiKey: 'onb-SINTETICO-chave-o7-0001' },
   };
-  const send = (body: unknown) => new OpenNotasV2Adapter({
+  const send = (body: Json) => new OpenNotasV2Adapter({
     mode: 'simulador', baseUrl: 'http://127.0.0.1:4680',
-    fetch: (async () => new Response(JSON.stringify(body), { status: 201, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+    fetch: emissorCom(body),
   }).registerEvent(ctx, { type: 'nfe', reference, kind: 'carta_correcao', idempotencyKey: 'cce-SINTETICO-o7-0001', data: { xCorrecao: 'Correção SINTETICA do endereço' } });
   const prova = { tpEvento: '110110', nSeqEvento: 1, nProt: '135260000000094', cStat: '135', dhRegEvento: '2026-12-11T11:00:00-03:00' };
 
@@ -93,7 +102,8 @@ describe('F4-FIX-O8 item 6: chave obrigatória na prova do evento de nota com ch
     mode: 'simulador', baseUrl: 'http://127.0.0.1:4680',
     fetch: (async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) as typeof fetch,
   });
-  const cce = (body: unknown) => adapterReturning(201, body)
+  const adapterEvento = (body: Json) => new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: 'http://127.0.0.1:4680', fetch: emissorCom(body) });
+  const cce = (body: Json) => adapterEvento(body)
     .registerEvent(ctx, { type: 'nfe', reference, kind: 'carta_correcao', idempotencyKey: 'cce-SINTETICO-o8-0001', data: { xCorrecao: 'Correção SINTETICA do endereço' } });
   const prova = { tpEvento: '110110', nSeqEvento: 1, nProt: '135260000000095', cStat: '135', dhRegEvento: '2026-12-11T11:00:00-03:00', tpAmb: '2' };
   const documento = { ambiente: 'simulacao', prova: autorizacao };
@@ -107,23 +117,28 @@ describe('F4-FIX-O8 item 6: chave obrigatória na prova do evento de nota com ch
   });
 
   it('NFS-e Nacional (chave de 50): prova sem chave → incerta', async () => {
-    const outcome = await adapterReturning(201, {
+    const outcome = await adapterEvento({
       estado: 'registrado', prova: { tpEvento: '101101', nSeqEvento: 1, cStat: '135', dhProc: '2026-12-11T11:00:00-03:00', tpAmb: '2' }, documento: { ambiente: 'simulacao' },
     }).registerEvent(ctx, { type: 'nfse_nacional', reference, kind: 'cancelamento', idempotencyKey: 'canc-SINTETICO-o8-0002', data: { xJust: 'Cancelamento SINTETICO de teste' } });
     expect(outcome.status).toBe('situacao_incerta');
   });
 
-  it('NFS-e municipal (sem chave de acesso): prova sem chave → registrado (controle)', async () => {
-    const outcome = await adapterReturning(201, {
-      estado: 'registrado', prova: { nSeqEvento: 1, cStat: '135', dhProc: '2026-12-11T11:00:00-03:00', tpAmb: '2' }, documento: { ambiente: 'simulacao' },
-    }).registerEvent(ctx, { type: 'nfse', reference, kind: 'cancelamento', idempotencyKey: 'canc-SINTETICO-o8-0003', data: { xJust: 'Cancelamento SINTETICO de teste' } });
-    expect(outcome.status).toBe('registrado');
+  it('NFS-e municipal (sem chave de acesso): prova sem chave → registrado (controle); o pedido em si não sai pelo open_notas_br (R27-B0)', async () => {
+    const corpo = { estado: 'registrado', prova: { nSeqEvento: 1, cStat: '135', dhProc: '2026-12-11T11:00:00-03:00', tpAmb: '2' }, documento: { ambiente: 'simulacao' } };
+    expect(eventOutcomeFromV2('nfse', corpo, null, 'simulacao').status).toBe('registrado');
+    await expect(adapterEvento(corpo).registerEvent(ctx, { type: 'nfse', reference, kind: 'cancelamento', idempotencyKey: 'canc-SINTETICO-o8-0003', data: { xJust: 'Cancelamento SINTETICO de teste' } }))
+      .rejects.toMatchObject({ providerCode: 'MODELO_SEM_MOTOR' });
   });
 
   describe('manifestação do destinatário (antes sem conferência de ambiente nem de chave)', () => {
     const recebida = chave44Sintetica('55', 501);
     const manifestProva = { tpEvento: '210210', nSeqEvento: 1, nProt: '135260000000096', cStat: '135', dhRegEvento: '2026-12-11T11:00:00-03:00' };
-    const manifest = (body: unknown) => adapterReturning(201, body).manifest(ctx, { accessKey: recebida, kind: 'ciencia' });
+    // R27-B0: o contrato publica a manifestação plana (`ManifestacaoRecebidoOut`); o ambiente é o do documento recebido.
+    const publica = ({ prova: dados }: { estado: string; prova: Json }) => ({
+      chave: dados.chave ?? null, tipo_evento: dados.tpEvento, sequencia: dados.nSeqEvento, protocolo: dados.nProt, cstat: dados.cStat, motivo: 'SINTETICO', registrada_em: dados.dhRegEvento,
+      ja_estava_registrada: false, documento: dados.tpAmb === undefined ? {} : { ambiente: dados.tpAmb === '1' ? 'producao' : 'homologacao' },
+    });
+    const manifest = (body: { estado: string; prova: Json }) => adapterReturning(201, publica(body)).manifest(ctx, { accessKey: recebida, kind: 'ciencia' });
 
     it('prova de produção (tpAmb 1) num contexto de simulação → incerta', async () => {
       expect((await manifest({ estado: 'registrado', prova: { ...manifestProva, tpAmb: '1', chave: recebida } })).status).toBe('situacao_incerta');
@@ -147,16 +162,19 @@ describe('F4-FIX-O8 item 6: chave obrigatória na prova do evento de nota com ch
   });
 
   describe('inutilização (antes sem conferência de ambiente)', () => {
-    const voidRange = (body: unknown) => adapterReturning(201, body)
-      .voidNumbers(ctx, { model: '55', series: '1', from: 10, to: 12, justification: 'Inutilização SINTETICA de teste' });
+    // R27-B0: o contrato exige a UF no pedido, chama o registrado de `homologada` e diz o ambiente no corpo (a prova não traz `tpAmb`).
+    const voidRange = (body: { estado: string; prova: Json; ambiente?: string }) => adapterReturning(201, { ...body, estado: 'homologada' })
+      .voidNumbers({ ...ctx, emitterUf: 'GO' } as ProviderContext, { model: '55', series: '1', from: 10, to: 12, justification: 'Inutilização SINTETICA de teste' });
     const inutProva = { cStat: '102', xMotivo: 'Inutilizacao SINTETICA', nProt: '135260000000097', dhRecbto: '2026-12-11T11:00:00-03:00' };
 
     it('prova de produção (tpAmb 1) num contexto de simulação → incerta', async () => {
       expect((await voidRange({ estado: 'registrado', prova: { ...inutProva, tpAmb: '1' } })).status).toBe('situacao_incerta');
     });
 
-    it('prova sem tpAmb → incerta', async () => {
+    it('prova sem tpAmb e sem o ambiente no corpo, ou com outro ambiente → incerta', async () => {
       expect((await voidRange({ estado: 'registrado', prova: inutProva })).status).toBe('situacao_incerta');
+      expect((await voidRange({ estado: 'registrado', prova: inutProva, ambiente: 'producao' })).status).toBe('situacao_incerta');
+      expect((await voidRange({ estado: 'registrado', prova: inutProva, ambiente: 'simulacao' })).status).toBe('registrado');
     });
 
     it('prova do ambiente certo → registrado sem exigir chave (a faixa não tem chave) (controle)', async () => {

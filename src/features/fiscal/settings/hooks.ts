@@ -17,6 +17,8 @@ import {
   getCertificateView,
   getDeliverySettings,
   getFiscalProfile,
+  getIcmsBase,
+  getReleaseStatus,
   installDefaultRules,
   listAutoIssuePendings,
   listCompanyTaxRules,
@@ -27,6 +29,7 @@ import {
   putDeliverySettings,
   removeCertificate,
   resolveAutoIssuePending,
+  saveIcmsBase,
   saveOperationRule,
   updateEstablishment,
   validateCompanyTaxRule,
@@ -34,6 +37,7 @@ import {
   type AutoIssuePendingsQuery,
   type AutoIssueScope,
   type EstablishmentInput,
+  type IbsCbsRegime,
   type OperationRuleSave,
   type RegimeChange,
 } from "./api";
@@ -71,6 +75,12 @@ export function useFiscalProfile(establishmentId: string, on: string) {
     enabled: establishmentId !== "" && on !== "",
     placeholderData: keepWithinCompany(companyId),
   });
+}
+
+/** Estado da trava de emissão na data (`option`: "e se", antes de gravar). */
+export function useReleaseStatus(establishmentId: string, on: string, option: IbsCbsRegime | null) {
+  const companyId = useFiscalCompanyId();
+  return useQuery({ queryKey: fiscalKeys.releaseStatus(companyId, establishmentId, on, option), queryFn: () => getReleaseStatus(establishmentId, on, option), retry: false, enabled: establishmentId !== "" });
 }
 
 export function useOperationRulesList(on: string) {
@@ -190,6 +200,16 @@ export function useRemoveCertificate(establishmentId: string) {
 export function useCompanyTaxRules() {
   const companyId = useFiscalCompanyId();
   return useQuery({ queryKey: fiscalKeys.companyTaxRules(companyId), queryFn: listCompanyTaxRules, retry: false });
+}
+
+export function useIcmsBase() {
+  const companyId = useFiscalCompanyId();
+  return useQuery({ queryKey: fiscalKeys.icmsBase(companyId), queryFn: getIcmsBase, retry: false });
+}
+
+export function useSaveIcmsBase() {
+  const refresh = useRefreshFiscalSetup();
+  return useMutation({ mutationFn: saveIcmsBase, onSuccess: refresh });
 }
 
 export function useValidateTaxRule() {

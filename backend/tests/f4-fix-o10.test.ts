@@ -32,7 +32,7 @@ import type { AccessTestMember } from './helpers/access-members.js';
  *   2. `cursor` na lista antiga de notas só com `legacy=true` (sem ele → 400, não ignorado);
  *   3. RNTRC do cadastro do estabelecimento: só os modelos de transporte leem, e a falha de leitura propaga (falha fechada);
  *   4. a prova de autorização da Focus só vale com o `infProt` dentro do grupo `prot*` do modelo, na raiz de processo do modelo;
- *   5. portão do RNTRC: pelo open_notas_br só o cofre do emissor vale (o tradutor manda `rodo` vazio); pela Focus vale o cadastro
+ *   5. portão do RNTRC: vale o cadastro, que vai no pedido pelos dois emissores (JUNCAO-R27-W1: antes o open_notas_br só aceitava o cofre dele)
  *      (FIX-O11: ou o RNTRC da conexão da Focus; o cofre do open_notas_br não conta para a Focus — `f4-fix-o11.test.ts`);
  *   6. lançar leitura do medidor da NFGás é dado da empresa: "só os seus" recebe 403 ACCESS_OWN_ONLY;
  *   7. nota recebida de homologação não entra no catálogo (prévia e confirmação da importação de produtos → 409).
@@ -188,12 +188,13 @@ describe('FIX-O10 (5): portão do RNTRC × emissor do modelo', () => {
   const emitter = (providerId: FiscalProviderId) => ({ providerFor: vi.fn(async () => providerId) });
   const codeOf = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string }) => error.code);
 
-  it('CT-e só com o RNTRC no cadastro do DZ23: pelo open_notas_br (ou sem saber o emissor) recusa; pela Focus passa', async () => {
+  it('CT-e com o RNTRC no cadastro do DZ23 passa pelos dois emissores (JUNCAO-R27-W1: o número vai no pedido); sem nenhum, recusa', async () => {
     const origin = await originWith({ rntrcConfigured: false, rntrcRegistered: true });
     const taxes = syntheticTransportTax();
-    expect(await codeOf(createCteDocumentComposer({ taxes }).compose(undefined, input(origin)))).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
+    expect(await codeOf(createCteDocumentComposer({ taxes }).compose(undefined, input(origin)))).toBe('ok');
     const open = emitter('open_notas_br');
-    expect(await codeOf(createCteDocumentComposer({ taxes, emitter: open }).compose(undefined, input(origin)))).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
+    expect(await codeOf(createCteDocumentComposer({ taxes, emitter: open }).compose(undefined, input(origin)))).toBe('ok');
+    expect(await codeOf(createCteDocumentComposer({ taxes, emitter: open }).compose(undefined, input(await originWith({ rntrcConfigured: false }))))).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
     expect(open.providerFor).toHaveBeenCalledWith(scope, EST_A, 'cte');
     expect(await codeOf(createCteDocumentComposer({ taxes, emitter: emitter('focus_nfe') }).compose(undefined, input(origin)))).toBe('ok');
   });
@@ -209,24 +210,27 @@ describe('FIX-O10 (5): portão do RNTRC × emissor do modelo', () => {
       .toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
   });
 
-  it('MDF-e de prestador: só o cadastro do DZ23 não basta pelo open_notas_br; pela Focus basta', () => {
+  it('MDF-e de prestador: o cadastro do DZ23 basta pelos dois emissores (JUNCAO-R27-W1); sem ele, recusa', () => {
     const payload = { manifest: { emitterType: 'prestador_servico' }, drivers: [], carrier: { rntrcConfigured: false, rntrcRegistered: true } } as unknown as MdfeOriginPayload;
-    const codeFor = (emitterId?: FiscalProviderId) => {
+    const codeFor = (emitterId?: FiscalProviderId, body = payload) => {
       try {
-        assertMdfeComposable(payload, emitterId);
+        assertMdfeComposable(body, emitterId);
         return 'ok';
       } catch (error) {
         return (error as { code?: string }).code;
       }
     };
-    expect(codeFor()).toBe('MDFE_RNTRC_NOT_CONFIGURED');
-    expect(codeFor('open_notas_br')).toBe('MDFE_RNTRC_NOT_CONFIGURED');
-    // Pela Focus o RNTRC passa; a próxima conferência (condutor) é a que recusa este corpo de teste.
+    const without = { ...payload, carrier: { rntrcConfigured: false, rntrcRegistered: false } } as MdfeOriginPayload;
+    expect(codeFor(undefined, without)).toBe('MDFE_RNTRC_NOT_CONFIGURED');
+    expect(codeFor('open_notas_br', without)).toBe('MDFE_RNTRC_NOT_CONFIGURED');
+    expect(codeFor()).toBe('MDFE_DRIVER_REQUIRED');
+    expect(codeFor('open_notas_br')).toBe('MDFE_DRIVER_REQUIRED');
+    // O RNTRC passa; a próxima conferência (condutor) é a que recusa este corpo de teste.
     expect(codeFor('focus_nfe')).toBe('MDFE_DRIVER_REQUIRED');
   });
 
   it('a recusa continua a mesma de antes (409, nada enviado)', async () => {
-    const origin = await originWith({ rntrcConfigured: false, rntrcRegistered: true });
+    const origin = await originWith({ rntrcConfigured: false });
     const error = await createCteDocumentComposer({ taxes: syntheticTransportTax() }).compose(undefined, input(origin)).then(() => null, (failure: FiscalIssuanceError) => failure);
     expect(error?.statusCode).toBe(409);
   });

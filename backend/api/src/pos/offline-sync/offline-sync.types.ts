@@ -1,6 +1,7 @@
+import type { PublicBuyerCode } from '../../../../shared/src/public-buyer.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { OfflineSaleHabits } from './offline-sale-unusual.js';
-import type { PosSaleV2CancelPreview, PosSaleV2Input, PosSaleV2ItemInput, SaleV2Backend, SaleV2Scope } from '../sales-v2/index.js';
+import type { KitComposition, PosSaleV2CancelPreview, PosSaleV2Input, PosSaleV2ItemInput, SaleV2Backend, SaleV2Scope } from '../sales-v2/index.js';
 
 /**
  * F5-D6 (ADR-0008 §2.6–§2.10; plano da F5, tarefa D6): venda offline do PDV. O aparelho guarda a venda numa fila (IndexedDB) e
@@ -41,6 +42,8 @@ export type OfflineConflict =
   | { kind: 'relogio_divergente'; declaredSoldAt: string; businessSoldAt: string }
   /** FIX-O14C: o cliente informado não existe mais nesta empresa; a venda entrou sem cliente (sem guardar o texto digitado). */
   | { kind: 'cliente_removido' }
+  /** R27: cliente órgão público, ou empresa que o cadastro não diz o que é: a venda entrou (o dinheiro já foi recebido), mas a nota não sai. */
+  | { kind: 'comprador_publico'; code: PublicBuyerCode; message: string; nextStep: string }
   /** SEG-13: a venda fugiu do costume; é aviso para quem responde pelas vendas da empresa, e não muda a venda. */
   | { kind: 'fora_do_normal'; reasons: OfflineUnusualReason[] };
 
@@ -168,7 +171,8 @@ export interface OfflineSyncRepository<Tx> {
   setSoldAt(tx: Tx, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void>;
   /** Evento só-inserção `venda_apos_fechamento` no turno original (o fechamento gravado não muda). */
   insertLateSyncEvent(tx: Tx, scope: SaleV2Scope, input: { registerId: string; saleId: string; payload: Record<string, unknown>; actorId: string }): Promise<void>;
-  markItemsStocked(tx: Tx, scope: SaleV2Scope, saleId: string): Promise<void>;
+  /** Tira a pendência dos itens e guarda, no kit, a composição que acabou de sair do estoque. */
+  markItemsStocked(tx: Tx, scope: SaleV2Scope, saleId: string, components: ReadonlyMap<string, NonNullable<KitComposition>>): Promise<void>;
 }
 
 export interface OfflineSyncBackend<Tx = unknown> {

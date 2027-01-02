@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { catalogKeys } from "@/features/catalog/keys";
 import { keepWithinCompany } from "@/features/keep-within-company";
+import { ApiError } from "@/lib/http/ApiError";
 
 import { useRefreshFiscalViews } from "../detail/hooks";
 import { triggerDownload } from "../download";
@@ -158,7 +159,7 @@ export function useDownloadReceivedXml() {
     mutationFn: async ({ id, accessKey }: { id: string; accessKey: string }) => {
       const files = await listReceivedFiles(id);
       const file = files.find((item) => item.kind === "xml_recebido");
-      if (!file) throw new Error("Esta nota ainda não tem o XML guardado. Tente de novo depois da próxima busca.");
+      if (!file) throw new ApiError({ code: "unknown", message: "Esta nota ainda não tem o XML guardado. Tente de novo depois da próxima busca." });
       const link = await getReceivedDownloadLink(id, file.id);
       triggerDownload(link.url, `${accessKey}.xml`);
     },

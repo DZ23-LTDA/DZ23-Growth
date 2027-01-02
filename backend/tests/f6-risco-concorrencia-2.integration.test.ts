@@ -26,6 +26,7 @@ import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { buildBoleto, startPartnerSimulator, type PartnerSimulator } from '../scripts/simuladores/parceiro-simulador.js';
 import { startPixBcbSimulator, type PixBcbSimulator } from '../scripts/simuladores/pix-bcb-simulador.js';
 import { businessToday } from '../shared/src/finance.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { COMPANY_CNPJ, ownerAccess as ddaOwner } from './helpers/dda-fixtures.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -47,6 +48,8 @@ import type { PaymentRouterEnv } from '../api/src/payments/payment-router.js';
 import type { PaymentWebhookEvent } from '../api/src/payments/payment-provider.port.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { LedgerFixture } from './helpers/finance-ledger-contract.js';
+
+await awayFromMidnight();
 
 /*
  * FIX-F6-RISCO (R-F6-54, item 1) no Postgres real, como dz23_app: lotes, cobranças, avisos, Pix Automático, DDA, conciliação, importação,

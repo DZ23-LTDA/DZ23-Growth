@@ -62,8 +62,8 @@ const MESSAGES: Readonly<Record<AcquisitionCreditReason, string>> = {
   presumido_abate_icms: 'Lucro Presumido: o custo de aquisição abate o ICMS recuperável da nota. PIS e COFINS são cumulativos e ficam no custo; IPI e ICMS-ST também.',
   real_abate_icms_pis_cofins: 'Lucro Real: o custo de aquisição abate o ICMS, o PIS e a COFINS recuperáveis da nota. IPI e ICMS-ST ficam no custo.',
   real_cumulativo_abate_icms: 'Lucro Real com PIS/COFINS cumulativo no perfil fiscal: o custo abate só o ICMS recuperável da nota. IPI e ICMS-ST ficam no custo.',
-  real_abate_icms_2027: 'Lucro Real, nota de 2027 em diante: o custo de aquisição abate só o ICMS recuperável. PIS e COFINS acabaram em 01/01/2027; IPI e ICMS-ST ficam no custo.',
-  presumido_abate_icms_2027: 'Lucro Presumido, nota de 2027 em diante: o custo de aquisição abate só o ICMS recuperável. IPI e ICMS-ST ficam no custo.',
+  real_abate_icms_2027: 'Lucro Real, nota com CBS e IBS cobrados: o custo de aquisição abate só o ICMS recuperável. PIS e COFINS acabaram; IPI e ICMS-ST ficam no custo.',
+  presumido_abate_icms_2027: 'Lucro Presumido, nota com CBS e IBS cobrados: o custo de aquisição abate só o ICMS recuperável. IPI e ICMS-ST ficam no custo.',
   regime_sem_credito: 'O regime do perfil fiscal não abate créditos no custo de aquisição.',
   sem_perfil_fiscal: 'O estabelecimento não tem regime tributário na data da nota: o custo de aquisição não abate créditos. Configure o regime em Configurações fiscais.',
 };
@@ -74,7 +74,7 @@ const rulesOf = (regime: AcquisitionTaxRegime | null, icms: boolean, pisCofins: 
 
 /**
  * Quais créditos o regime do estabelecimento abate do custo de aquisição (tabela do topo do arquivo). `reform2027` (FIX-CUSTO-2027):
- * a nota foi emitida de 01/01/2027 em diante. PIS e COFINS acabaram nessa data (ADCT, art. 126, II; LC 214/2025, art. 542), então
+ * a nota foi emitida desde o início da cobrança da CBS. PIS e COFINS acabaram nessa data (ADCT, art. 126, II; LC 214/2025, art. 542), então
  * nenhum regime os abate; se a nota ainda os destacar, a pessoa confere na entrada.
  */
 export function acquisitionCreditRules(policy: AcquisitionCreditPolicy | null | undefined, options: { reform2027?: boolean } = {}): AcquisitionCreditRules {

@@ -15,10 +15,12 @@ import {
 } from '../api/src/fiscal/events/returns/index.js';
 import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
+import { assertPosSaleWithoutLiveFiscalDocument } from '../api/src/pos/pos-fiscal-lock.js';
+import { postgresSaleFiscalView } from '../api/src/sales/sales-fiscal-view.js';
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_MODEL_CAPABILITIES, RecordingFinanceReturns } from './helpers/fiscal-return-harness.js';
-import { operationFor } from './helpers/fiscal-cenarios.js';
+import { operationFor, profileFor } from './helpers/fiscal-cenarios.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { EmittedReturnOriginals, ReturnOriginal } from '../api/src/fiscal/events/returns/index.js';
@@ -74,8 +76,8 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
   }
 
   let seq = 0;
-  function setup(scope: Scope) {
-    const clock = { now: () => new Date('2026-12-20T12:00:00.000Z') };
+  function setup(scope: Scope, now = '2026-12-20T12:00:00.000Z', environment?: 'producao') {
+    const clock = { now: () => new Date(now) };
     const provider = new FakeFiscalProvider();
     provider.issueScript = (_reference, type) => authorizedOutcome(type, ++seq);
     const base = provider.capabilities();
@@ -84,6 +86,8 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
     const documents = postgresFiscalIssuanceBackend(database);
     const backend = postgresFiscalReturnBackend(database);
     const providers = fakeResolver(provider);
+    const forIssue = providers.forIssue.bind(providers);
+    if (environment) providers.forIssue = async (...args: Parameters<typeof forIssue>) => ({ ...await forIssue(...args), environment });
     const finance = new RecordingFinanceReturns();
     // Pedido sem identificação congelada: o compositor não precisa do estabelecimento (nenhuma leitura).
     const routing = withFiscalReturns({ origins: fakeOrigins(), composer }, backend, { establishment: async () => null });
@@ -109,14 +113,15 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
         return { row, original: originalOf(row) };
       },
     };
-    const preview = { preview: async () => ({ previewHash: composer.previewHash(), result: { items: [] } }) as unknown as FiscalPreview };
+    // A trava da Reforma lê o perfil do insumo, que a prévia real sempre devolve.
+    const preview = { preview: async () => ({ previewHash: composer.previewHash(), input: { emitter: { profile: profileFor(scope.establishmentId) } }, result: { items: [], totals: { documentCents: 6_000 } } }) as unknown as FiscalPreview };
     const drafts = {
       establishment: async () => ({ id: scope.establishmentId, timeZone: 'America/Sao_Paulo', uf: 'SP', cityIbge: '3550308' }),
       operationRules: async () => [operationFor({ id: RULE_ID, name: 'Devolução de venda SINTETICO', purpose: 'devolucao', cfopInternal: '1202', cfopInterstate: '2202', cfopExport: null })],
     } as unknown as ConstructorParameters<typeof FiscalReturnService>[0]['drafts'];
     const returns = new FiscalReturnService({ backend, documents, originals, drafts, preview, issuance, providers, clock });
-    const issueOriginal = async () => (await issuance.issue(actor(), {
-      origin: { kind: 'manual', id: randomUUID() }, type: 'nfe', establishmentId: scope.establishmentId, previewHash: composer.previewHash(),
+    const issueOriginal = async (origin: { kind: 'manual' | 'venda' | 'pdv'; id: string } = { kind: 'manual', id: randomUUID() }) => (await issuance.issue(actor(), {
+      origin, type: 'nfe', establishmentId: scope.establishmentId, previewHash: composer.previewHash(),
       idempotencyKey: `chave-e4-original-${randomUUID()}`,
     })).document;
     const returnOf = (documentId: string, quantity: string, key = `chave-e4-devolucao-${randomUUID()}`) => returns.issue(actor(), { source: 'emitida', documentId }, {
@@ -146,6 +151,7 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
     } catch {
       await admin.query('ROLLBACK').catch(() => undefined);
     }
+    await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM company_establishments WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM companies WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM tenants WHERE id = $1', [tenantId]).catch(() => undefined);
@@ -166,6 +172,17 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
     expect(env.finance.calls).toHaveLength(1);
     await expect(env.returnOf(original.id, '3')).rejects.toMatchObject({ code: 'FISCAL_RETURN_EXCEEDS_ORIGINAL' });
     await expect(env.returnOf(original.id, '2')).resolves.toMatchObject({ document: { status: 'autorizada' } });
+  });
+
+  it('devolução de nota de 2026 pedida em 2027 na produção: nenhuma nota, e uma tarefa só, da empresa, com os itens e o valor', async () => {
+    const original = await setup(companyA).issueOriginal();
+    const env = setup(companyA, '2027-01-04T12:00:00.000Z', 'producao');
+    for (let time = 0; time < 2; time += 1) await expect(env.returnOf(original.id, '3')).rejects.toMatchObject({ code: 'FISCAL_RELEASE_BLOCKED', details: { taskId: expect.any(String) } });
+    const tasksOf = (scope: Scope) => asApp(scope, async () => (await app.query("SELECT resource, data FROM public.workspace_records WHERE data ->> 'type' = 'devolucao_aguarda_liberacao'")).rows);
+    expect(await tasksOf(companyA)).toEqual([{ resource: 'tasks', data: expect.objectContaining({ documentId: original.id, lines: [{ itemId: '1', quantity: '3' }], amountCents: 6_000, status: 'open', ownerId: 'dono-1' }) }]);
+    expect(await tasksOf(companyB)).toEqual([]);
+    expect(env.provider.issued).toEqual([]);
+    expect((await admin.query('SELECT count(*)::int AS n FROM fiscal_return_requests WHERE original_document_id = $1', [original.id])).rows).toEqual([{ n: 0 }]);
   });
 
   it('FIX-F6-RISCO: duas devoluções de 3 (de 5) ao mesmo tempo, com chaves diferentes → uma nota só; a outra é recusada pelo saldo', async () => {
@@ -195,6 +212,31 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
     expect(events.rows[1]!.establishment_id).toBe(companyA.establishmentId);
     expect(JSON.stringify(events.rows[1]!.payload)).toContain(original.id);
     expect(env.finance.calls.filter((call) => call.fiscalDocumentId === returned.document.id)).toHaveLength(1);
+  });
+
+  it.each(['venda', 'pdv'] as const)('R-27-37: %s com devolução viva continua travada depois que a nota original é cancelada; cancelada a devolução, libera', async (kind) => {
+    const env = setup(companyA);
+    const origin = { kind, id: randomUUID() };
+    const original = await env.issueOriginal(origin);
+    const locked = (scope: Scope) => (kind === 'venda'
+      ? postgresSaleFiscalView(database).liveReturnForSale!(scope, origin.id).then((found) => found?.id ?? null)
+      : database.withTenantScope(scope, (tx) => assertPosSaleWithoutLiveFiscalDocument(tx, scope, origin.id)).then(() => null, (error: Error) => error.message));
+    /** Só a situação importa aqui; o caminho do cancelamento tem testes próprios. */
+    const cancelled = async (id: string) => {
+      await admin.query('BEGIN');
+      await admin.query('ALTER TABLE public.fiscal_documents DISABLE TRIGGER USER');
+      await admin.query("UPDATE public.fiscal_documents SET canonical_status = 'cancelada' WHERE id = $1", [id]);
+      await admin.query('ALTER TABLE public.fiscal_documents ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    };
+    if (kind === 'venda') expect(await locked(companyA)).toBeNull();
+    const returned = await env.returnOf(original.id, '3');
+    await cancelled(original.id);
+    if (kind === 'venda') expect(await locked(companyA)).toBe(returned.document.id);
+    else expect(await locked(companyA)).toMatch(/devolução.*duas vezes/u);
+    expect(await locked(companyB)).toBeNull();
+    await cancelled(returned.document.id);
+    expect(await locked(companyA)).toBeNull();
   });
 
   it('RLS: a empresa B não lê nem grava pedido da A', async () => {

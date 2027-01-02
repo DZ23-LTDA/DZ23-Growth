@@ -18,6 +18,7 @@ import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesP
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { AuditSink } from '../api/src/audit-trail/index.js';
+import type { SalePrice, SalePricePort } from '../api/src/sales/sale-price.port.js';
 import '../api/src/plugins/auth.js';
 
 /*
@@ -37,13 +38,14 @@ const scopeA = { tenantId: tenant, companyId: companyA };
 const config = ConfigService.fromEnv(validEnv());
 const TODAY = '2026-12-02';
 
-const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' }> = {
+const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' | 'restrito' }> = {
   dono: { id: 'user-dono', companyRole: 'company_owner', tenantRole: 'tenant_owner', preset: 'dono' },
   admin: { id: 'user-admin', companyRole: 'operator', tenantRole: 'operator', preset: 'administrador' },
   vendedor: { id: 'user-vendedor', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   vendedor2: { id: 'user-vendedor-2', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   atendente: { id: 'user-atendente', companyRole: 'operator', tenantRole: 'operator', preset: 'atendente' },
   contador: { id: 'user-contador', companyRole: 'operator', tenantRole: 'operator', preset: 'contador' },
+  restrito: { id: 'user-restrito', companyRole: 'operator', tenantRole: 'operator', preset: 'restrito' },
   vazio: { id: 'user-vazio', companyRole: 'operator', tenantRole: 'operator', preset: 'vazio' },
 };
 
@@ -52,12 +54,13 @@ afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
-async function buildFixture(options: { audit?: AuditSink } = {}) {
+async function buildFixture(options: { audit?: AuditSink; price?: SalePricePort<unknown> } = {}) {
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const empty = access.addProfile(scopeA, { name: 'Sem nada', grants: [] });
+  const restricted = access.addProfile(scopeA, { name: 'Um centro', grants: [{ resource: 'reports', actions: ['view'], ownOnly: false }, { resource: 'finance_receivables', actions: ['view'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: [uuid(7)] } });
   for (const actor of Object.values(actors)) {
-    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: actor.preset === 'vazio' ? empty : presets[actor.preset] });
+    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: actor.preset === 'vazio' ? empty : actor.preset === 'restrito' ? restricted : presets[actor.preset] });
   }
   const parties = new InMemoryPartiesRepository();
   const catalog = new InMemoryCatalogRepository();
@@ -111,6 +114,7 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
     lookups: { parties, catalog, pricing },
     audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }),
     today: () => TODAY,
+    ...(options.price ? { price: options.price } : {}),
   });
   await app.ready();
   return { app, store, receivables, commissions, auditStore, cliente, item, vendedora };
@@ -122,6 +126,9 @@ async function call(app: FastifyInstance, actor: string | null, method: 'GET' | 
   const response = await app.inject({ method, url, headers: actor ? { 'x-test-actor': actor } : {}, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
   return { status: response.statusCode, body: (response.body ? response.json() : {}) as Body };
 }
+
+/** A conta do preço com resposta fixa: aqui só interessa o que a API pede e devolve. */
+const contaFixa = (price: SalePrice): SalePricePort<unknown> => ({ price: async () => price, record: async () => undefined });
 
 let keySequence = 0;
 const key = () => `chave-c4-${String(++keySequence).padStart(6, '0')}`;
@@ -138,6 +145,81 @@ async function create(f: Fixture, actor: string, overrides: Record<string, unkno
   expect(response.status, JSON.stringify(response.body)).toBe(201);
   return response.body.data as { id: string; number: number; ownerId: string; status: string; kind: string; approvedDiscountBy?: string };
 }
+
+describe('R27-B6 (PEND-146): vendas cobradas sem o IPI e o ICMS-ST', () => {
+  const URL_PREVIA = '/api/sales/uncollected-taxes';
+  const pedido = { previewHash: 'a'.repeat(64), saleIds: [uuid(1)], dueDate: '2027-01-15' };
+
+  it('só quem aprova nas configurações do financeiro vê a prévia e cobra; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', URL_PREVIA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente']) {
+      expect((await call(f.app, actor, 'GET', URL_PREVIA)).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+      expect((await call(f.app, actor, 'POST', `${URL_PREVIA}/charge`, {})).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+    }
+    expect(await call(f.app, 'dono', 'GET', URL_PREVIA)).toMatchObject({ status: 200, body: { data: { items: [], totals: { sales: 0, differenceCents: 0 }, next: null } } });
+  });
+
+  it('corpo fora do formato → 400; prévia que não vale mais → 409', async () => {
+    const f = await buildFixture();
+    for (const errado of [{}, { ...pedido, dueDate: '15/01/2027' }, { ...pedido, saleIds: [] }, { ...pedido, amountCents: 1 }]) {
+      expect(await call(f.app, 'dono', 'POST', `${URL_PREVIA}/charge`, errado), JSON.stringify(errado)).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
+    expect(await call(f.app, 'dono', 'GET', `${URL_PREVIA}?after=x`)).toMatchObject({ status: 400 });
+    expect(await call(f.app, 'dono', 'POST', `${URL_PREVIA}/charge`, pedido)).toMatchObject({ status: 409, body: { error: { code: 'SALES_UNCOLLECTED_TAXES_CHANGED' } } });
+  });
+});
+
+describe('PEND-278: vendas sem a baixa de estoque', () => {
+  const URL_LISTA = '/api/sales/pending-stock-outputs';
+  const URL_COMPLETA = `${URL_LISTA}/${uuid(1)}/complete`;
+
+  it('só quem aprova no estoque vê a lista e completa; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', URL_LISTA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente']) {
+      expect((await call(f.app, actor, 'GET', URL_LISTA)).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+      expect((await call(f.app, actor, 'POST', URL_COMPLETA, {})).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+    }
+    expect(await call(f.app, 'dono', 'GET', URL_LISTA)).toMatchObject({ status: 200, body: { data: { items: [], next: null } } });
+  });
+
+  it('corpo fora do formato → 400; venda que saiu da lista → 409', async () => {
+    const f = await buildFixture();
+    const items = [{ productId: uuid(2), takeFromStock: true }];
+    const certo = { previewHash: 'a'.repeat(64), items };
+    for (const errado of [{}, { ...certo, previewHash: 'x' }, { previewHash: certo.previewHash }, { ...certo, items: [] }, { ...certo, items: [{ productId: uuid(2) }] }, { ...certo, saleIds: [uuid(1), uuid(2)] }]) {
+      expect(await call(f.app, 'dono', 'POST', URL_COMPLETA, errado), JSON.stringify(errado)).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
+    expect(await call(f.app, 'dono', 'GET', `${URL_LISTA}?after=x`)).toMatchObject({ status: 400 });
+    expect(await call(f.app, 'dono', 'POST', URL_COMPLETA, certo)).toMatchObject({ status: 409, body: { error: { code: 'INVENTORY_PREVIEW_STALE' } } });
+  });
+});
+
+describe('PEND-328: mercadoria devolvida à espera da decisão no estoque', () => {
+  const URL_LISTA = '/api/sales/pending-stock-returns';
+  const URL_DECIDE = `${URL_LISTA}/${uuid(1)}/sales/${uuid(2)}/complete`;
+
+  it('só quem aprova no estoque vê e decide; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', URL_LISTA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente']) {
+      expect((await call(f.app, actor, 'GET', URL_LISTA)).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+      expect((await call(f.app, actor, 'POST', URL_DECIDE, {})).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+    }
+    expect(await call(f.app, 'dono', 'GET', URL_LISTA)).toMatchObject({ status: 200, body: { data: { items: [], next: null } } });
+  });
+
+  it('pedido fora do formato → 400; devolução que saiu da lista → 409', async () => {
+    const f = await buildFixture();
+    const certo = { previewHash: 'a'.repeat(64), items: [{ productId: uuid(3), putBack: true }] };
+    for (const errado of [{}, { ...certo, previewHash: 'x' }, { ...certo, items: [] }, { ...certo, items: [{ productId: uuid(3) }] }, { ...certo, valueCents: 1 }]) {
+      expect(await call(f.app, 'dono', 'POST', URL_DECIDE, errado), JSON.stringify(errado)).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
+    expect(await call(f.app, 'dono', 'GET', `${URL_LISTA}?afterReturn=${uuid(1)}`)).toMatchObject({ status: 400 });
+    expect(await call(f.app, 'dono', 'POST', URL_DECIDE, certo)).toMatchObject({ status: 409, body: { error: { code: 'INVENTORY_PREVIEW_STALE' } } });
+  });
+});
 
 describe('F2-C4: acesso decidido pelo perfil antes do corpo', () => {
   it('sem sessão: 401', async () => {
@@ -350,6 +432,34 @@ describe('F2-FIX6: empresa da query, filtro vazio e cancelamento repetido', () =
     }
   });
 
+  it('R27: imposto por fora pela API: 409 com os valores até a pessoa conferir, 201 com o total conferido', async () => {
+    const f = await buildFixture({ price: contaFixa({ taxesOnTopCents: 1_722, block: null }) });
+    const corpo = document(f, { kind: 'venda' });
+    const recusa = await call(f.app, 'vendedor', 'POST', '/api/sales/documents', corpo);
+    expect(recusa.status).toBe(409);
+    expect(recusa.body.error).toMatchObject({ code: 'SALES_TOTAL_CHANGED', details: { agreedCents: 20_000, taxesOnTopCents: 1_722, totalCents: 21_722 } });
+    const venda = await call(f.app, 'vendedor', 'POST', '/api/sales/documents', { ...corpo, expectedTotalCents: 21_722 });
+    expect(venda.status, JSON.stringify(venda.body)).toBe(201);
+    expect(venda.body.data.totals).toMatchObject({ itemsCents: 20_000, taxesOnTopCents: 1_722, totalCents: 21_722 });
+  });
+
+  it('R27: nota que não vai sair: converter e faturar pedem ciência pelo motivo lido, e o corpo é conferido', async () => {
+    const readinessHash = 'a'.repeat(64);
+    const reasons = [{ code: 'FISCAL_FEATURE_NOT_ENABLED', model: null, message: 'Motivo SINTETICO.', nextStep: 'Passo SINTETICO.' }];
+    const f = await buildFixture({ price: contaFixa({ taxesOnTopCents: 0, block: { readinessHash, reasons } }) });
+    for (const [kind, action, extra] of [['orcamento', 'convert', { to: 'venda' }], ['pedido', 'invoice', {}]] as const) {
+      const origem = await create(f, 'vendedor', { kind });
+      const url = `/api/sales/documents/${origem.id}/${action}`;
+      const corpo = { ...extra, idempotencyKey: key() };
+      const recusa = await call(f.app, 'vendedor', 'POST', url, corpo);
+      expect(recusa.status, action).toBe(409);
+      expect(recusa.body.error).toMatchObject({ code: 'SALES_FISCAL_NOT_READY', details: { readinessHash, reasons } });
+      expect((await call(f.app, 'vendedor', 'POST', url, { ...corpo, acknowledgeFiscalBlock: { readinessHash: 'qualquer' } })).status, action).toBe(400);
+      expect((await call(f.app, 'vendedor', 'POST', url, { ...corpo, expectedTotalCents: 1.5 })).status, action).toBe(400);
+      expect((await call(f.app, 'vendedor', 'POST', url, { ...corpo, acknowledgeFiscalBlock: { readinessHash } })).status, action).toBe(200);
+    }
+  });
+
   it('cancelar venda de novo → 200 com a venda já cancelada', async () => {
     const f = await buildFixture();
     const sale = await create(f, 'vendedor', { kind: 'venda' });
@@ -357,5 +467,26 @@ describe('F2-FIX6: empresa da query, filtro vazio e cancelamento repetido', () =
     const again = await call(f.app, 'vendedor', 'POST', `/api/sales/documents/${sale.id}/cancel`, { reason: 'Repetição' });
     expect(again.status).toBe(200);
     expect(again.body.data).toMatchObject({ id: sale.id, status: 'cancelada' });
+  });
+});
+
+describe('R27-B6 (D5): juros e multas recebidos em vendas com CBS e IBS', () => {
+  const LISTA = '/api/sales/late-charges?from=2027-01-01&to=2027-01-31';
+
+  it('o contador vê a lista; sem relatórios e contas a receber da empresa inteira, 403; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', LISTA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente', 'vazio']) expect((await call(f.app, actor, 'GET', LISTA)).body.error?.code, actor).toMatch(/^ACCESS_/u);
+    expect((await call(f.app, 'restrito', 'GET', LISTA)).body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    for (const actor of ['dono', 'contador']) {
+      expect(await call(f.app, actor, 'GET', LISTA), actor).toMatchObject({ status: 200, body: { data: { items: [], totalCents: 0, count: 0, next: null } } });
+    }
+  });
+
+  it('período fora do formato, invertido ou ausente → 400', async () => {
+    const f = await buildFixture();
+    for (const query of ['', '?from=2027-01-01', '?from=2027-02-01&to=2027-01-01', '?from=01/01/2027&to=2027-01-31', '?from=2027-01-01&to=2027-01-31&page=x']) {
+      expect(await call(f.app, 'dono', 'GET', `/api/sales/late-charges${query}`), query).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
   });
 });

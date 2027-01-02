@@ -57,6 +57,13 @@ export class AccessService {
     return this.preset(scope, roles.companyRole ? presetKeyForMembershipRole(null, roles.companyRole) : FALLBACK_PRESET_KEY);
   }
 
+  /** PEND-331: a pessoa é Contador pelo papel na empresa ou pelo perfil guardado, mesmo com o acesso fechado? */
+  async holdsAccountant(tenantId: string, companyId: string, userId: string, companyRole: string): Promise<boolean> {
+    if (presetKeyForMembershipRole(null, companyRole) === 'contador') return true;
+    const stored = await this.repository.findMemberProfile({ tenantId, companyId }, userId, { closedToo: true });
+    return stored !== null && stored.isSystem && stored.presetKey === 'contador';
+  }
+
   /** Acesso do autor da requisição na empresa da sessão; sem empresa na sessão, nega (403). */
   forRequest(request: FastifyRequest): Promise<EffectiveAccess> {
     const cached = this.perRequest.get(request);
@@ -81,6 +88,7 @@ export class AccessService {
       profileId: `preset:${key}`,
       profileName: preset.name,
       isOwner: preset.isOwner,
+      ...(key === 'contador' ? { isAccountant: true as const } : {}),
       grants: preset.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })),
       scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
     };
@@ -103,6 +111,7 @@ function fromStored(profile: StoredAccessProfile): EffectiveAccess {
     profileId: profile.id,
     profileName: profile.name,
     isOwner: profile.isSystem && profile.presetKey === 'dono',
+    ...(profile.isSystem && profile.presetKey === 'contador' ? { isAccountant: true as const } : {}),
     grants: profile.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })),
     scopes: {
       bankAccountIds: profile.scopes.bankAccountIds === 'all' ? 'all' : [...profile.scopes.bankAccountIds],

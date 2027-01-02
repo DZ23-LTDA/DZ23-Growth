@@ -273,6 +273,11 @@ export async function handleGetSalesSettings(request: FastifyRequest, dependenci
   return successResponse({ settings: await dependencies.service.getSettings(session.scope) }, request.id);
 }
 
+export async function handleGetPriceTaxGuide(request: FastifyRequest, dependencies: PricingRouteDependencies) {
+  const session = sessionOf(request, 'workspace:data:read');
+  return successResponse({ guide: await dependencies.service.priceTaxGuide(session.scope) }, request.id);
+}
+
 export async function handleGetSalesRules(request: FastifyRequest, dependencies: PricingRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:read');
   return successResponse({ rules: await dependencies.service.getSalesRules(session.scope) }, request.id);

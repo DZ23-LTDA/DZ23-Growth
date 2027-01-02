@@ -117,10 +117,46 @@ describe("FiscalDocumentDetail — cabeçalho e dados (F4-I2)", () => {
     expect(within(values).getByText("Líquido esperado").nextSibling).toHaveTextContent(/R\$\s*1\.453,50/u);
   });
 
+  it("CBS e IBS por fora: valor sem eles e o total que o cliente paga (R27-D2)", async () => {
+    renderDetail({ doc: makeDetail({ totals: { documentCents: 100_000, withheldCents: 0, expectedNetCents: 108_610, payableCents: 108_610 } }) });
+    const values = await screen.findByRole("region", { name: "Valores" });
+    expect(within(values).getByText("Valor sem CBS e IBS").nextSibling).toHaveTextContent(/1\.000,00/u);
+    expect(within(values).getByText("Total que o cliente paga").nextSibling).toHaveTextContent(/1\.086,10/u);
+    expect(within(values).queryByText("Valor da nota")).toBeNull();
+  });
+
   it("sem retenção não mostra a linha de retenções", async () => {
     renderDetail();
     const values = await screen.findByRole("region", { name: "Valores" });
     expect(within(values).queryByText("Retenções")).toBeNull();
+  });
+
+  it("F4-102: valor da autoridade diferente aparece ao lado do valor do DZ23 e pode ser marcado como conferido", async () => {
+    const user = userEvent.setup({ advanceTimers: () => undefined });
+    const divergence = { field: "vISSQN" as const, dz23Cents: 3_000, authorityCents: 3_002, detectedAt: NOW, reviewedAt: null, reviewedBy: null };
+    const doc = makeDetail({ type: "nfse", authorityDivergences: [divergence] });
+    renderDetail({ doc, setup: (server) => {
+      server.forced.set(`POST /api/fiscal/v2/documents/${doc.id}/authority-divergences/review`, () => {
+        server.detail = { ...doc, authorityDivergences: [{ ...divergence, reviewedAt: NOW, reviewedBy: "pessoa-1" }] };
+        return ok({ authorityDivergences: server.detail.authorityDivergences });
+      });
+    } });
+    const region = await screen.findByRole("region", { name: "Valor da nota diferente na prefeitura" });
+    expect(within(region).getByRole("row", { name: /Valor do ISS R\$\s*30,00 R\$\s*30,02/u })).toBeInTheDocument();
+    expect(region).toHaveTextContent("O DZ23 não mudou a nota nem o financeiro");
+    await user.click(within(region).getByRole("button", { name: "Marcar como conferida" }));
+    expect(await within(region).findByText("Conferida em 10/12/2026 12:00.")).toBeInTheDocument();
+    expect(within(region).queryByRole("button")).toBeNull();
+  });
+
+  it("F4-102: sem diferença nada aparece; quem só vê as notas não marca como conferida", async () => {
+    const same = renderDetail();
+    await heading();
+    expect(screen.queryByRole("region", { name: /diferente/u })).toBeNull();
+    same.unmount();
+    renderDetail({ access: { denyActions: [["fiscal", "edit"]] }, doc: makeDetail({ type: "nfse_nacional", authorityDivergences: [{ field: "vBC", dz23Cents: 1, authorityCents: 2, detectedAt: NOW, reviewedAt: null, reviewedBy: null }] }) });
+    const region = await screen.findByRole("region", { name: "Valor da nota diferente na SEFIN nacional" });
+    expect(within(region).queryByRole("button")).toBeNull();
   });
 
   it("a venda de origem é um link para a venda", async () => {
@@ -267,6 +303,24 @@ describe("FiscalDocumentDetail — ações por estado e permissão (F4-I2)", () 
     expect(await screen.findByText("Maria Silva Comércio")).toBeInTheDocument();
   });
 
+  it("cupom recusado por atraso mostra os passos e as fontes que o servidor mandou", async () => {
+    vi.useRealTimers();
+    const lateReceipt = { canReissue: false, title: "Este cupom precisa do contador", steps: ["Não achamos norma SINTETICA.", "Leve ao contador."], sources: [{ label: "Ajuste SINTETICO", url: "https://www.confaz.fazenda.gov.br/x" }] };
+    const { container } = renderDetail({ doc: makeDetail({ type: "nfce", status: "rejeitada", rejection: { code: "704", message: "Emissão atrasada." }, lateReceipt }) });
+    const guide = await screen.findByRole("region", { name: "Este cupom precisa do contador" });
+    expect(within(guide).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Não achamos norma SINTETICA.", "Leve ao contador."]);
+    expect(within(guide).getByRole("link", { name: "Ajuste SINTETICO" })).toHaveAttribute("href", "https://www.confaz.fazenda.gov.br/x");
+    expect(button("Corrigir e reenviar")).toBeNull();
+    await expectNoAxeViolations(container);
+  });
+
+  it("cupom recusado por atraso com a emissão aberta mantém o botão de emitir de novo", async () => {
+    const lateReceipt = { canReissue: true, title: "Cupom recusado por chegar atrasado", steps: ["Emita de novo."], sources: [] };
+    renderDetail({ doc: makeDetail({ type: "nfce", status: "rejeitada", rejection: { code: "704", message: "Emissão atrasada." }, lateReceipt }) });
+    expect(await screen.findByRole("region", { name: "Cupom recusado por chegar atrasado" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Corrigir e reenviar" })).toBeInTheDocument();
+  });
+
   it("rejeitada de origem sem emissão por aqui manda corrigir na operação de origem", async () => {
     renderDetail({ doc: makeDetail({ status: "rejeitada", origin: { kind: "manual", id: "cccccccc-0000-4000-8000-0000000000cc" }, rejection: { code: "1", message: "Dado inválido." } }) });
     expect(await screen.findByText(/Corrija o que o emissor recusou na operação de origem/u)).toBeInTheDocument();
@@ -328,6 +382,14 @@ describe("FiscalDocumentDetail — ações por estado e permissão (F4-I2)", () 
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(button("Carta de correção")).toBeNull();
     expect(mockedApi.post.mock.calls.some((call) => String(call[0]).endsWith("/correction-letters/preview"))).toBe(false);
+  });
+
+  it("resposta sem o cálculo: mostra uma frase em português, nunca o texto técnico da falha", async () => {
+    renderDetail({ setup: (server) => { (server as { calculation?: unknown }).calculation = undefined; } });
+    const section = await screen.findByRole("region", { name: "Impostos da nota" });
+    expect(await within(section).findByText("Não foi possível carregar os impostos")).toBeInTheDocument();
+    expect(section).toHaveTextContent("Não foi possível concluir. Tente de novo em instantes.");
+    expect(section).not.toHaveTextContent(/undefined|snapshot/iu);
   });
 
   it("impostos por item e totais com a fonte de cada alíquota, como o servidor leu do snapshot (nada calculado aqui)", async () => {
@@ -429,6 +491,13 @@ describe("FiscalDocumentDetail — estados da tela (F4-I2)", () => {
     const second = renderDetail({ doc: makeDetail({ status: "cancelamento_pendente" }) });
     await screen.findByRole("status", { name: "Situação do cancelamento" });
     await expectNoAxeViolations(second.container);
+  });
+
+  it("sem violações de acessibilidade (valor da autoridade diferente)", async () => {
+    vi.useRealTimers();
+    const { container } = renderDetail({ doc: makeDetail({ authorityDivergences: [{ field: "vBC", dz23Cents: 1, authorityCents: 2, detectedAt: NOW, reviewedAt: null, reviewedBy: null }] }) });
+    await screen.findByRole("button", { name: "Marcar como conferida" });
+    await expectNoAxeViolations(container);
   });
 });
 

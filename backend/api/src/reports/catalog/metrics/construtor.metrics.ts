@@ -25,15 +25,16 @@ export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     unit: 'centavos',
     basis: 'emissao',
     origin: {
-      tables: ['sales_document_items', 'sales_documents', 'pos_sale_items', 'pos_sales'],
+      tables: ['sales_document_items', 'sales_documents', 'pos_sale_items', 'pos_sales', 'fiscal_price_compositions', 'fiscal_price_composition_lines'],
       columns: ['sales_document_items.line_total', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sale_items.quantity', 'pos_sale_items.unit_price_cents',
-        'pos_sale_items.discount_cents', 'pos_sales.discount_cents', 'pos_sales.business_date', 'pos_sales.status'],
+        'pos_sale_items.discount_cents', 'fiscal_price_composition_lines.cbs_cents', 'fiscal_price_composition_lines.ibs_cents', 'fiscal_price_composition_lines.other_on_top_cents', 'pos_sales.discount_cents', 'pos_sales.business_date', 'pos_sales.status'],
     },
     formula: 'Soma dos itens vendidos, sem frete e outros custos: Σ valor dos itens, já com o desconto, das vendas confirmadas de Vendas (sem as vendas do PDV espelhadas) + das vendas concluídas do caixa, no período.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       BUILDER,
       'O frete e os outros custos são da venda inteira e não são divididos entre os itens. O Faturamento da biblioteca soma o total da venda, com frete e outros custos: os dois só são iguais quando não há frete nem outros custos.',
+      'CBS, IBS, IPI e ICMS-ST cobrados do cliente não são faturamento: ficam de fora do valor do item, mesmo a CBS e o IBS que já estão no preço. Vale para a venda com esses impostos calculados.',
       'As devoluções não estão descontadas aqui. O faturamento já sem as devoluções está no relatório Vendas por canal da biblioteca.',
       'No caixa, o desconto da venda é dividido entre os itens dela, sem sobrar nem faltar centavo.',
       OFFLINE_NOTE,

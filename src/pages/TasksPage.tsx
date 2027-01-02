@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { toast } from "sonner";
 import { CheckCircle2, Circle, ListChecks, Pencil, Plus, Trash2 } from "lucide-react";
 import { useCompanyZone } from "@/contexts/company-zone";
@@ -12,7 +13,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TaskFormDialog } from "@/components/forms/TaskFormDialog";
-import { useTasks, useUpdateTask, useDeleteTask, useTaskBulkActions } from "@/services/hooks";
+import { useTasks, useUpdateTask, useDeleteTask, useTaskBulkActions, useAnswerHandCharge } from "@/services/hooks";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import type { Task } from "@/types/sofia";
@@ -20,6 +21,7 @@ import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { useAccess } from "@/features/access/useAccess";
 import {
+  getTaskChargeLink,
   getTaskDetailLines,
   getTaskDisplayMeta,
   isSofiaTask,
@@ -39,6 +41,8 @@ export function TasksPage() {
   const updateTask = useUpdateTask();
   const deleteTask = useDeleteTask();
   const taskBulk = useTaskBulkActions();
+  const canAnswerCharge = can("contracts", "edit");
+  const answerCharge = useAnswerHandCharge();
   const toggle = (t: Task) =>
     updateTask.mutate({ id: t.id, patch: { status: nextTaskStatus(t) } });
 
@@ -85,6 +89,13 @@ export function TasksPage() {
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+
+  const answer = ({ contractId, competence, question }: Task, thisMonth: boolean) => {
+    if (!contractId || !competence || !question) return;
+    answerCharge.mutateAsync({ contractId, competence, charge: { kind: question.kind, id: question.id }, thisMonth })
+      .then(() => toast.success(thisMonth ? "Este mês está cobrado. O contrato segue para o próximo." : "O contrato cobra este mês na próxima rotina."))
+      .catch(() => undefined); // o aviso do erro já apareceu, e a lista foi lida de novo
+  };
 
   const completeSelected = async () => {
     const pending = selectedTasks.filter((task) => !getTaskDisplayMeta(task).done);
@@ -202,6 +213,7 @@ export function TasksPage() {
             {filtered.map((t) => {
               const meta = getTaskDisplayMeta(t);
               const details = getTaskDetailLines(t, companyZone);
+              const chargeLink = getTaskChargeLink(t);
               return (
                 // Below sm the row stacks. It used to keep the desktop grid at
                 // every width, so on a 390px screen the title and description were
@@ -225,6 +237,13 @@ export function TasksPage() {
                       ))}
                     </div>
                     {t.description ? <p className="mt-1 text-xs text-muted-foreground">{t.description}</p> : null}
+                    {chargeLink ? <Link to={chargeLink.to} className="mt-1 inline-block min-h-[24px] text-xs font-medium text-primary underline-offset-4 hover:underline">{chargeLink.label}</Link> : null}
+                    {t.question && canAnswerCharge ? (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button size="sm" variant="outline" disabled={answerCharge.isPending} onClick={() => answer(t, true)}>É a cobrança deste mês</Button>
+                        <Button size="sm" variant="outline" disabled={answerCharge.isPending} onClick={() => answer(t, false)}>É outra coisa, cobrar</Button>
+                      </div>
+                    ) : null}
                     {t.customerSummary ? <p className="mt-1 text-xs text-muted-foreground">Cliente: {t.customerSummary}</p> : null}
                     {t.sofiaSummary ? <p className="mt-1 text-xs text-muted-foreground">Sofia: {t.sofiaSummary}</p> : null}
                     {t.summary ? <p className="mt-1 text-xs text-muted-foreground">Resumo: {t.summary}</p> : null}

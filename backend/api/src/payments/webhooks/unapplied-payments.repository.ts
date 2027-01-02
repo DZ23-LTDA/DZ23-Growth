@@ -108,6 +108,35 @@ export interface PaymentRecheck {
 
 export type PaymentRecheckResolution = 'paga' | 'encerrada' | 'prazo_esgotado';
 
+/**
+ * REQ-F3-020: por que a reconsulta não terminou. Gravado em `last_provider_status`; qualquer outro valor ali é o status que o provedor deu
+ * (`nao_confirmado`).
+ */
+export const RECHECK_FAILURE_REASONS = ['sem_resposta', 'sem_conta', 'sem_credencial', 'falha'] as const;
+export type RecheckFailureReason = (typeof RECHECK_FAILURE_REASONS)[number];
+export type StoppedNoticeReason = RecheckFailureReason | 'nao_confirmado';
+
+export const stoppedNoticeReason = (lastProviderStatus: string | null): StoppedNoticeReason =>
+  RECHECK_FAILURE_REASONS.find((reason) => reason === lastProviderStatus) ?? 'nao_confirmado';
+
+/** Aviso de pagamento sem baixa: `parado` = o prazo acabou e só uma pessoa manda tentar; `tentando` = a rotina falhou e volta sozinha. */
+export interface StoppedPaymentNotice {
+  chargeId: string;
+  state: 'parado' | 'tentando';
+  reason: StoppedNoticeReason;
+  amountCents: number;
+  payerName: string | null;
+  description: string;
+  firstNoticeAt: string;
+  attempts: number;
+  nextCheckAt: string | null;
+}
+
+/** Quantos avisos parados a lista devolve (os mais antigos primeiro). */
+export const STOPPED_NOTICES_LIMIT = 200;
+
+export type PaymentRecheckRow = PaymentRecheck & { resolution: PaymentRecheckResolution | null; lastProviderStatus: string | null };
+
 export interface PaymentRecheckPatch {
   nextCheckAt?: string;
   attempts?: number;
@@ -144,6 +173,13 @@ export interface PaymentWebhookRepository<Tx = DatabaseTransaction> {
   /** Reconsultas abertas com horário até `now`, as mais antigas primeiro. */
   listDueRechecks(tx: Tx, scope: FinanceScope, now: string, limit: number): Promise<PaymentRecheck[]>;
   updateRecheck(tx: Tx, scope: FinanceScope, chargeId: string, patch: PaymentRecheckPatch): Promise<void>;
+
+  /** REQ-F3-020: avisos parados ou falhando, só de cobrança ainda viva. */
+  listStoppedNotices(tx: Tx, scope: FinanceScope): Promise<StoppedPaymentNotice[]>;
+  /** A reconsulta da cobrança, em qualquer estado, travada (`FOR UPDATE`). */
+  findRecheck(tx: Tx, scope: FinanceScope, chargeId: string): Promise<PaymentRecheckRow | null>;
+  /** Devolve à fila uma reconsulta aberta ou com o prazo esgotado; a data do primeiro aviso não muda. */
+  reopenRecheck(tx: Tx, scope: FinanceScope, chargeId: string, input: { nextCheckAt: string; actorId: string }): Promise<void>;
 
   insertPixHook(tx: Tx, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void>;
   /** Ativa o token novo e revoga o ativo anterior (o PSP já aceitou a URL nova). */
@@ -344,6 +380,44 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
              resolution = COALESCE(${patch.resolution ?? null}::text, r.resolution),
              updated_by = ${patch.actorId}
        WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.charge_id = ${chargeId}::uuid AND r.resolved_at IS NULL`);
+  }
+
+  async listStoppedNotices(tx: DatabaseTransaction, scope: FinanceScope): Promise<StoppedPaymentNotice[]> {
+    const rows = await tx.execute(sql`SELECT r.charge_id::text AS charge_id, r.resolution, r.last_provider_status, r.first_notice_at, r.next_check_at, r.attempts,
+          c.amount_cents::text AS amount_cents, c.payer ->> 'name' AS payer_name, c.description
+        FROM public.fin_charge_payment_rechecks AS r
+        JOIN public.fin_charges AS c ON c.tenant_id = r.tenant_id AND c.company_id = r.company_id AND c.id = r.charge_id
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND c.status IN ('criando', 'ativa')
+         AND (r.resolution = 'prazo_esgotado'
+              OR (r.resolved_at IS NULL AND r.attempts > 0 AND r.last_provider_status IN (${sql.join(RECHECK_FAILURE_REASONS.map((reason) => sql`${reason}`), sql`, `)})))
+       ORDER BY r.first_notice_at, r.charge_id
+       LIMIT ${STOPPED_NOTICES_LIMIT}`);
+    return (rows.rows as Array<{ charge_id: string; resolution: string | null; last_provider_status: string | null; first_notice_at: Date | string; next_check_at: Date | string;
+      attempts: number | string; amount_cents: string; payer_name: string | null; description: string }>).map((row) => ({
+      chargeId: row.charge_id, state: row.resolution === null ? 'tentando' : 'parado', reason: stoppedNoticeReason(row.last_provider_status),
+      amountCents: Number(row.amount_cents), payerName: row.payer_name, description: row.description, firstNoticeAt: iso(row.first_notice_at), attempts: Number(row.attempts),
+      nextCheckAt: row.resolution === null ? iso(row.next_check_at) : null,
+    }));
+  }
+
+  async findRecheck(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string): Promise<PaymentRecheckRow | null> {
+    if (!isWebhookUuid(chargeId)) return null;
+    const rows = await tx.execute(sql`SELECT r.charge_id::text AS charge_id, r.provider, r.provider_charge_id, r.first_notice_at, r.next_check_at, r.attempts, r.resolution,
+          r.last_provider_status
+        FROM public.fin_charge_payment_rechecks AS r
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.charge_id = ${chargeId}::uuid
+       FOR UPDATE`);
+    const row = rows.rows[0] as { charge_id: string; provider: string; provider_charge_id: string; first_notice_at: Date | string; next_check_at: Date | string;
+      attempts: number | string; resolution: PaymentRecheckResolution | null; last_provider_status: string | null } | undefined;
+    return row ? { chargeId: row.charge_id, provider: row.provider, providerChargeId: row.provider_charge_id, firstNoticeAt: iso(row.first_notice_at),
+      nextCheckAt: iso(row.next_check_at), attempts: Number(row.attempts), resolution: row.resolution, lastProviderStatus: row.last_provider_status } : null;
+  }
+
+  async reopenRecheck(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string, input: { nextCheckAt: string; actorId: string }): Promise<void> {
+    await tx.execute(sql`UPDATE public.fin_charge_payment_rechecks AS r
+         SET next_check_at = ${input.nextCheckAt}::timestamptz, resolved_at = NULL, resolution = NULL, updated_by = ${input.actorId}
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.charge_id = ${chargeId}::uuid
+         AND (r.resolved_at IS NULL OR r.resolution = 'prazo_esgotado')`);
   }
 
   async insertPixHook(tx: DatabaseTransaction, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void> {
@@ -579,6 +653,31 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
     if (patch.lastProviderStatus !== undefined) found.lastProviderStatus = patch.lastProviderStatus;
     if (patch.resolvedAt !== undefined) found.resolvedAt = patch.resolvedAt;
     if (patch.resolution !== undefined) found.resolution = patch.resolution;
+  }
+
+  async listStoppedNotices(_tx: unknown, scope: FinanceScope): Promise<StoppedPaymentNotice[]> {
+    return [...this.rechecks.values()].flatMap((item): StoppedPaymentNotice[] => {
+      const charge = this.charges.get(item.chargeId);
+      if (!this.same(item.scope, scope) || !charge || (charge.status !== 'criando' && charge.status !== 'ativa')) return [];
+      const reason = stoppedNoticeReason(item.lastProviderStatus);
+      const open = item.resolvedAt === null;
+      if (open ? item.attempts === 0 || reason === 'nao_confirmado' : item.resolution !== 'prazo_esgotado') return [];
+      return [{ chargeId: item.chargeId, state: open ? 'tentando' : 'parado', reason, amountCents: charge.amountCents, payerName: null, description: '',
+        firstNoticeAt: item.firstNoticeAt, attempts: item.attempts, nextCheckAt: open ? item.nextCheckAt : null }];
+    }).sort((left, right) => Date.parse(left.firstNoticeAt) - Date.parse(right.firstNoticeAt)).slice(0, STOPPED_NOTICES_LIMIT);
+  }
+
+  async findRecheck(_tx: unknown, scope: FinanceScope, chargeId: string): Promise<PaymentRecheckRow | null> {
+    const found = this.rechecks.get(`${scope.tenantId}|${scope.companyId}|${chargeId.toLowerCase()}`);
+    if (!found) return null;
+    const { scope: _scope, resolvedAt: _resolvedAt, ...row } = structuredClone(found);
+    return row;
+  }
+
+  async reopenRecheck(_tx: unknown, scope: FinanceScope, chargeId: string, input: { nextCheckAt: string; actorId: string }): Promise<void> {
+    const found = this.rechecks.get(`${scope.tenantId}|${scope.companyId}|${chargeId.toLowerCase()}`);
+    if (!found || (found.resolvedAt !== null && found.resolution !== 'prazo_esgotado')) return;
+    Object.assign(found, { nextCheckAt: input.nextCheckAt, resolvedAt: null, resolution: null });
   }
 
   async insertPixHook(_tx: unknown, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void> {

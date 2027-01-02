@@ -6,6 +6,7 @@
 
 import { sql } from 'drizzle-orm';
 
+import { SALE_HAS_LIVE_RETURN, liveReturnQuery } from '../fiscal/events/returns/live-return.query.js';
 import { LIVE_FISCAL_STATUSES } from '../fiscal/issuance/state-machine.js';
 import { PosError } from './pos.errors.js';
 import { posMirrorSaleId } from './pos-sales.bridge.js';
@@ -23,6 +24,9 @@ export async function assertPosSaleWithoutLiveFiscalDocument(db: unknown, scope:
   const mirrorId = posMirrorSaleId({ tenantId: scope.tenantId, companyId: scope.companyId }, posSaleId);
   await executor.execute(sql`SELECT s.id FROM public.sales_documents AS s
     WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.id = ${mirrorId}::uuid FOR UPDATE`);
+  // R-27-37: a devolução da NFC-e já desfez estoque, comissão e dinheiro; a orientação é outra, por isso vem antes.
+  const returned = rowsOf(await executor.execute(liveReturnQuery(scope, sql`d.origin_kind = 'pdv' AND d.origin_id = ${posSaleId.toLowerCase()} AND d.model_version = 2`)));
+  if (returned[0]) throw new PosError('SALE_LOCKED_BY_FISCAL_DOCUMENT', SALE_HAS_LIVE_RETURN, 409);
   const live = rowsOf(await executor.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status FROM public.fiscal_documents AS d
     WHERE d.tenant_id::text = ${scope.tenantId} AND d.company_id::text = ${scope.companyId} AND d.model_version = 2
       AND d.origin_kind = 'pdv' AND d.origin_id = ${posSaleId.toLowerCase()} AND d.canonical_status = ANY (${LIVE_SQL})

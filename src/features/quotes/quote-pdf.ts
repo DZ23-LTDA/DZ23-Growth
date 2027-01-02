@@ -12,6 +12,7 @@ import type { PDFFont, PDFPage, RGB } from "pdf-lib";
 
 import { documentLabel, formatDate, formatMoney, formatQuantity, installmentLabel, paymentMethodLabel, placeLabel } from "./format";
 import type { PublicQuoteView } from "./public-api";
+import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 
 export interface QuotePdfItem {
@@ -28,7 +29,7 @@ export interface QuotePdfDocument {
   validUntil?: string;
   customerName: string;
   items: QuotePdfItem[];
-  totals: { itemsCents: number; discountCents: number; freightCents: number; otherCostsCents: number; totalCents: number };
+  totals: { itemsCents: number; discountCents: number; freightCents: number; otherCostsCents: number; taxesOnTopCents?: number; totalCents: number };
   installments: Array<{ number: number; dueDate: string; amountCents: number; method: string }>;
   /** Observação para o cliente (a interna nunca entra). */
   notes?: string;
@@ -69,6 +70,7 @@ export function quotePdfFromSalesDocument(doc: SalesDocument, customerName: stri
       discountCents: doc.totals.discountCents,
       freightCents: doc.totals.freightCents,
       otherCostsCents: doc.totals.otherCostsCents,
+      ...(doc.totals.taxesOnTopCents ? { taxesOnTopCents: doc.totals.taxesOnTopCents } : {}),
       totalCents: doc.totals.totalCents,
     },
     installments: doc.installments.map((installment) => ({
@@ -315,6 +317,7 @@ export async function buildQuotePdf(doc: QuotePdfDocument, company: QuotePdfComp
   if (doc.totals.discountCents > 0) totals.push(["Desconto", `-${formatMoney(doc.totals.discountCents)}`]);
   if (doc.totals.freightCents > 0) totals.push(["Frete", formatMoney(doc.totals.freightCents)]);
   if (doc.totals.otherCostsCents > 0) totals.push(["Outros custos", formatMoney(doc.totals.otherCostsCents)]);
+  if (doc.totals.taxesOnTopCents) totals.push([totalDifferenceLabel(doc.totals.taxesOnTopCents), formatMoney(doc.totals.taxesOnTopCents)]);
   ensure(totals.length * 15 + 40);
   y -= 4;
   const labelX = PAGE_WIDTH - MARGIN - 230;

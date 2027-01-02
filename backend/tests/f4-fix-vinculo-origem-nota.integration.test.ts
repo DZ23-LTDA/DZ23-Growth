@@ -22,9 +22,10 @@ import { POS_SYSTEM_ACTOR, posConsumerPartyId, posMirrorSaleId } from '../api/sr
 import { postgresSaleFiscalView } from '../api/src/sales/sales-fiscal-view.js';
 import { DrizzleSalesRepository } from '../api/src/sales/sales.repository.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';
-import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeQuota, fakeResolver, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { POS_SALE_TABLES, insertPosSale } from './helpers/pos-sale-row.js';
 
 import type { FiscalActorContext, FiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import type { FiscalOriginLinkRepository } from '../api/src/fiscal/origins/index.js';
@@ -102,7 +103,7 @@ describeWithDatabase('F4-FIX-DS-C: venda travada pela nota do ciclo do contrato 
     provider.issueScript = (_reference, type) => authorizedOutcome(type);
     const issuance = new FiscalIssuanceService({
       backend, origins, composer: withOriginDrafts(composer, drafts), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider),
-      quota: fakeQuota(), clock,
+      quota: fakeQuota(), clock: emissionClock,
     });
     const failingLinks: FiscalOriginLinkRepository<unknown> = {
       ensure: async () => { throw Object.assign(new Error('vínculo SINTETICO indisponível'), { code: 'LINK_DOWN' }); },
@@ -111,7 +112,7 @@ describeWithDatabase('F4-FIX-DS-C: venda travada pela nota do ciclo do contrato 
     };
     const logged: Array<Record<string, unknown>> = [];
     const service = new OriginFiscalService({
-      backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia da C5 fora deste teste'); } }, issuance, links: failingLinks,
+      backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia da C5 fora deste teste'); } }, issuance, links: failingLinks, clock,
       logger: { error: (context) => { logged.push(context); } },
     });
     const ctx: FiscalActorContext = { tenantId: company.tenantId, companyId: company.companyId, actorId: actor, actorKind: 'pessoa', ownOnly: false,
@@ -154,12 +155,12 @@ describeWithDatabase('F4-FIX-DS-C: venda travada pela nota do ciclo do contrato 
     await admin.query('BEGIN').catch(() => undefined);
     try {
       const tables = ['fiscal_document_origins', 'fiscal_document_events', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events', 'sales_documents',
-        'sales_document_items', 'sales_document_installments', 'sales_document_events', 'sales_contract_billings', 'sales_contracts'];
+        'sales_document_items', 'sales_document_installments', 'sales_document_events', 'sales_contract_billings', 'sales_contracts', ...POS_SALE_TABLES];
       for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of ['fiscal_document_origins', 'fiscal_document_events', 'fiscal_audit_events', 'fiscal_documents', 'fiscal_tax_calculations']) {
         await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
       }
-      for (const table of ['sales_contract_billings', 'sales_contracts', 'sales_document_installments', 'sales_document_items', 'sales_document_events', 'sales_documents']) {
+      for (const table of ['sales_contract_billings', 'sales_contracts', 'sales_document_installments', 'sales_document_items', 'sales_document_events', 'sales_documents', ...POS_SALE_TABLES]) {
         await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
       }
       for (const table of tables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
@@ -217,6 +218,7 @@ describeWithDatabase('F4-FIX-DS-C: venda travada pela nota do ciclo do contrato 
   it('venda do PDV: vínculo falhou, o espelho mesmo assim mostra a NFC-e e não cancela; a marca do caixa não muda', async () => {
     const env = setup();
     const posSaleId = randomUUID();
+    await insertPosSale(admin, company, posSaleId, 10_000);
     const mirror = await sale({ id: posMirrorSaleId(company, posSaleId), origin: 'pdv', partyId: posConsumerPartyId(company), internalNotes: posMirrorMarker(posSaleId) });
     const issued = await env.service.issue(env.ctx, { kind: 'pdv', id: posSaleId }, { type: 'nfce', previewHash: env.composer.previewHash(),
       idempotencyKey: `chave-fixc-pdv-${randomUUID()}` });

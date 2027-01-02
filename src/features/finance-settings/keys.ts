@@ -10,6 +10,8 @@ export const financeSettingsKeys = {
   accounts: (companyId: string) => ["finance-settings", companyId, "accounts"] as const,
   dunning: (companyId: string) => ["finance-settings", companyId, "dunning-policy"] as const,
   approvals: (companyId: string) => ["finance-settings", companyId, "approval-policies"] as const,
+  /** R27 DIN-1: situação, prévia e pendências do fechamento (invalidar a raiz refaz as três). */
+  period: (companyId: string) => ["finance-settings", companyId, "period-lock"] as const,
   legacy: (companyId: string) => ["finance-settings", companyId, "legacy-report"] as const,
   /** FECHO-W7: o fuso vem das configurações da empresa, a mesma leitura do menu e do ramo: um cache e um pedido só. */
   timezone: (companyId: string) => ["company-settings", companyId] as const,

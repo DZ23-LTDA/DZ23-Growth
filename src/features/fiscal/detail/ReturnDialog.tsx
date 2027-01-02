@@ -119,7 +119,7 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
   }, [problem]);
 
   const current = preview.data && !preview.isError && JSON.stringify(debounced) === JSON.stringify(lines) && !invalid ? preview.data : null;
-  const canConfirm = current !== null && current.capability.available && !issue.isPending && !preview.isFetching;
+  const canConfirm = current !== null && (current.capability.available || current.blocked === true) && !issue.isPending && !preview.isFetching;
 
   const confirm = async (data: ReturnPreview) => {
     if (busyRef.current) return;
@@ -133,6 +133,18 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
       busyRef.current = false;
     }
   };
+
+  if (problem?.heldTaskId) {
+    return (
+      <>
+        <div role="status" aria-label="Devolução guardada" className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+          <p>{problem.message}</p>
+          <Link to="/tasks" onClick={onClose} className="font-medium underline underline-offset-4">Abrir Tarefas</Link>
+        </div>
+        <DialogFooter><Button type="button" onClick={onClose}>Fechar</Button></DialogFooter>
+      </>
+    );
+  }
 
   if (result) {
     const status = STATUS_PRESENTATION[result.document.status];
@@ -204,10 +216,21 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
         <Button type="button" disabled={!canConfirm} aria-busy={issue.isPending} onClick={() => current && void confirm(current)}>
           {issue.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-          Confirmar devolução
+          {current?.blocked ? "Guardar e avisar o contador" : "Confirmar devolução"}
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+function ClosingDifference({ paidCents, returnedCents, rounding }: NonNullable<ReturnPreview["closing"]>) {
+  const difference = returnedCents - paidCents;
+  return (
+    <p role="note" aria-label="Diferença para o que o cliente pagou" className="rounded-md border border-warning/40 bg-warning/10 p-3 tabular-nums">
+      O cliente pagou {brl(paidCents)}. Com esta devolução, as notas de devolução somam {brl(returnedCents)}: {brl(Math.abs(difference))} {difference > 0 ? "a mais" : "a menos"}.{" "}
+      {rounding ? "É arredondamento do imposto. Acerte essa diferença com o cliente."
+        : "O imposto calculado hoje é diferente do cobrado na venda. Confirme com o contador antes de devolver."}
+    </p>
   );
 }
 
@@ -239,6 +262,7 @@ function PreviewSummary({ data }: { data: ReturnPreview }) {
           ))}
         </ul>
       </div>
+      {data.closing ? <ClosingDifference {...data.closing} /> : null}
       {!data.capability.available ? (
         <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3">{data.capability.reason ?? "O emissor desta empresa não faz devolução neste modelo."}</p>
       ) : null}

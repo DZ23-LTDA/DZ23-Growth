@@ -401,6 +401,14 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
     expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }]);
   });
 
+  it('no preço com CBS e IBS dentro, o desconto gravado é o da nota, na mesma base do valor do item', () => {
+    const preview = {
+      input: { items: [{ itemId: 'a', discountCents: 150, composedPrice: { productCents: 900, discountCents: 135 } }] },
+      result: { items: [{ itemId: 'a', grossCents: 900, taxes: [] }] },
+    } as unknown as Parameters<typeof calculationSnapshotOf>[0];
+    expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', grossCents: 900, discountCents: 135 }]);
+  });
+
   it('sem assinatura, a nova tentativa só reenvia o mesmo documento: mudar cliente, item ou valor é nota nova', async () => {
     type Item = { descricao: string; brutoCents: number; descontoCents?: number; icmsCents?: number };
     const original = { cliente: 'cliente-1', itens: [{ descricao: 'Serviço A', brutoCents: 10_000 }] as Item[] };

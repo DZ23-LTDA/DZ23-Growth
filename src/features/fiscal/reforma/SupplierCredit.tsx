@@ -141,7 +141,8 @@ export function SupplierCredit() {
 
       <section role="note" aria-label="O crédito de IBS e CBS é informativo" className="rounded-lg border border-info/40 bg-info/5 p-3 text-sm">
         Este quadro é informativo: a norma do crédito de IBS e CBS ainda não está entre as fontes oficiais carregadas no DZ23. Nada daqui entra na
-        apuração nem vira crédito a abater. Só entram notas autorizadas com o XML guardado.
+        apuração nem vira crédito a abater. Só entram notas autorizadas com o XML guardado. Nas notas emitidas antes do início da cobrança de IBS e CBS, os dois são
+        só destaque de teste: aparecem na soma, mas o fornecedor não cobrou por eles.
       </section>
 
       <BusinessDayNotice day={day} />

@@ -12,4 +12,5 @@ export * from './selection-download.service.js';
 export * from './delivery-link.js';
 export * from './delivery-message.js';
 export * from './manifest.js';
+export * from './marked-sales.js';
 export * from './zip.js';

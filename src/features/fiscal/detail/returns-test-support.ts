@@ -33,6 +33,8 @@ export interface ReturnsFake {
   related: RelatedReturns;
   /** Valor da nota de devolução que o servidor falso devolve na prévia. */
   previewDocumentCents: number;
+  /** A última devolução não soma o que o cliente pagou. */
+  closing?: ReturnPreview["closing"];
   capability: { available: boolean; reason: string | null };
 }
 
@@ -73,6 +75,7 @@ export function returnRoutes(detail: DetailFake, fake: ReturnsFake): ApiRoutes {
         }
         const preview: ReturnPreview = {
           ...base(fake, returnHashFor(lines)),
+          ...(fake.closing ? { closing: fake.closing } : {}),
           preview: { purpose: "devolucao", result: { totals: { productsCents: fake.previewDocumentCents, documentCents: fake.previewDocumentCents } },
             items: lines.map((line) => ({ itemId: line.itemId, cfop: "1202", taxes: [] })), warnings: [] },
           items: lines.map((line) => {

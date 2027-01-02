@@ -23,28 +23,31 @@ import {
   configuredInEarlierRun, createCompanyParty, expectDialogClosed, expectNoModelWithoutEngine, fiscalTypeLabels, firstLogin, onboardCompanyByScreen, openFiscalModel,
   registerEstablishmentAt, syntheticCnpj,
 } from "./helpers/f4-modelos";
-import { SIMULATION_SEAL, ensureBankAccount } from "./helpers/f4-notas";
+import { SIMULATION_SEAL, ensureBankAccount, expectIssueRefused } from "./helpers/f4-notas";
 
 /**
  * F4-M9 passo 2 — NFCom (telecom D, CNAE 61), NFGas (gás canalizado E, CNAE 3520) e DC-e (loja virtual F, CNAE 4791), cada empresa
  * SINTÉTICA com o cadastro inicial feito pelo próprio teste (CNPJ → CNAE → ramo), contra o simulador do open_notas_br:
  *   - D: contrato mensal → ciclo gerado pelo worker de contratos → perfil do serviço (cClass oficial) e assinante → "Ver prévia e
  *     emitir NFCom" → prévia do servidor → "Autorizada" com chave modelo 62;
- *   - E: unidade consumidora e medidor → leitura do medidor (leitura menor que a anterior é recusada) → ciclo → NFGas autorizada
- *     (chave 76);
+ *   - E: unidade consumidora e medidor → leitura do medidor (leitura menor que a anterior é recusada) → ciclo → prévia da NFGas. JUNCAO-R27-W1:
+ *     o emissor de verdade exige coordenada, banco e agência e histórico de consumo, que o DZ23 ainda não guarda: a emissão é recusada dizendo isso;
  *   - F: declaração de conteúdo → prévia → DC-e autorizada (chave 99) com o papel credenciado no simulador.
  */
 const SP = { street: "Avenida Paulista", number: "1000", district: "Bela Vista", city: "São Paulo", uf: "SP", cityIbge: "3550308", postalCode: "01310100" };
 const IE_SP_EMPRESA = "110042490114";
+/** JUNCAO-R27-W1: o emissor só emite NFCom em MG, MS, MT e RS: a telecom do teste é de Porto Alegre. */
+const RS = { street: "Rua dos Andradas", number: "1000", district: "Centro Historico", city: "Porto Alegre", uf: "RS", cityIbge: "4314902", postalCode: "90010000" };
+const IE_RS_EMPRESA = "0962543217";
 /** Regra SINTÉTICA da NFCom e da NFGas (CST 00, ICMS 25 %, PIS/COFINS cumulativo, cClassTrib 000001 com ind_nfcom/ind_nfgas), validada. */
 const UTILITY_RULE = { "CST do ICMS": "00", "Alíquota de ICMS (%)": "25", "CST de PIS/COFINS": "01", "cClassTrib (IBS/CBS)": "000001", "Quem validou (contador)": "Contador SINTETICO CRC-SP 000000", "A partir de": "2026-12-01" };
 
-async function setupCompany(page: Page, company: F4Company, suggestion: string, establishment: string, stateRegistration = IE_SP_EMPRESA) {
+async function setupCompany(page: Page, company: F4Company, suggestion: string, establishment: string, stateRegistration = IE_SP_EMPRESA, address = SP) {
   const entry = await firstLogin(page, user(company, "dono"));
   if (entry === "onboarding") await onboardCompanyByScreen(page, company, { suggestion });
   if (await configuredInEarlierRun(page, establishment)) return;
-  await registerEstablishmentAt(page, { name: establishment, cnpj: company.cnpj, uf: "SP", cityIbge: SP.cityIbge, stateRegistration,
-    street: SP.street, number: SP.number, district: SP.district, postalCode: SP.postalCode });
+  await registerEstablishmentAt(page, { name: establishment, cnpj: company.cnpj, uf: address.uf, cityIbge: address.cityIbge, stateRegistration,
+    street: address.street, number: address.number, district: address.district, postalCode: address.postalCode });
   await registerRegime(page, { regime: "lucro_presumido", from: "2026-01-01" });
   await createDefaultRules(page);
   await connectSecrets(page, company, { csc: false });
@@ -97,14 +100,20 @@ async function documentsOf(page: Page, company: F4Company, type: string) {
     "SELECT id, canonical_status, access_key FROM public.fiscal_documents WHERE type = $1 ORDER BY created_at", [type]);
 }
 
-/** Prévia do ciclo (NFCom/NFGas) e confirmação; devolve a chave da nota autorizada. */
-async function issueCycle(page: Page, model: "NFCom" | "NFGas", summary: Record<string, unknown>) {
+/** Prévia do ciclo (NFCom/NFGas). */
+async function openCyclePreview(page: Page, model: "NFCom" | "NFGas", summary: Record<string, unknown>) {
   const cycles = page.getByRole("list", { name: "Ciclos do contrato" });
   await cycles.getByRole("button", { name: `Ver prévia e emitir ${model}` }).first().click();
   const preview = page.getByRole("dialog", { name: `Emitir ${model}` });
   await expect(preview.getByRole("button", { name: "Confirmar e emitir" }).or(preview.getByRole("button", { name: "Fechar" }))).toBeVisible({ timeout: 30_000 });
   summary[`previa${model}`] = (await preview.innerText()).split("\n").filter((line) => line.trim() !== "").slice(0, 30);
   await expect(preview).toContainText(SIMULATION_SEAL);
+  return preview;
+}
+
+/** Confirma a prévia do ciclo; devolve a chave da nota autorizada. */
+async function issueCycle(page: Page, model: "NFCom" | "NFGas", summary: Record<string, unknown>) {
+  const preview = await openCyclePreview(page, model, summary);
   await preview.getByRole("button", { name: "Confirmar e emitir" }).click();
   const progress = preview.getByRole("status", { name: "Situação da nota" });
   await expect(progress).toContainText("Autorizada", { timeout: 60_000 });
@@ -133,7 +142,7 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
     const blocked = await blockExternalNetwork(context);
     const screenErrors = await watchScreenErrors(page);
     const summary: Record<string, unknown> = { projeto: testInfo.project.name };
-    await setupCompany(page, company, "Telecomunicações", "Matriz Telecom SINTETICO");
+    await setupCompany(page, company, "Telecomunicações", "Matriz Telecom SINTETICO", IE_RS_EMPRESA, RS);
     await startTrace(context, `${testInfo.title} (${testInfo.project.name})`);
 
     await test.step("o ramo telecom põe a NFCom em aba; nenhum modelo sem motor", async () => {
@@ -144,7 +153,7 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
     });
 
     await test.step("assinante, serviço com o perfil da NFCom (cClass oficial) e contrato mensal ativo", async () => {
-      await createCompanyParty(page, { name: "Assinante SINTETICO SP", cnpj: syntheticCnpj("334445550001"), email: "assinante@sintetico.test", address: SP });
+      await createCompanyParty(page, { name: "Assinante SINTETICO RS", cnpj: syntheticCnpj("334445550001"), email: "assinante@sintetico.test", address: RS });
       await createService(page, "Link dedicado SINTETICO", "LINK-M9", "300,00");
       await openRoute(page, SETTINGS_PATH);
       await editRule(page, { rule: "Serviço de comunicação", fields: UTILITY_RULE });
@@ -153,13 +162,13 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
       await profile.getByLabel("Classificação do item da NFCom (cClass)").fill("0801101");
       await profile.getByRole("button", { name: "Salvar perfil" }).click();
       await expect(page.locator("#perfis-nfcom")).toContainText("Perfil salvo: Link dedicado SINTETICO.");
-      summary.contrato = await createMonthlyContract(page, { customer: "Assinante SINTETICO SP", item: "Link dedicado SINTETICO", price: "300,00", start: "2026-12-15", day: "15" });
+      summary.contrato = await createMonthlyContract(page, { customer: "Assinante SINTETICO RS", item: "Link dedicado SINTETICO", price: "300,00", start: "2026-12-15", day: "15" });
       await openRoute(page, SETTINGS_PATH);
       await page.locator("#assinantes-nfcom").getByRole("button", { name: "Cadastrar assinante" }).click();
       const subscriber = page.getByRole("form", { name: "Assinante da NFCom" });
       await selectByText(subscriber.getByLabel("Contrato do assinante"), `Contrato nº ${String(summary.contrato)}`);
       await subscriber.getByLabel("Código do assinante").fill("ASS-0001");
-      await subscriber.getByLabel("Município da instalação do serviço (IBGE)").fill(SP.cityIbge);
+      await subscriber.getByLabel("Município da instalação do serviço (IBGE)").fill(RS.cityIbge);
       await subscriber.getByRole("button", { name: "Salvar assinante" }).click();
       await expect(page.locator("#assinantes-nfcom")).toContainText("Assinante salvo:");
     });
@@ -179,7 +188,7 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
     await finish(page, context, testInfo, company, "nfcom", summary, screenErrors, blocked);
   });
 
-  test("gás canalizado E (CNAE 3520): unidade e medidor → leitura (menor é recusada) → ciclo → NFGas autorizada (modelo 76)", async ({ page, context }, testInfo) => {
+  test("gás canalizado E (CNAE 3520): unidade e medidor → leitura (menor é recusada) → ciclo → prévia da NFGas; a emissão é recusada dizendo o que falta", async ({ page, context }, testInfo) => {
     const company = companyFor("gas", testInfo);
     const blocked = await blockExternalNetwork(context);
     const screenErrors = await watchScreenErrors(page);
@@ -248,7 +257,7 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
       await expect(card.getByRole("list", { name: "Leituras do medidor" })).toContainText("consumo");
     });
 
-    await test.step("o worker de contratos gera o ciclo de dezembro; a NFGas do ciclo sai autorizada", async () => {
+    await test.step("o worker de contratos gera o ciclo de dezembro; a prévia calcula e a emissão diz o que o DZ23 ainda não guarda (JUNCAO-R27-W1, exigido pelo emissor de verdade)", async () => {
       await generateCycle(page, company, "2026-12-15T15:00:00.000Z");
       // A fatura da NFGas leva a linha digitável da cobrança do ciclo (gFat/codBarras): a dona gera o boleto em Cobranças.
       await ensureBankAccount(page);
@@ -261,11 +270,11 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
       await expect(charge.getByText("Cobrança gerada")).toBeVisible({ timeout: 30_000 });
       await charge.getByRole("button", { name: "Pronto" }).click();
       await openFiscalModel(page, "Gás (NFGas)");
-      const key = await issueCycle(page, "NFGas", summary);
-      expect(key).toMatch(/^\d{44}$/u);
-      expect(key.slice(20, 22)).toBe("76");
-      expect((await documentsOf(page, company, "nfgas")).map((doc) => doc.canonical_status)).toEqual(["autorizada"]);
-      summary.nfgas = { chave: key };
+      const preview = await openCyclePreview(page, "NFGas", summary);
+      const refusal = await expectIssueRefused(page, company, preview, /coordenada da unidade consumidora/u);
+      expect(refusal).toContain("banco e a agência");
+      expect((await documentsOf(page, company, "nfgas")).filter((doc) => doc.canonical_status === "autorizada")).toEqual([]);
+      summary.nfgas = { naoSaiu: refusal };
     });
 
     await finish(page, context, testInfo, company, "nfgas", summary, screenErrors, blocked);
@@ -298,6 +307,8 @@ test.describe("F4-M9 NFCom, NFGas e DC-e com o emissor próprio (simulador)", ()
       await form.getByLabel("Descrição do item 1").fill("Livro usado SINTETICO");
       await form.getByLabel("Quantidade do item 1").fill("2");
       await form.getByLabel("Valor unitário do item 1 (R$)").fill("35,00");
+      // JUNCAO-R27-W1: o contrato do emissor exige o NCM (2 ou 8 dígitos).
+      await form.getByLabel(/^NCM do item 1/u).fill("49019900");
       await form.getByLabel("Transporte").selectOption("correios");
       await page.getByRole("button", { name: "Salvar declaração" }).click();
       await expect(page.getByText("Declaração salva. Abra a prévia para conferir e emitir a DC-e.")).toBeVisible();

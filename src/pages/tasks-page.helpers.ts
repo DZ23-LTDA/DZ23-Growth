@@ -53,6 +53,17 @@ export function getTaskDetailLines(task: Task, zone: InstantZone): string[] {
   return lines;
 }
 
+/** Para onde leva a cobrança que resolveu a tarefa, ou a que ela pergunta se é a do mês. */
+export function getTaskChargeLink({ charge, question }: Task): { label: string; to: string } | null {
+  const target = charge ?? question;
+  if (!target?.id) return null;
+  const id = encodeURIComponent(target.id);
+  const verb = charge ? "Abrir" : "Ver";
+  return target.kind === "titulo"
+    ? { label: `${verb} a conta a receber`, to: `/dashboard/financeiro?aba=receber&registro=${id}` }
+    : { label: `${verb} a venda${!charge && question?.number ? ` nº ${question.number}` : ""}`, to: `/dashboard/vendas?documento=${id}` };
+}
+
 export function isSofiaTask(task: Task): boolean {
   return task.source === "sofia" || task.createdByAgent === "sofia" || task.type?.startsWith("sofia_") === true;
 }

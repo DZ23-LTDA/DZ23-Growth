@@ -24,6 +24,7 @@ import { REPORTS_LIBRARY } from '../api/src/reports/library/index.js';
 import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { StorageService } from '../api/src/storage/index.js';
 import { businessToday } from '../shared/src/business-date.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { ensureBillingPlansAsMigrator } from './helpers/billing-plans-migrator.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -36,6 +37,8 @@ import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 import type { ObjectStorageClient, PutObjectInput, SignedUrlInput, SignedUrlService, StoredObject } from '../api/src/storage/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+
+await awayFromMidnight();
 
 /*
  * F6-H3 (REQ-F6-026 a 030, 036 e 037): matriz de acesso e isolamento dos relatórios contra o app REAL (`buildApp`, sem nenhum repositório de

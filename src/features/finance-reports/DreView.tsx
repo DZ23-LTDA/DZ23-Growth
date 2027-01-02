@@ -144,12 +144,13 @@ export function DreView() {
     const unclassified = report.unclassified;
     const hasUnclassified = unclassified.totalCents !== 0 || Object.values(unclassified.months).some((value) => value !== 0);
     const cols = months.length + 3;
+    const olderLayout = new Set(report.closedLayoutMonths ?? []);
 
     const renderValues = (line: DreLineResult, linkable: boolean) => (
       <>
         {months.map((month) => {
           const value = line.months[month] ?? 0;
-          const link = linkable && basis === "competencia" && value !== 0 ? sourceLink(lineDefs.get(line.key), month, categoryInfo) : null;
+          const link = linkable && basis === "competencia" && value !== 0 && !olderLayout.has(month) ? sourceLink(lineDefs.get(line.key), month, categoryInfo) : null;
           return (
             <td key={month} className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
               {link ? (
@@ -174,6 +175,9 @@ export function DreView() {
             {...(check.differenceCents !== 0 ? { detail: `Razão ${formatCents(check.ledgerResultCents)} · Relatório ${formatCents(check.reportResultCents)}` } : {})}
           />
           {report.partial ? <PartialNotice /> : null}
+          {olderLayout.size > 0 ? (
+            <p className="text-sm text-muted-foreground">{`Com o modelo de DRE de antes da última mudança, porque o mês já estava fechado: ${[...olderLayout].map(monthLabel).join(", ")}.`}</p>
+          ) : null}
         </div>
 
         <section aria-label="Resumo do DRE" className="grid gap-3 sm:grid-cols-2">

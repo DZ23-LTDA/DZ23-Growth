@@ -18,6 +18,8 @@
  *     provedor recusou o pedido em si; nada foi cobrado).
  */
 
+import { normalizeCnpj } from '../../../../shared/src/cnpj.js';
+
 export type CardMethod = 'debito' | 'credito';
 export const CARD_METHODS: readonly CardMethod[] = Object.freeze(['debito', 'credito']);
 /** Teto de parcelas aceito no crédito (débito é sempre 1). */
@@ -46,10 +48,15 @@ export interface CardAuthorization {
   brand: string | null;
   /** Só os 4 últimos dígitos, já mascarados pelo provedor; qualquer outra coisa vira `null`. */
   cardLast4: string | null;
+  /** CNPJ da credenciadora que autorizou (grupo YA da nota, campo CNPJ). O provedor que não informa deixa o pagamento como não integrado na nota. */
+  acquirerCnpj?: string | null;
   /** Motivo da recusa em português (para a tela). */
   declineReason: string | null;
   confirmed: boolean;
 }
+
+/** O simulador nunca cobra de verdade: a nota não diz que foi integrado. */
+export const TEF_SIMULATOR_ID = 'simulador';
 
 export interface CardTerminalProvider {
   readonly id: string;
@@ -276,6 +283,7 @@ export function sanitizeAuthorization(raw: unknown, expectedAmountCents: number)
     authorizationCode,
     brand: brandOf(record.brand),
     cardLast4: optionalMatch(record.cardLast4, LAST4),
+    acquirerCnpj: typeof record.acquirerCnpj === 'string' ? normalizeCnpj(record.acquirerCnpj) : null,
     declineReason: status === 'negada' ? (declineReasonOf(record.declineReason) ?? 'Cobrança recusada pela maquininha.') : null,
     confirmed: record.confirmed === true,
   };

@@ -84,7 +84,8 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     if (!salesperson) throw new CommissionError('COMMISSION_SALESPERSON_NOT_FOUND');
     const rules = await directory.rules(scope, tx);
     const categoriesByItem = await directory.categoriesOf(scope, sale.items.map((item) => item.itemId), tx);
-    const drafts = computeCommissionEntries(sale, { salesperson, rules, categoriesByItem });
+    const taxes = await directory.saleTaxesOf(scope, sale, tx);
+    const drafts = computeCommissionEntries(sale, { salesperson, rules, categoriesByItem, ...(taxes ? { taxes } : {}) });
     if (drafts.length > 0) await repository.insertEntries(tx, scope, drafts, COMMISSION_SYSTEM_ACTOR);
   }
 

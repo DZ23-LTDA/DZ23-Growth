@@ -60,6 +60,10 @@ const vendedor: AccessProfileDto = {
   ],
   scopes: { bankAccountIds: "all", costCenterIds: "all" },
 };
+const contador: AccessProfileDto = {
+  id: "p-contador", name: "Contador", presetKey: "contador", isSystem: true, memberCount: 1,
+  grants: [{ resource: "fiscal_setup", actions: ["view", "edit"], ownOnly: false }], scopes: { bankAccountIds: "all", costCenterIds: "all" },
+};
 const caixaAntigo: AccessProfileDto = {
   id: "p-caixa", name: "Caixa antigo", presetKey: null, isSystem: false, memberCount: 1,
   grants: [{ resource: "pos", actions: ["view"], ownOnly: false }],
@@ -83,7 +87,7 @@ function renderPage() {
 
 beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
-  api.list.mockResolvedValue([dono, vendedor, caixaAntigo]);
+  api.list.mockResolvedValue([dono, vendedor, contador, caixaAntigo]);
   api.members.mockResolvedValue([
     { id: "u-ana", name: "Ana Souza", email: "ana@a.test", role: "Dono", status: "Ativo" },
     { id: "u-bruno", name: "Bruno Lima", email: "bruno@a.test", role: "Atendente", status: "Ativo" },
@@ -92,19 +96,22 @@ beforeEach(() => {
 });
 
 describe("seletor de perfil da pessoa: opção Dono (F1-FIX7)", () => {
-  it("administrador (não dono) não vê a opção Dono; vê os outros perfis", async () => {
+  it("administrador (não dono) não vê as opções Dono e Contador; vê os outros perfis", async () => {
     accessState.isOwner = false;
     renderPage();
     const select = await screen.findByLabelText("Perfil de Ana Souza");
     const options = within(select).getAllByRole("option").map((option) => option.textContent);
     expect(options).not.toContain("Dono");
+    expect(options).not.toContain("Contador");
+    expect(screen.getByText("Só um dono da empresa dá ou tira o perfil Contador.")).toBeInTheDocument();
     expect(options).toEqual(expect.arrayContaining(["Vendedor", "Caixa antigo"]));
   });
 
-  it("o dono vê a opção Dono", async () => {
+  it("o dono vê as opções Dono e Contador", async () => {
     accessState.isOwner = true;
     renderPage();
     const select = await screen.findByLabelText("Perfil de Ana Souza");
-    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toContain("Dono");
+    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(expect.arrayContaining(["Dono", "Contador"]));
+    expect(screen.queryByText(/dá ou tira o perfil Contador/u)).toBeNull();
   });
 });

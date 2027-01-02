@@ -16,12 +16,15 @@ import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models
 import { DZ23_FISCAL_DOCUMENT_FORMAT } from '../providers/translation/dz23-document.js';
 import { TAX_KINDS } from '../tax-rules/tax-rule.types.js';
 import { taxCalculationId, taxInputSha256 } from '../tax-engine/calculation.repository.js';
-import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel } from '../tax-engine/preview.service.js';
+import { FISCAL_ENGINE_VERSION } from '../tax-engine/calculation.types.js';
+import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel, returnCalculationDraftSchema } from '../tax-engine/preview.service.js';
+import { multiplyQuantity, sumCents } from '../../../../shared/src/money.js';
+import { composedUnitPrice } from '../price-composition/composition-input.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 
-import type { ItemTaxLineDetail } from '../tax-engine/calculation.types.js';
+import type { ComposedItemPrice, ItemTaxLineDetail } from '../tax-engine/calculation.types.js';
 import type { Dz23TaxLineDetail } from '../providers/translation/dz23-document.js';
-import type { FiscalPreview, FiscalPreviewService } from '../tax-engine/preview.service.js';
+import type { DocumentPrice, FiscalPreview, FiscalPreviewService } from '../tax-engine/preview.service.js';
 import type { TaxCalculationSnapshotInput } from '../tax-engine/calculation.repository.js';
 import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalOriginSnapshot } from './fiscal-document.types.js';
 
@@ -37,7 +40,7 @@ const defaultDraftOf = (origin: FiscalOriginSnapshot): unknown => (origin.payloa
 
 /** Snapshot do cálculo (C1): o insumo inteiro e o resultado; total = soma das linhas de todos os itens. */
 export function calculationSnapshotOf(preview: FiscalPreview, scope: { tenantId: string; companyId: string }, actorId: string): TaxCalculationSnapshotInput {
-  const discounts = new Map(preview.input.items.map((item) => [item.itemId, item.discountCents]));
+  const discounts = new Map(preview.input.items.map((item) => [item.itemId, item.composedPrice?.discountCents ?? item.discountCents]));
   const totalCents = preview.result.items.reduce((sum, item) => sum + item.taxes.reduce((lines, line) => lines + line.amountCents, 0), 0);
   return {
     tenantId: scope.tenantId,
@@ -70,7 +73,9 @@ export function calculationSnapshotOf(preview: FiscalPreview, scope: { tenantId:
  *  - `operacao.impostos`: a configuração da regra de operação (C2) para os grupos sem linha de imposto (CST/CSOSN sem ICMS,
  *    PIS/COFINS não tributados);
  *  - `itens[].reforma`: CST e cClassTrib do IBS/CBS que o motor usou (a do item ou, sem ela, a da regra de operação — a
- *    mesma escolha de `tax-engine/reform-extension.ts`; o CST é o prefixo de 3 dígitos da cClassTrib).
+ *    mesma escolha de `tax-engine/reform-extension.ts`; o CST é o prefixo de 3 dígitos da cClassTrib);
+ *  - R27: `totais.aPagarCents`, `itens[].totalItemCents`, `tributosExtintos` e `motorCalculo` só aparecem quando o motor os devolve; em
+ *    2026 o documento é o mesmo de sempre.
  */
 export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginSnapshot, companyId: string): Record<string, unknown> {
   const { input, result } = preview;
@@ -78,6 +83,8 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
     .filter((kind) => result.items.some((item) => item.taxes.some((line) => line.taxKind === kind)))
     .map((kind) => [kind, { baseCents: result.totals[kind].baseCents, valorCents: result.totals[kind].amountCents }]));
   const operation = input.operation;
+  // R27-B6: com o preço composto, frete e despesas da nota são a soma das linhas, já sem CBS e IBS.
+  const header = (pick: (parts: ComposedItemPrice) => number, agreed: number) => (input.items[0]?.composedPrice ? sumCents(input.items.map((item) => pick(item.composedPrice!))) : agreed);
   return {
     formato: FISCAL_PROVIDER_DOCUMENT_FORMAT,
     modelo: preview.model,
@@ -100,25 +107,37 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
         pisCofins: { cst: operation.pisCofins.cst },
         ibsCbs: { cst: operation.ibsCbs.cstIbsCbs, cClassTrib: operation.ibsCbs.cclasstrib },
       } },
-    cabecalho: { freteCents: input.header.freightCents, seguroCents: input.header.insuranceCents, outrasCents: input.header.otherCents,
-      descontoCents: input.header.discountCents, municipioIssIbge: input.header.serviceCityIbge ?? null },
+    cabecalho: { freteCents: header((item) => item.freightCents, input.header.freightCents), seguroCents: header((item) => item.insuranceCents, input.header.insuranceCents),
+      outrasCents: header((item) => item.otherCents, input.header.otherCents), descontoCents: header(() => 0, input.header.discountCents), municipioIssIbge: input.header.serviceCityIbge ?? null },
     itens: result.items.map((item) => {
       const source = input.items.find((entry) => entry.itemId === item.itemId)!;
-      const classification = source.cclasstrib ?? operation.ibsCbs.cclasstrib ?? null;
+      // R27-JAN: o MEI não informa IBSCBS (NT 2026.005) e original sem CBS e IBS não tem o que copiar (NT 2025.002, UB12-10, exceção 1).
+      const original = source.originalIbsCbs;
+      const withoutGroup = original !== undefined && (input.emitter.profile.crt === '4' || original?.lines.length === 0);
+      const classification = withoutGroup ? null : source.cclasstrib ?? operation.ibsCbs.cclasstrib ?? null;
+      const composed = source.composedPrice;
+      // Preço × quantidade não dá o valor da linha (preço composto ou parte de uma devolução): o unitário vai com casas decimais.
+      const exact = !composed && multiplyQuantity(source.unitCents, source.quantity) === item.grossCents;
+      const unit = exact ? { unitCents: source.unitCents } : composedUnitPrice(item.grossCents, source.quantity);
       return {
         itemId: item.itemId, descricao: source.description, ncm: source.ncm, cest: source.cest, origem: source.origin, nbs: source.nbs,
-        lc116: source.lc116, cclasstrib: source.cclasstrib, indOp: source.indOp, quantidade: source.quantity, valorUnitarioCents: source.unitCents,
-        valorBrutoCents: item.grossCents, descontoCents: source.discountCents, cfop: item.cfop,
+        lc116: source.lc116, cclasstrib: source.cclasstrib, indOp: source.indOp, quantidade: source.quantity, valorUnitarioCents: unit.unitCents,
+        ...(unit.unitDec === undefined ? {} : { valorUnitarioDec: unit.unitDec }), ...(composed && composed.adjusted.length > 0 ? { ajusteCentavo: [...composed.adjusted] } : {}),
+        valorBrutoCents: item.grossCents, descontoCents: composed?.discountCents ?? source.discountCents, cfop: item.cfop,
         rateio: { freteCents: item.allocated.freightCents, seguroCents: item.allocated.insuranceCents, outrasCents: item.allocated.otherCents,
           descontoCents: item.allocated.discountCents },
         impostos: item.taxes.map((line) => ({ tipo: line.taxKind, cst: line.cst, baseCents: line.baseCents, aliquotaPpm: line.ratePpm,
           valorCents: line.amountCents, informativo: line.informative, retido: line.withheld, regra: `${line.ruleId}@v${line.ruleVersion}`,
           ...(line.detail ? { detalhe: dz23TaxLineDetailOf(line.detail) } : {}) })),
         reforma: classification ? { cst: classification.slice(0, 3), cClassTrib: classification } : null,
+        ...(item.payableCents !== undefined ? { totalItemCents: item.payableCents } : {}),
       };
     }),
     totais: { produtosCents: result.totals.productsCents, documentoCents: result.totals.documentCents, retidoCents: result.totals.withheldCents,
-      liquidoEsperadoCents: result.totals.expectedNetCents, impostos: totals },
+      liquidoEsperadoCents: result.totals.expectedNetCents, impostos: totals,
+      ...(result.totals.payableCents !== undefined ? { aPagarCents: result.totals.payableCents } : {}) },
+    ...(result.endedTaxes ? { tributosExtintos: [...result.endedTaxes] } : {}),
+    ...(result.engineVersion !== FISCAL_ENGINE_VERSION ? { motorCalculo: result.engineVersion } : {}),
   };
 }
 
@@ -133,6 +152,13 @@ export function dz23TaxLineDetailOf(detail: ItemTaxLineDetail): Dz23TaxLineDetai
   if (detail.rateReductionPpm !== undefined) out.reducaoAliquotaPpm = detail.rateReductionPpm;
   if (detail.legalFrameworkCode !== undefined) out.cEnq = detail.legalFrameworkCode;
   return out;
+}
+
+/** Preço gravado da venda, do ciclo ou do caixa (o leitor da origem, no servidor, é quem põe). Devolução e emissão manual não têm. */
+export function originPriceOf(origin: Pick<FiscalOriginSnapshot, 'kind' | 'payload'>): { price?: DocumentPrice } {
+  if (origin.kind !== 'venda' && origin.kind !== 'contrato_ciclo' && origin.kind !== 'pdv') return {};
+  const price = (origin.payload.origin as { price?: DocumentPrice } | undefined)?.price;
+  return price ? { price } : {};
 }
 
 /** Compositor ligado à prévia da C5 (a mesma conta que a tela mostrou). */
@@ -151,19 +177,24 @@ export function createTaxFiscalDocumentComposer(preview: Pick<FiscalPreviewServi
           + 'regra de operação, destinatário (UF, município, contribuinte) e, por item, NCM ou serviço da LC 116. Abra a prévia, complete e emita de novo.',
           { origin: { kind: input.origin.kind, id: input.origin.id } });
       }
-      const parsed = fiscalCalculationDraftSchema.safeParse(raw);
+      // Só a devolução e a complementar, que o servidor monta, trazem CBS e IBS da nota original; de outra origem o campo é recusado.
+      const fromOriginal = input.origin.kind === 'devolucao' || input.origin.kind === 'complementar';
+      const parsed = (fromOriginal ? returnCalculationDraftSchema : fiscalCalculationDraftSchema).safeParse(raw);
       if (!parsed.success) {
         throw new FiscalPreviewError('TAX_CALCULATION_INPUT_INVALID', 'Os dados fiscais da operação de origem estão fora do formato. Abra a prévia de novo.',
           { issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })) });
       }
       const result = await preview.preview(input.scope, {
         establishmentId: input.establishmentId, model: input.type, purpose: input.purpose, factDate: input.origin.factDate, draft: parsed.data,
+        ...originPriceOf(input.origin),
       }, { knownAt: input.knownAt });
       return {
         previewHash: result.previewHash,
+        ...(result.composition ? { priceMode: result.composition.mode } : {}),
         calculation: calculationSnapshotOf(result, input.scope, input.actorId),
         totals: { documentCents: result.result.totals.documentCents, withheldCents: result.result.totals.withheldCents,
-          expectedNetCents: result.result.totals.expectedNetCents },
+          expectedNetCents: result.result.totals.expectedNetCents,
+          ...(result.result.totals.payableCents !== undefined ? { payableCents: result.result.totals.payableCents } : {}) },
         document: providerDocumentOf(result, input.origin, input.scope.companyId),
         cityIbge: result.input.emitter.cityIbge,
       };

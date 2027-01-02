@@ -230,14 +230,16 @@ export async function handleDeleteAccessProfile(request: FastifyRequest, depende
   return successResponse({ deleted: true as const, id }, request.id);
 }
 
-/** Dono efetivo, na mesma ordem do AccessService (papel do inquilino, perfil gravado, papel da empresa). */
+/** Perfil pronto efetivo, na mesma ordem do AccessService (papel do inquilino, perfil gravado, papel da empresa); perfil próprio = null. */
+function memberPresetKey(member: CompanyMemberAccess): string | null {
+  if (member.activeTenantRole && Object.hasOwn(TENANT_ROLE_PRESETS, member.activeTenantRole)) return TENANT_ROLE_PRESETS[member.activeTenantRole]!;
+  if (member.accessProfileId) return member.accessProfilePresetKey;
+  return presetKeyForMembershipRole(null, member.companyRole);
+}
+
+/** Dono efetivo: só com vínculo ativo. */
 export function memberIsOwner(member: CompanyMemberAccess): boolean {
-  if (member.status !== 'active') return false;
-  if (member.activeTenantRole && Object.hasOwn(TENANT_ROLE_PRESETS, member.activeTenantRole)) {
-    return TENANT_ROLE_PRESETS[member.activeTenantRole] === 'dono';
-  }
-  if (member.accessProfileId) return member.accessProfilePresetKey === 'dono';
-  return presetKeyForMembershipRole(null, member.companyRole) === 'dono';
+  return member.status === 'active' && memberPresetKey(member) === 'dono';
 }
 
 /** Quem recebe as permissões deste perfil: vínculo ativo que não é mandado pelo papel no grupo de empresas. */
@@ -278,6 +280,8 @@ export async function handleAssignMemberProfile(request: FastifyRequest, depende
   const profile = await dependencies.store.getProfile(scope, profileId);
   if (!profile) throw profileNotFound();
   const grantsOwner = profile.isSystem && profile.presetKey === 'dono';
+  // PEND-331: o Contador registra a decisão fiscal da empresa; quem dá e quem tira o perfil é o dono.
+  const grantsAccountant = profile.isSystem && profile.presetKey === 'contador';
   // F1-FIX4 item 2: dar a outro um perfil (pronto ou próprio) maior que o próprio acesso também é
   // escalada (dois gestores combinados se promoveriam). Só o dono atribui além do que tem. O perfil
   // "Dono" segue a regra própria abaixo (ACCESS_OWNER_REQUIRED).
@@ -302,6 +306,9 @@ export async function handleAssignMemberProfile(request: FastifyRequest, depende
     const targetIsOwner = memberIsOwner(target);
     if ((grantsOwner || targetIsOwner) && !access.isOwner) {
       throw new AccessProfileRouteError('ACCESS_OWNER_REQUIRED', 'Só um dono pode dar o perfil Dono ou mudar o perfil de outro dono.', 403);
+    }
+    if ((grantsAccountant || memberPresetKey(target) === 'contador') && !access.isOwner) {
+      throw new AccessProfileRouteError('ACCESS_ACCOUNTANT_OWNER_REQUIRED', 'Só um dono pode dar ou tirar o perfil Contador.', 403);
     }
     if (targetIsOwner && !grantsOwner && !members.some((member) => member.userId !== userId && memberIsOwner(member))) {
       throw new AccessProfileRouteError('LAST_OWNER', 'A empresa precisa de pelo menos um dono. Dê o perfil Dono a outra pessoa antes.', 409);

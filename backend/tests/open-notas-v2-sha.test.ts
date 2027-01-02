@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -12,8 +13,8 @@ import {
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
 
 /*
- * F4-D3b (REQ-F4-121, ONB-002): o DZ23 fixa o contrato v2. Enquanto o `open_notas_br` não publica o `/v2`, o sha256 do
- * `openapi.json` fica "AGUARDANDO_V2_PUBLICADO" e o teste do sha é pulado; o que roda sempre é a comparação com o
+ * F4-D3b (REQ-F4-121, ONB-002): o DZ23 fixa o contrato v2. R27-B0: o `/v2` está publicado e guardado no repositório, então o sha256 é conferido
+ * sempre, contra o arquivo guardado (e contra o do emissor, com OPEN_NOTAS_BR_OPENAPI_V2_PATH). Roda também a comparação com o
  * retrato do contrato (`fixtures/open-notas/contrato-v2.json`, tirado de `planos/open-notas-br-requisitos-dz23.md`):
  * rotas, modelos, estados e erros que o adaptador e o simulador usam têm de existir no contrato, e vice-versa.
  */
@@ -26,13 +27,14 @@ const openapiPath = process.env.OPEN_NOTAS_BR_OPENAPI_V2_PATH;
 const contractFile = process.env.OPEN_NOTAS_BR_REQUISITOS_PATH;
 
 describe('contrato v2 fixado', () => {
-  it.skipIf(!/^[0-9a-f]{64}$/u.test(pinned) || !openapiPath)('sha256 do openapi.json do /v2 publicado bate com o fixado (aguardando /v2 publicado)', () => {
+  it.skipIf(!/^[0-9a-f]{64}$/u.test(pinned) || !openapiPath)('sha256 do openapi.json do /v2 publicado do emissor bate com o fixado (opt-in)', () => {
     const bytes = readFileSync(openapiPath!);
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(pinned);
   });
 
-  it('enquanto o /v2 não existe, o arquivo do sha diz isso (nunca um sha inventado)', () => {
-    expect(pinned === 'AGUARDANDO_V2_PUBLICADO' || /^[0-9a-f]{64}$/u.test(pinned)).toBe(true);
+  it('o sha fixado é o do openapi.json guardado no repositório (nunca um sha inventado)', () => {
+    const guardado = gunzipSync(readFileSync(new URL('../scripts/simuladores/open-notas/contrato/openapi.json.gz', import.meta.url)));
+    expect(createHash('sha256').update(guardado).digest('hex')).toBe(pinned);
   });
 
   it.skipIf(!contractFile || !existsSync(contractFile))('o retrato do contrato é o do arquivo do plano (sha256 do .md; opt-in por OPEN_NOTAS_BR_REQUISITOS_PATH)', () => {
@@ -79,13 +81,14 @@ describe('o simulador 4680 atende todas as rotas do contrato', () => {
     const [method, template] = route.split(' ') as [string, string];
     const path = template
       .replace('{modelo}', 'nfe').replace('{referencia}', `ROTASV2${'0'.repeat(24)}1`).replace('{tipo}', 'cancelamento')
-      .replace('{sequencia}', '1').replace('{serie}', '1').replace('{chave}', '1'.repeat(44));
+      .replace('{sequencia}', '1').replace('{idempotencia}', 'ROTASV2').replace('{serie}', '1').replace('{chave}', '1'.repeat(44));
     const response = await fetch(`${simulator.url}${path}`, {
       method, headers: { 'x-api-key': apiKey, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}),
     });
     const body = response.headers.get('content-type')?.includes('json') ? await response.json() as Record<string, unknown> : {};
     expect(response.status).not.toBe(405);
-    if (response.status === 404) expect(body.codigo, route).toBe('DOCUMENTO_NAO_ENCONTRADO');
+    // R27-B0: recebidos têm código próprio no contrato publicado; o status do serviço o DZ23 não usa e o simulador não faz.
+    if (response.status === 404 && !route.endsWith('/status-servico')) expect(['DOCUMENTO_NAO_ENCONTRADO', 'DOCUMENTO_RECEBIDO_NAO_ENCONTRADO'], route).toContain(body.codigo);
   });
 
   it('modelo sem motor responde 501 MODELO_SEM_MOTOR em toda rota de modelo', async () => {

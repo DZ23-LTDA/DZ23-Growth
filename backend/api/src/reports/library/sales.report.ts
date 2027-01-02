@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { OFFLINE_NOTE } from '../../../../shared/src/report-metric-texts.js';
-import { assertSafeCents } from '../../../../shared/src/money.js';
+import { assertSafeCents, formatBRL } from '../../../../shared/src/money.js';
 import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { divideCentsNbr5891 } from '../../sales-reports/index.js';
@@ -9,13 +9,14 @@ import { salesListScope } from '../../sales/sales-access.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { SALES_METRICS } from '../catalog/metrics/vendas.metrics.js';
 import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
+import { periodKeyLabel } from './sales-channel.aggregates.js';
 import { postgresSalesChannelReader } from './sales-channel.reader.js';
 import { serviceSalesAggregates } from './sales-channel.services.js';
 
 import type { MetricLookup } from '../engine/index.js';
 import type { LibraryReport, ReconciliationLine, ReportColumn, ReportResult, ReportRunContext } from '../types.js';
 import type { PosChannelFacts, SalesChannelFacts } from './sales-channel.aggregates.js';
-import type { SalesChannelReader } from './sales-channel.reader.js';
+import type { PosQuoteMonth, SalesChannelReader } from './sales-channel.reader.js';
 import type { SalesReturnsFacts } from './sales-returns.reader.js';
 
 /*
@@ -93,7 +94,8 @@ const CHANNEL_LABEL: Readonly<Record<'vendas' | 'pdv', string>> = Object.freeze(
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Faturamento = vendas confirmadas pela data de emissão (não é receita da DRE nem dinheiro recebido).',
-  'Os impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
+  'CBS, IBS, IPI e ICMS-ST cobrados do cliente ficam fora do faturamento, dentro ou por fora do preço: a empresa só repassa. O total cobrado mostra o valor com eles. Venda sem essa separação fica pelo total.',
+  'Os outros impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
   'A venda do PDV também aparece em Vendas: aqui ela conta uma vez, no canal PDV; o canal Vendas exclui esses espelhos.',
   'Canal PDV pelo dia da venda no fuso da empresa (regra do relatório do caixa); canal Vendas pela data de emissão.',
   OFFLINE_NOTE,
@@ -104,7 +106,7 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Devolução conta no dia em que a nota de devolução foi lançada no financeiro (a mesma base da DRE por competência), mesmo quando a venda é de outro período; por isso uma linha pode ter só devolução.',
   'Só entra a devolução feita por nota de devolução de uma venda registrada aqui. Dinheiro devolvido sem nota, ou nota avulsa sem venda, não aparece.',
   'Venda cancelada e estorno do caixa já ficam fora do faturamento: não são descontados de novo como devolução.',
-  'Cancelar a nota de devolução não desfaz o lançamento dela no financeiro: ela continua descontada aqui e na DRE.',
+  'Nota de devolução cancelada deixa de descontar a partir do dia do cancelamento, pelo que foi desfeito no financeiro: o mês da devolução não muda. O que o cliente já tinha usado do crédito continua descontado e aparece nas pendências do financeiro.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
 export const RETURNS_CHECK_LABEL = 'Devoluções lançadas no financeiro × notas de devolução do período';
@@ -114,6 +116,11 @@ const SALES_OWN_LIMITATION = 'Parcial pelo seu acesso: no canal Vendas, só as v
 const POS_OWN_LIMITATION = 'Parcial pelo seu acesso: no canal PDV, só as vendas dos turnos que você abriu ("só os seus" do caixa).';
 const POS_UNIT_LIMITATION = 'Parcial pelo seu acesso: no canal PDV, só as vendas sem unidade de negócio e as das unidades que você vê.';
 const NO_CONSOLIDATED_CHECK = 'A conferência do consolidado com o relatório de vendas só aparece com a visão completa (sem "só os seus" e com todas as unidades).';
+
+/** Só nos meses em que o número mudou: quem baixou o relatório antes vai comparar. */
+export const posQuotesNotice = (months: readonly PosQuoteMonth[]): string => 'Vendas antigas nascidas de orçamento do caixa agora contam no canal Vendas. O faturamento passou a incluir '
+  + `${months.map(({ month, count, cents }) => `${formatBRL(cents)} em ${periodKeyLabel(month)} (${count} ${count === 1 ? 'venda' : 'vendas'})`).join('; ')}. `
+  + 'Ele pode aparecer maior do que em relatórios já baixados.';
 
 export interface SalesReportOptions {
   reader?: SalesChannelReader;
@@ -179,6 +186,8 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         pos: pos ? { ownerId: posOwner, businessUnitIds: posUnits, complete: ctx.businessUnitIds === null && !posOwnOnly } : null,
       })) ?? null;
 
+      const posQuotes = sales ? await reader.fromPosQuotes?.(ctx.tx, scope, { from: period.from, to: period.to }, salesOwner) ?? [] : [];
+
       // Linhas.
       const buckets = new Map<string, Bucket>();
       const bucket = (chave: string, rotulo: string, canal: SalesRowChannel, vendas: number, cents: number, returnedCents = 0) => {
@@ -217,6 +226,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       const anyChannel = sales !== null || pos !== null;
       const totalCents = anyChannel ? add(salesCents ?? 0, posCents ?? 0) : null;
       const totalCount = anyChannel ? (salesCount ?? 0) + (posCount ?? 0) : null;
+      const chargedCents = totalCents === null ? null : add(totalCents, add(sales?.taxesCents ?? 0, pos?.taxesCents ?? 0));
       const returnedCents = anyChannel ? add(returns?.salesCents ?? 0, returns?.posCents ?? 0) : null;
       const netCents = totalCents === null || returnedCents === null ? null : assertSafeCents(totalCents - returnedCents);
       const ticket = netCents !== null && totalCount !== null && totalCount > 0 ? divideCentsNbr5891(netCents, totalCount) : null;
@@ -224,14 +234,14 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       // Conferência.
       const reconciliation: ReconciliationLine[] = [];
       const fullView = !salesOwn && !posOwnOnly && posUnitsComplete;
-      if (sales && pos && fullView && totalCents !== null) {
+      if (sales && pos && fullView && chargedCents !== null) {
         const sourceCents = add(sales.allCents, await reader.posMirrorShiftCents(ctx.tx, scope, { from: period.from, to: period.to }));
         reconciliation.push({
           label: 'Faturamento consolidado × relatório de vendas (com as vendas do PDV espelhadas em Vendas)',
-          reportCents: totalCents,
+          reportCents: chargedCents,
           sourceCents,
-          differenceCents: assertSafeCents(totalCents - sourceCents),
-          source: 'Relatório de vendas: vendas confirmadas de Vendas, de todas as origens, no período; o espelho da venda do caixa conta no dia gravado na venda do caixa',
+          differenceCents: assertSafeCents(chargedCents - sourceCents),
+          source: 'Pelo total cobrado, com os impostos. Relatório de vendas: vendas confirmadas de Vendas, de todas as origens, no período; o espelho da venda do caixa conta no dia gravado na venda do caixa',
         });
       }
       if (pos) {
@@ -244,13 +254,13 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         });
       }
       if (sales) {
-        const source = assertSafeCents(sales.allCents - sales.mirrorCents);
+        const source = assertSafeCents(sales.allCents - sales.mirrorCents - (sales.taxesCents ?? 0));
         reconciliation.push({
           label: 'Canal Vendas × relatório de vendas menos as vendas do PDV espelhadas',
           reportCents: sales.cents,
           sourceCents: source,
           differenceCents: assertSafeCents(sales.cents - source),
-          source: 'Relatório de vendas (todas as origens) − vendas do PDV espelhadas, no período',
+          source: 'Relatório de vendas (todas as origens) − vendas do PDV espelhadas − impostos cobrados do cliente, no período',
         });
       }
       if (returns && returnedCents !== null) {
@@ -259,7 +269,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
           reportCents: returnedCents,
           sourceCents: returns.notesCents,
           differenceCents: assertSafeCents(returnedCents - returns.notesCents),
-          source: 'Notas de devolução autorizadas, pela data da nota: soma do valor das notas',
+          source: 'Notas de devolução autorizadas, pela data da nota: soma do valor das notas, sem os impostos que a venda separou',
         });
       }
 
@@ -284,6 +294,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         page: { page: filters.page, pageSize: filters.pageSize, total: allRows.length },
         totals: {
           faturamentoCents: totalCents,
+          totalCobradoCents: chargedCents,
           devolucoesCents: returnedCents,
           faturamentoLiquidoCents: netCents,
           vendas: totalCount,
@@ -298,6 +309,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         partial: (sales !== null && salesOwn) || (pos !== null && posOwnOnly) || posRestricted || posUnitCut,
         restricted: posRestricted ? ['canal_pdv'] : [],
         limitations,
+        notices: posQuotes.length > 0 ? [posQuotesNotice(posQuotes)] : [],
       }, lookup);
     },
   };

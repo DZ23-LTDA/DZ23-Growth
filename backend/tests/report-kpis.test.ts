@@ -1,16 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { GOODS_MARGIN_NOTE } from '../shared/src/report-metric-texts.js';
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
 import { INDICATORS_METRICS } from '../api/src/reports/catalog/metrics/indicadores.metrics.js';
 import { validateCatalog } from '../api/src/reports/catalog/validate-catalog.js';
 import { assertLibrary, metricLookupOf, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
+import { ReportExportService } from '../api/src/reports/export/export.service.js';
+import { InMemoryReportExportBackend } from '../api/src/reports/export/in-memory-export.repository.js';
 import {
-  KPI_KEYS, KPIS_REPORT_KEY, createKpisReport, hundredthsToDays, hundredthsToMilli, kpisAccess, kpisReport,
+  KPI_KEYS, KPIS_REPORT_KEY, createKpisReport, hundredthsToDays, hundredthsToMilli, kpiSourceFailure, kpisAccess, kpisReport,
 } from '../api/src/reports/library/kpis.report.js';
+
+import { textOfExport } from './helpers/report-export-text.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { DatabaseTransaction } from '../api/src/database/connection/client.js';
-import type { ReportReadExecutor } from '../api/src/reports/engine/index.js';
+import type { AnyLibraryReport, ReportReadExecutor } from '../api/src/reports/engine/index.js';
 import type { KpisReader, KpisReceivablesQuery, KpisSettlementsQuery } from '../api/src/reports/library/kpis.reader.js';
 import type { KpiRow, KpiSources } from '../api/src/reports/library/kpis.report.js';
 import type { Period } from '../api/src/reports/types.js';
@@ -54,21 +59,21 @@ const ESTOQUE_SEM_CUSTO = access([view('reports'), view('inventory'), view('sale
 
 const inScenario = (period: Period) => period.from === '2026-12-01';
 
-type Calls = Record<'sales' | 'cmv' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'bothSettlements' | 'units', number>;
+type Calls = Record<'sales' | 'cmv' | 'goods' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'bothSettlements' | 'units', number>;
 
 function scenario(overrides: Partial<{
   faturamentoCents: number; devolucoesCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
   units: string[]; turnover: { turns: string | null; coverageDays: string | null } | null; recurringCents: number;
   dueCents: number; overdueOpenCents: number; receivable: Array<{ days: number; valueCents: number }>; payable: Array<{ days: number; valueCents: number }>;
-  advanceCents: number;
+  advanceCents: number; goodsRevenueCents: number; goodsCostCents: number; uncostedCents: number; leftOutCostCents: number; missing: string[]; approximateKits: string[];
 }> = {}): { sources: KpiSources; calls: Calls; queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> } {
-  const calls: Calls = { sales: 0, cmv: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, bothSettlements: 0, units: 0 };
+  const calls: Calls = { sales: 0, cmv: 0, goods: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, bothSettlements: 0, units: 0 };
   const queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> = [];
   const o = {
     faturamentoCents: 62000, devolucoesCents: 0, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
     turnover: { turns: '0.28', coverageDays: '150.82' } as { turns: string | null; coverageDays: string | null } | null, recurringCents: 71333,
     dueCents: 100000, overdueOpenCents: 15000, receivable: [{ days: 10, valueCents: 30000 }, { days: 40, valueCents: 70000 }],
-    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, ...overrides,
+    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, goodsRevenueCents: 10000, goodsCostCents: 6000, uncostedCents: 0, leftOutCostCents: 0, missing: [] as string[], approximateKits: [] as string[], ...overrides,
   };
   const finance: KpisReader = {
     async receivables(_tx, query) {
@@ -101,6 +106,10 @@ function scenario(overrides: Partial<{
     async cmv(_ctx, period) {
       calls.cmv += 1;
       return { totals: { cmvCents: inScenario(period) ? o.cmvCents : 0 }, partial: false, restricted: [] };
+    },
+    async goods(_ctx, period) {
+      calls.goods += 1;
+      return inScenario(period) ? { revenueCents: o.goodsRevenueCents, costCents: o.goodsCostCents, uncostedCents: o.uncostedCents, leftOutCostCents: o.leftOutCostCents, missing: o.missing, approximateKits: o.approximateKits } : { revenueCents: 0, costCents: 0, uncostedCents: 0, leftOutCostCents: 0, missing: [], approximateKits: [] };
     },
     async contracts(_ctx, period) {
       calls.contracts += 1;
@@ -158,8 +167,57 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     expect(() => assertLibrary([report])).not.toThrow();
     expect(() => assertLibrary([report, kpisReport])).toThrow(/REPORT_LIBRARY_DUPLICATE/u);
     expect(validateCatalog(CATALOG)).toEqual([]);
-    expect(KPI_KEYS).toEqual(['ticket_medio', 'margem_bruta_gerencial_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
+    expect(KPI_KEYS).toEqual(['ticket_medio', 'margem_bruta_gerencial_bp', 'margem_mercadoria_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
       'contratos_receita_recorrente_mensal']);
+  });
+
+  it('PEND-218: item vendido sem custo lançado: a margem sai com o aviso de quantos itens e quais; sem nenhum, sem aviso', async () => {
+    const text = async (missing: string[]) => (await execute(scenario({ missing }).sources)).limitations.join(' ');
+    expect(await text(['Cadeira SINTETICA', 'Mesa SINTETICA'])).toContain('Margem da mercadoria: faltam custos de 2 itens. O que foi vendido deles sem custo lançado ficou fora da conta: Cadeira SINTETICA; Mesa SINTETICA.');
+    expect(await text(['Cadeira SINTETICA'])).toContain('Margem da mercadoria: falta o custo de 1 item.');
+    expect(await text(Array.from({ length: 52 }, (_, index) => `Item ${index + 1}`))).toMatch(/faltam custos de 52 itens.*Item 50; e mais 2\./u);
+    expect(await text([])).not.toMatch(/falta.* cust/u);
+    const none = await execute(scenario({ goodsRevenueCents: 0, goodsCostCents: 0, missing: ['Cadeira SINTETICA'] }).sources);
+    expect(rowOf(none.rows, 'margem_mercadoria_bp')).toMatchObject({ valorPontosBase: null, situacao: 'sem_base' });
+  });
+
+  it('PEND-330: com custo só em parte dos itens, a margem gerencial é a da parte com custo, e o aviso diz quanto da venda ficou de fora', async () => {
+    // 62000 de venda, 20000 sem custo: 42000 com custo de 3300 → 38700 ÷ 42000 = 92,14 %.
+    const result = await execute(scenario({ uncostedCents: 20000, missing: ['Cadeira SINTETICA'] }).sources);
+    expect(result.totals).toMatchObject({ margem_bruta_gerencial_bp: 9214, margem_mercadoria_bp: 4000, ticket_medio: 31000 });
+    expect(result.notices).toHaveLength(1);
+    expect(result.notices![0]!.replace(/\u00a0/gu, ' ')).toBe('Margens calculadas só com a parte da venda que tem custo. R$ 200,00 vendidos (32,26 % do faturamento líquido) ficaram de fora, porque falta o custo desses itens. A lista dos itens está nas limitações do relatório.');
+    // Tudo sem custo: sem base. Só a devolução de item sem custo: o que voltou também não desconta.
+    expect((await execute(scenario({ uncostedCents: 62000, missing: ['Cadeira SINTETICA'] }).sources)).totals.margem_bruta_gerencial_bp).toBeNull();
+    // Kit com um componente sem custo: o custo dos outros componentes (13,00) sai com a venda dele: (420,00 - 20,00) / 420,00.
+    expect((await execute(scenario({ uncostedCents: 20000, leftOutCostCents: 1300, missing: ['Cadeira SINTETICA'] }).sources)).totals.margem_bruta_gerencial_bp).toBe(9524);
+    expect((await execute(scenario({ uncostedCents: 20000, leftOutCostCents: 3300, missing: ['Cadeira SINTETICA'] }).sources)).totals.margem_bruta_gerencial_bp, 'nada com custo').toBeNull();
+    const back = await execute(scenario({ devolucoesCents: 12000, uncostedCents: -12000 }).sources);
+    expect(back.totals.margem_bruta_gerencial_bp).toBe(9468);
+    expect(back.notices!.join(' ')).toMatch(/Ficaram de fora R\$\s120,00 devolvidos de itens sem custo/u);
+    expect((await execute(scenario().sources)).notices).toBeUndefined();
+  });
+
+  it('PEND-330: kit do caixa vendido antes de a composição ser gravada: o aviso ao lado do número diz que a margem é aproximada e quais são os kits', async () => {
+    const notices = async (approximateKits: string[]) => (await execute(scenario({ approximateKits }).sources)).notices;
+    expect(await notices([])).toBeUndefined();
+    expect(await notices(['Kit Festa SINTETICO'])).toEqual(['Margem aproximada: o kit Kit Festa SINTETICO foi vendido no caixa antes de o sistema guardar a composição do kit na venda. Para ele, vale a composição de hoje.']);
+    expect((await notices(['Kit Festa SINTETICO', 'Kit Praia SINTETICO']))![0]).toMatch(/os kits Kit Festa SINTETICO; Kit Praia SINTETICO foram vendidos no caixa/u);
+  });
+
+  it.each(['csv', 'xlsx', 'pdf'])('PEND-330: o arquivo %s leva a margem da parte com custo e quanto da venda ficou de fora', async (format) => {
+    const service = new ReportExportService({
+      backend: new InMemoryReportExportBackend(), clock: () => NOW, metricLookup: LOOKUP,
+      reports: [createKpisReport({ sources: scenario({ uncostedCents: 20000, missing: ['Cadeira SINTETICA'] }).sources, metricLookup: LOOKUP }) as unknown as AnyLibraryReport],
+      storage: { putObject: async () => undefined, deleteObject: async () => undefined, createSignedDownloadUrl: async () => 'https://armazenamento.sintetico.test/' },
+      executor: { run: async (_input, work) => work({ tx: fakeTx, dataAsOf: AS_OF }) },
+    });
+    const scope = reportScopeOf({ tenantId: 'tenant-sintetico', companyId: 'empresa-a-sintetico', actorId: 'u-teste', access: OWNER, memberBusinessUnitIds: [], timeZone: 'America/Sao_Paulo', now: NOW });
+    const sink = { record: async () => undefined, recordInTransaction: async () => undefined };
+    const { file } = await service.exportNow({ scope, audit: { sink, request: { id: 'req-SINTETICO' } } }, { kind: 'biblioteca', reportKey: 'indicadores' }, { preset: 'personalizado', from: '2026-12-01', to: '2026-12-21' }, format);
+    const text = (await textOfExport[format]!(file.body)).replace(/\s+/gu, ' ');
+    expect(text).toMatch(/92[,.]14|0\.9214/u);
+    expect(text).toContain('R$ 200,00 vendidos (32,26 % do faturamento líquido) ficaram de fora');
   });
 
   it('ticket médio → 31000 (faturamento 62000 ÷ 2 vendas, do relatório de vendas da C5)', async () => {
@@ -183,6 +241,38 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     const none = await execute(scenario({ devolucoesCents: 62000 }).sources);
     expect(none.totals.margem_bruta_gerencial_bp).toBeNull();
     expect(rowOf(none.rows, 'margem_bruta_gerencial_bp').situacao).toBe('sem_base');
+  });
+
+  it('PEND-218: a margem da mercadoria sai ao lado da gerencial, que não muda: 10000 de mercadoria com custo 6000 → 40 %, mesmo com serviço na receita', async () => {
+    // A mesma empresa: 10000 de mercadoria (custo 6000) e 10000 de serviço. A gerencial soma o serviço e dá 70 %.
+    const result = await execute(scenario({ faturamentoCents: 20000, cmvCents: 6000 }).sources);
+    expect(result.totals).toMatchObject({ margem_bruta_gerencial_bp: 7000, margem_mercadoria_bp: 4000 });
+    expect(rowOf(result.rows, 'margem_mercadoria_bp')).toMatchObject({ rotulo: 'Margem da mercadoria', valorPontosBase: 4000, situacao: 'calculado', metricas: ['margem_mercadoria_bp', 'vendas_itens_faturamento', 'devolucoes_vendas', 'cmv'] });
+    expect(result.metricBases.margem_mercadoria_bp).toBe('composta');
+    expect(result.limitations).toContain(GOODS_MARGIN_NOTE);
+  });
+
+  it('PEND-218: só serviço, ou só devolução, não tem margem de mercadoria (sem base, nunca 0); custo maior que a venda fica negativo', async () => {
+    for (const goodsRevenueCents of [0, -500]) expect(rowOf((await execute(scenario({ goodsRevenueCents }).sources)).rows, 'margem_mercadoria_bp')).toMatchObject({ valorPontosBase: null, situacao: 'sem_base' });
+    expect((await execute(scenario({ goodsRevenueCents: 5000 }).sources)).totals.margem_mercadoria_bp).toBe(-2000);
+  });
+
+  it('PEND-218: segue o acesso da margem gerencial, e a fonte que a pessoa não vê nem é lida; fonte que falha não derruba as outras', async () => {
+    const hidden = scenario();
+    const financeiro = await execute(hidden.sources, {}, { access: FINANCEIRO });
+    expect(rowOf(financeiro.rows, 'margem_mercadoria_bp')).toMatchObject({ situacao: 'sem_acesso', fontesSemAcesso: ['inventory'] });
+    const partial = scenario({ units: [UNIT_1] });
+    expect(rowOf((await execute(partial.sources, {}, { access: GERENTE, units: [] })).rows, 'margem_mercadoria_bp').situacao).toBe('parcial_pelo_acesso');
+    expect([hidden.calls.goods, partial.calls.goods]).toEqual([0, 0]);
+    const report = vi.spyOn(kpiSourceFailure, 'report').mockImplementation(() => undefined);
+    const { sources } = scenario();
+    const failed = await execute({ ...sources, goods: async () => { throw new Error('SINTETICO'); } });
+    // PEND-330: sem saber o que ficou sem custo, a gerencial também não vale.
+    expect(failed.totals).toMatchObject({ margem_bruta_gerencial_bp: null, margem_mercadoria_bp: null, ticket_medio: 31000 });
+    expect(rowOf(failed.rows, 'margem_mercadoria_bp').situacao).toBe('indisponivel');
+    expect(failed.limitations.join(' ')).toMatch(/Margem indisponível: a soma por item falhou/u);
+    expect(report).toHaveBeenCalledTimes(1);
+    report.mockRestore();
   });
 
   it('inadimplência → 1500 bp (15000 em aberto vencido ÷ 100000 com vencimento no período), posição no fim do período', async () => {

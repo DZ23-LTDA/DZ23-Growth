@@ -24,6 +24,7 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   fiscal_document: ['fiscal'],
   fiscal_delivery_settings: ['fiscal_setup'],
   fiscal_batch_export: ['fiscal'],
+  fiscal_sale_note_marks: ['fiscal'], // PEND-226
   // F4-FIX-O18: título da F3 que a conferência da liquidação deixou para trás (o id é do título: notas fiscais E contas a receber).
   fiscal_settlement_link: ['fiscal', 'finance_receivables'],
   // Junção F5 onda 1: trilha dos depósitos (B1), das compras (C1: pedido, cotação e alçada) e dos terminais e do turno do

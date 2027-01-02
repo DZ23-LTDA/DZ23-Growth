@@ -21,7 +21,7 @@ import type { XmlHeader, XmlItem } from './xml-items.js';
  *   vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST − crédito recuperável pelo regime (CPC 16) — frete/seguro/outras do
  *   item quando o item traz, senão a parte do cabeçalho (o que o total da nota tem a mais que a soma dos itens), rateada pelo
  *   líquido. Σ custos = vNF − Σ créditos recuperáveis — exato, pelo maior resto.
- * - FIX-CUSTO-2027 (nota emitida de 01/01/2027 em diante): os impostos por fora que o regime não recupera somam ao custo do item depois
+ * - FIX-CUSTO-2027 (nota emitida desde o início da cobrança da CBS): os impostos por fora que o regime não recupera somam ao custo do item depois
  *   do rateio, então Σ custos = vNF + Σ impostos somados − Σ créditos de ICMS. A parte de cada item no valor devido ao fornecedor
  *   (`xmlItemPayables`) soma exatamente o vNFTot: é por ela que a devolução abate a conta.
  * - Item com mais de um lote (`rastro`) vira UMA linha por lote; produto, desconto, IPI, ST e custo do item são repartidos

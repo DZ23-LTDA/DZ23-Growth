@@ -224,10 +224,11 @@ describe('FIX-O16 (6): simulador do emissor', () => {
     expect(await declared(KEY_A)).toEqual({});
   });
 
-  it('documento com chave de 44 posições sem nenhuma UF do emitente (ide.cUF, enderEmit.cMun, ide.cMunFG) é recusado, não vira 52', async () => {
-    // MDF-e da fixture: sem ide.cMunFG e com o município SINTETICO 9900001 (fora da tabela do IBGE) no emitente; sem ide.cUF.
+  it('documento com o município do emitente fora da tabela do IBGE é recusado, a UF da chave não vira 52', async () => {
+    // R27-B0: o contrato exige o nome do município, que o DZ23 tira da tabela do IBGE; 9900001 não existe.
     const document = clone(documentoV2('mdfe', { cnpj: MATRIZ })) as Json;
     delete document.documento.ide.cUF;
+    document.emitente.enderEmit.cMun = '9900001';
     const ctx: ProviderContext = { tenantId: 't-o16', companyId: 'c-o16', establishmentId: 'e-o16', emitterCnpj: MATRIZ, environment: 'simulacao', credential: { apiKey: KEY_A, baseUrl: simulator.url } };
     const outcome = await new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url })
       .issue(ctx, { type: 'mdfe', reference: 'O16SEMUFSINT'.padEnd(32, 'X'), document })

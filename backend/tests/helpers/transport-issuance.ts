@@ -13,6 +13,7 @@ import {
 } from '../../api/src/fiscal/transport/index.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../../scripts/simuladores/open-notas-simulador.js';
 import { calculations, fakeQuota } from './fiscal-issuance-fakes.js';
+import { RNTRC_SINTETICO } from './open-notas-contrato.js';
 import { CNPJ_EMITENTE, COMPANY_A, TENANT, actor, syntheticTransportTax, transportBackend } from './transport-fixtures.js';
 
 import type { FiscalActorContext, FiscalAuditEventInput, FiscalProviderResolver } from '../../api/src/fiscal/issuance/index.js';
@@ -28,7 +29,8 @@ export async function startTransportSimulator(): Promise<OpenNotasSimulator> {
 export function simulatorContext(simulator: OpenNotasSimulator, establishmentId: string): ProviderContext {
   return {
     tenantId: TENANT, companyId: COMPANY_A, establishmentId, emitterCnpj: CNPJ_EMITENTE, environment: 'simulacao',
-    credential: { apiKey: SIM_API_KEY, baseUrl: simulator.url },
+    // R27-B0: o emissor exige o RNTRC no pedido; o do cadastro do estabelecimento vem na credencial da chamada.
+    credential: { apiKey: SIM_API_KEY, baseUrl: simulator.url, registrations: { rntrc: RNTRC_SINTETICO } },
   };
 }
 

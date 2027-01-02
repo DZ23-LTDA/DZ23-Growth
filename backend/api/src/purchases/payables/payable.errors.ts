@@ -35,7 +35,7 @@ export const PURCHASE_PAYABLE_ERRORS: Readonly<Record<PurchasePayableErrorCode, 
   // FIX-CUSTO-2027: nota de 2027 em diante sem o valor devido lido do XML — o valor da lista não tem CBS nem IBS e a conta ficaria menor.
   PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE: {
     status: 409,
-    message: 'Esta nota é de 2027 em diante e o valor com CBS e IBS ainda não foi lido do XML. Sem ele a conta a pagar ficaria menor que a cobrança. Baixe o XML completo em Notas fiscais › Recebidas e tente de novo.',
+    message: 'Esta nota já cobra CBS e IBS por fora, e o valor com eles ainda não foi lido do XML. Sem ele a conta a pagar ficaria menor que a cobrança. Baixe o XML completo em Notas fiscais › Recebidas e tente de novo.',
   },
   PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT: {
     status: 409,

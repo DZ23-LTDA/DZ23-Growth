@@ -32,6 +32,9 @@ import type { DatabaseTransaction } from '../../database/index.js';
 import type { TaxKind } from '../tax-rules/tax-rule.types.js';
 
 export const FISCAL_ENGINE_VERSION = 'fiscal-engine:v1';
+/** R27 (plano, 4.6): só quando o cálculo usa regra com efeito novo da Reforma ou soma CBS e IBS por fora. O resto continua v1, com o mesmo hash. */
+export const FISCAL_ENGINE_VERSION_REFORM = 'fiscal-engine:v2';
+export type FiscalEngineVersion = typeof FISCAL_ENGINE_VERSION | typeof FISCAL_ENGINE_VERSION_REFORM;
 export const FISCAL_CALCULATION_ID_INFO = 'dz23:fiscal-calc:v1';
 export const FISCAL_ROUNDING_RULE = MONEY_ROUNDING_RULE_VERSION;
 

@@ -38,6 +38,7 @@ export const pricingRouteAccess: RouteAccessFragment = {
     'GET /api/pricing/unit-price': deny([['sales', 'view'], ['products', 'view']], LISTS_READ),
     'GET /api/sales/rules': deny([['sales', 'view']], 'R-F6-73: só desconto máximo, validade padrão e rodapé do orçamento; sem a numeração.'),
     'GET /api/sales/settings': deny([['settings', 'edit']]),
+    'GET /api/sales/settings/price-tax': deny([['settings', 'edit']]),
     'PUT /api/sales/settings': deny([['settings', 'edit']]),
   },
 };

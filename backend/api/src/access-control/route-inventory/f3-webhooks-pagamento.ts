@@ -22,6 +22,9 @@ export const paymentWebhooksRouteAccess: RouteAccessFragment = {
     'GET /api/finance/unapplied-payments': deny([['finance_receivables', 'approve']], 'F3-E5: pagamentos sem título da empresa (dinheiro recebido que não virou baixa).'),
     'POST /api/finance/unapplied-payments/:id/resolve': deny([['finance_receivables', 'approve']],
       'F3-E5: resolve uma vez; "aplicar em outra parcela" dá a baixa com o escopo de conta e centro de custo de quem resolve (fora → 403 FINANCE_SCOPE_DENIED).'),
+    'GET /api/finance/payment-notices/stopped': deny([['finance_receivables', 'approve']], 'REQ-F3-020: avisos de pagamento da empresa que não viraram baixa.'),
+    'POST /api/finance/payment-notices/:chargeId/retry': deny([['finance_receivables', 'approve']],
+      'REQ-F3-020: pergunta de novo ao provedor; a baixa é uma por cobrança; o pedido fica na trilha.'),
     'POST /api/finance/pix/webhook': deny([['finance_setup', 'edit']], 'F3-E5: registra a URL do aviso no PSP Pix da empresa (token novo; o anterior é revogado depois que o PSP aceita).'),
   },
 };

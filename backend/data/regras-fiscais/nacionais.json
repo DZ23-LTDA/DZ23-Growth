@@ -15,7 +15,7 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2026-01-01",
-      "validTo": "2027-01-01",
+      "validTo": "2027-03-01",
       "source": {
         "act": "Lei nº 10.637, de 30 de dezembro de 2002 (texto compilado)",
         "url": "https://www.planalto.gov.br/ccivil_03/leis/2002/l10637compilado.htm",
@@ -27,7 +27,7 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Regra geral do PIS/Pasep não cumulativo para o regime lucro_real. Fim da vigência: LC 214/2025, art. 542, XVIII, a (revoga os arts. 1º a 5º-A da Lei 10.637 a partir de 01/01/2027; arquivo regras-fiscais/planalto-lc-214-2025/lcp214.htm)."
+      "notes": "Regra geral do PIS/Pasep não cumulativo para o regime lucro_real. Fim da vigência: LC 214/2025, art. 542, XVIII, a (revoga os arts. 1º a 5º-A da Lei 10.637 a partir de 01/01/2027; arquivo regras-fiscais/planalto-lc-214-2025/lcp214.htm). Prorrogada até 28/02/2027: a decisão do STF nas ADIs 8.053 e 8.071 manteve PIS e COFINS no regime de 31/12/2026 até essa data (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
     },
     {
       "id": "nacional.cofins.nao-cumulativa.lucro-real",
@@ -42,7 +42,7 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2026-01-01",
-      "validTo": "2027-01-01",
+      "validTo": "2027-03-01",
       "source": {
         "act": "Lei nº 10.833, de 29 de dezembro de 2003 (texto compilado)",
         "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm",
@@ -54,7 +54,7 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Regra geral da COFINS não cumulativa para o regime lucro_real. Fim da vigência: LC 214/2025, art. 542, XXI, a (revoga os arts. 1º a 16 da Lei 10.833 a partir de 01/01/2027)."
+      "notes": "Regra geral da COFINS não cumulativa para o regime lucro_real. Fim da vigência: LC 214/2025, art. 542, XXI, a (revoga os arts. 1º a 16 da Lei 10.833 a partir de 01/01/2027). Prorrogada até 28/02/2027: a decisão do STF nas ADIs 8.053 e 8.071 manteve PIS e COFINS no regime de 31/12/2026 até essa data (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
     },
     {
       "id": "nacional.cofins.cumulativa.lucro-presumido",
@@ -69,7 +69,7 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2026-01-01",
-      "validTo": "2027-01-01",
+      "validTo": "2027-03-01",
       "source": {
         "act": "Lei nº 9.718, de 27 de novembro de 1998 (texto compilado)",
         "url": "https://www.planalto.gov.br/ccivil_03/leis/l9718compilada.htm",
@@ -81,7 +81,7 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Regra geral da COFINS cumulativa para o regime lucro_presumido (os arts. 8º-A e 8º-B, de 4%, são casos específicos que ficam para regra da empresa). Fim da vigência: LC 214/2025, art. 542, X (revoga os arts. 2º a 8º-B da Lei 9.718 a partir de 01/01/2027)."
+      "notes": "Regra geral da COFINS cumulativa para o regime lucro_presumido (os arts. 8º-A e 8º-B, de 4%, são casos específicos que ficam para regra da empresa). Fim da vigência: LC 214/2025, art. 542, X (revoga os arts. 2º a 8º-B da Lei 9.718 a partir de 01/01/2027). Prorrogada até 28/02/2027: a decisão do STF nas ADIs 8.053 e 8.071 manteve PIS e COFINS no regime de 31/12/2026 até essa data (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
     },
     {
       "id": "nacional.pis.cumulativo.lucro-presumido",
@@ -96,7 +96,7 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2026-01-01",
-      "validTo": "2027-01-01",
+      "validTo": "2027-03-01",
       "source": {
         "act": "Lei nº 9.715, de 25 de novembro de 1998 (texto compilado)",
         "url": "https://www.planalto.gov.br/ccivil_03/leis/l9715.htm",
@@ -108,7 +108,7 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Regra geral do PIS/Pasep cumulativo para o regime lucro_presumido (F4-C3; PEND-49 resolvida pela K3). Fim da vigência: LC 214/2025, art. 542, IX, d (revoga os incisos I e II do caput do art. 8º da Lei 9.715 a partir de 01/01/2027; arquivo regras-fiscais/planalto-lc-214-2025/lcp214.htm)."
+      "notes": "Regra geral do PIS/Pasep cumulativo para o regime lucro_presumido (F4-C3; PEND-49 resolvida pela K3). Fim da vigência: LC 214/2025, art. 542, IX, d (revoga os incisos I e II do caput do art. 8º da Lei 9.715 a partir de 01/01/2027; arquivo regras-fiscais/planalto-lc-214-2025/lcp214.htm). Prorrogada até 28/02/2027: a decisão do STF nas ADIs 8.053 e 8.071 manteve PIS e COFINS no regime de 31/12/2026 até essa data (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
     },
     {
       "id": "nacional.icms.interestadual.geral",
@@ -3579,7 +3579,7 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2026-01-01",
-      "validTo": "2027-01-01",
+      "validTo": "2027-03-01",
       "source": {
         "act": "Lei nº 10.833, de 29 de dezembro de 2003 (texto compilado)",
         "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm",
@@ -3591,7 +3591,7 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Retenção na fonte (arts. 30 a 32): só quando a pessoa marca na prévia que o tomador retém (o DZ23 não adivinha a natureza do serviço). Dispensa de valor igual ou inferior a R$ 10,00 (art. 31, § 3º) e prestador do Simples sem retenção (art. 32, III) no motor (F4-C3). Fim junto com as regras do PIS deste catálogo (LC 214/2025, art. 542)."
+      "notes": "Retenção na fonte (arts. 30 a 32): só quando a pessoa marca na prévia que o tomador retém (o DZ23 não adivinha a natureza do serviço). Dispensa de valor igual ou inferior a R$ 10,00 (art. 31, § 3º) e prestador do Simples sem retenção (art. 32, III) no motor (F4-C3). Fim junto com as regras do PIS deste catálogo (LC 214/2025, art. 542). Prorrogada até 28/02/2027: a decisão do STF nas ADIs 8.053 e 8.071 manteve PIS e COFINS no regime de 31/12/2026 até essa data (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
     },
     {
       "id": "nacional.cofins-retida.lei-10833",
@@ -3606,7 +3606,7 @@
       "csosn": null,
       "cstIbsCbs": null,
       "validFrom": "2026-01-01",
-      "validTo": "2027-01-01",
+      "validTo": "2027-03-01",
       "source": {
         "act": "Lei nº 10.833, de 29 de dezembro de 2003 (texto compilado)",
         "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm",
@@ -3618,7 +3618,7 @@
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "Retenção na fonte (arts. 30 a 32): só quando a pessoa marca na prévia que o tomador retém (o DZ23 não adivinha a natureza do serviço). Dispensa de valor igual ou inferior a R$ 10,00 (art. 31, § 3º) e prestador do Simples sem retenção (art. 32, III) no motor (F4-C3). Fim junto com as regras da COFINS deste catálogo (LC 214/2025, art. 542)."
+      "notes": "Retenção na fonte (arts. 30 a 32): só quando a pessoa marca na prévia que o tomador retém (o DZ23 não adivinha a natureza do serviço). Dispensa de valor igual ou inferior a R$ 10,00 (art. 31, § 3º) e prestador do Simples sem retenção (art. 32, III) no motor (F4-C3). Fim junto com as regras da COFINS deste catálogo (LC 214/2025, art. 542). Prorrogada até 28/02/2027: a decisão do STF nas ADIs 8.053 e 8.071 manteve PIS e COFINS no regime de 31/12/2026 até essa data (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
     },
     {
       "id": "nacional.csll-retida.lei-10833",
@@ -3700,6 +3700,168 @@
       },
       "scenarios": [],
       "notes": "Retenção previdenciária, só quando a pessoa marca na prévia (serviço com cessão de mão de obra ou empreitada; a lista dos arts. 111 e 112 é conferida por quem contrata). Dispensa do art. 115, I depende do limite mínimo de recolhimento da RFB, que não está nas fontes: o motor só avisa (F4-C3)."
+    },
+    {
+      "id": "nacional.pis.extinto-desde-2027",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "pis",
+      "scope": { "kind": "nacional" },
+      "match": {},
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025: fim da contribuição para o PIS (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 542, I, II, IX, X e XVIII (revoga a partir de 1º/1/2027 as leis do PIS: LC 7/1970, Lei 9.715/1998, Lei 9.718/1998 e Lei 10.637/2002)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": ["efeito:tributo-extinto"],
+      "notes": "Sem linha, sem valor e sem CST para fato gerador desde 01/03/2027. Ainda não validada por contador. O fim, que a lei marca para 01/01/2027, foi adiado para 01/03/2027 pela decisão do STF nas ADIs 8.053 e 8.071 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
+    },
+    {
+      "id": "nacional.cofins.extinto-desde-2027",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cofins",
+      "scope": { "kind": "nacional" },
+      "match": {},
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025: fim da COFINS (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 542, III, X e XXI (revoga a partir de 1º/1/2027 as leis da COFINS: LC 70/1991, Lei 9.718/1998 e Lei 10.833/2003)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": ["efeito:tributo-extinto"],
+      "notes": "Sem linha, sem valor e sem CST para fato gerador desde 01/03/2027. Ainda não validada por contador. O fim, que a lei marca para 01/01/2027, foi adiado para 01/03/2027 pela decisão do STF nas ADIs 8.053 e 8.071 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
+    },
+    {
+      "id": "nacional.pis-retido.extinto-desde-2027",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "pis_retido",
+      "scope": { "kind": "nacional" },
+      "match": { "documentType": "nfse" },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025: fim da retenção do PIS na fonte (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 509 (nova redação dos arts. 30, 31 e 34 da Lei 10.833/2003: só a CSLL, de 1%, e o imposto sobre a renda) e art. 502 (art. 64 da Lei 9.430/1996), com efeitos desde 1º/1/2027 (art. 544, III)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": ["efeito:tributo-extinto"],
+      "notes": "Sem linha e sem valor para fato gerador desde 01/03/2027. A IN RFB 2.356/2026 (DOU de 16/12/2026, edição extra 236-C, arts. 5º e 6º) regula a retenção que fica: CSLL e imposto sobre a renda. Ainda não validada por contador. O fim, que a lei marca para 01/01/2027, foi adiado para 01/03/2027 pela decisão do STF nas ADIs 8.053 e 8.071 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
+    },
+    {
+      "id": "nacional.cofins-retida.extinta-desde-2027",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cofins_retido",
+      "scope": { "kind": "nacional" },
+      "match": { "documentType": "nfse" },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-03-01",
+      "validTo": null,
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025: fim da retenção da COFINS na fonte (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 509 (nova redação dos arts. 30, 31 e 34 da Lei 10.833/2003: só a CSLL, de 1%, e o imposto sobre a renda) e art. 502 (art. 64 da Lei 9.430/1996), com efeitos desde 1º/1/2027 (art. 544, III)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": ["efeito:tributo-extinto"],
+      "notes": "Sem linha e sem valor para fato gerador desde 01/03/2027. A IN RFB 2.356/2026 (DOU de 16/12/2026, edição extra 236-C, arts. 5º e 6º) regula a retenção que fica: CSLL e imposto sobre a renda. Ainda não validada por contador. O fim, que a lei marca para 01/01/2027, foi adiado para 01/03/2027 pela decisão do STF nas ADIs 8.053 e 8.071 (comunicado conjunto CGIBS e RFB de 23/12/2026, item 2)."
+    },
+    {
+      "id": "uf.pr.icms.base-com-cbs-ibs.2027-2032",
+      "documentFile": "regras-fiscais/sefa-pr-boletim-028-2026/boletim-028-2026.html",
+      "taxKind": "icms",
+      "scope": { "kind": "uf", "uf": "PR" },
+      "match": { "operationId": "base-do-icms:cbs-ibs" },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2033-01-01",
+      "source": {
+        "act": "Orientação oficial da Receita do PR: Boletim Informativo nº 028/2026 (cálculo do ICMS nas operações com IBS e CBS a partir de 2027)",
+        "url": "https://www.fazenda.pr.gov.br/",
+        "article": "item \"Deverá ser observado\" (IBS e CBS integram a base do ICMS de 2027 a 2032) e exemplo (base de 123,64 e ICMS de 14,84). O Estado só publica sem https: http://boletim.fazenda.pr.gov.br/boletins/item/2026/28",
+        "publishedOn": "2026-10-08",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "ead613ea4c1d1eee821e6e38d9e792b4dc125a2e1867d267328cb62a2118829f",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": ["efeito:cbs-ibs-na-base-do-icms", "fonte:orientacao-do-estado"],
+      "notes": "Regra sem alíquota: só responde se a CBS e o IBS entram na base do ICMS (R-27-15). É orientação oficial da Receita do PR, em boletim informativo que não cita lei nem decreto, e vale para o Regime Normal. Ela responde a venda nova; não barra a nota de venda já confirmada com a outra base, só avisa. O contador confirma antes do uso e diz qual é o ato legal. Ainda não validada por contador."
+    },
+    {
+      "id": "uf.sp.icms.base-com-cbs-ibs.desde-2027",
+      "documentFile": "regras-fiscais/sefaz-sp-rc-40123-2026/rc40123-2026.html",
+      "taxKind": "icms",
+      "scope": { "kind": "uf", "uf": "SP" },
+      "match": { "operationId": "base-do-icms:cbs-ibs" },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "Base do ICMS com CBS e IBS em São Paulo: só há respostas a consultas (RC 40123/2026 e 33083/2026), sem regra geral publicada",
+        "url": "https://legislacao.fazenda.sp.gov.br/Paginas/RC40123_2026.aspx",
+        "article": "RC 40123/2026, ementa, itens I e II",
+        "publishedOn": "2026-11-09",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1221b9d3dd449e03aa59795bbddb0fce48cde8f6e6cd7eb372bc90db8600c996",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "São Paulo respondeu a consultas dizendo que CBS e IBS entram na base do ICMS, mas a resposta vale para quem consultou e não traz a fórmula (R-27-15, PEND-150). O contador confirma e cadastra a regra da empresa."
     }
   ]
 }

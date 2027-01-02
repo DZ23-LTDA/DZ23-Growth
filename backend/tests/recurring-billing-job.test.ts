@@ -12,6 +12,7 @@ import {
   InMemoryBillingRuns,
   RecurringBillingJob,
 } from '../api/src/recurring-contracts/billing.job.js';
+import { InMemoryHandCharges } from '../api/src/recurring-contracts/hand-charge.js';
 import { inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -101,7 +102,7 @@ function setup(options: { index?: FakeIndexRates; lease?: BillingLease; notices?
     runs,
     parties,
     indexRates: () => index,
-    companies: { list: async () => [scope] },
+    handCharges: new InMemoryHandCharges(), companies: { list: async () => [scope] },
     lease: options.lease ?? alwaysLease,
     audit: async (event, transaction) => { events.push({ event, inTransaction: transaction !== undefined }); },
   });

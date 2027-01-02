@@ -14,6 +14,7 @@ import { voidFakeProvider, voidProtocol, voidRegistered, voidRejected, voidWitho
 import { authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, syntheticAccessKey } from './helpers/fiscal-issuance-fakes.js';
 import { asPreCutLegacy } from './helpers/fiscal-legacy-rows.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { NumberVoidActorContext, NumberVoidAuditEvent } from '../api/src/fiscal/events/void-numbers.index.js';
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
@@ -78,7 +79,7 @@ describeWithDatabase('F4-E3: inutilização de numeração no PostgreSQL', () =>
     const provider = voidFakeProvider();
     const providers = fakeResolver(provider);
     const composer = fakeComposer();
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(), providers, quota: fakeQuota(), clock,
     });
     const audits: NumberVoidAuditEvent[] = [];

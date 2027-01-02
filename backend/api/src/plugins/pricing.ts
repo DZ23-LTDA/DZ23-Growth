@@ -1,6 +1,9 @@
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
+import { postgresOriginDraftDependencies } from '../fiscal/origins/index.js';
+import { createPriceTaxGuide, postgresPriceTaxCounts } from '../fiscal/readiness/price-tax-guide.js';
+import { PostgresTaxRuleRepository, createTaxRuleResolver } from '../fiscal/tax-rules/index.js';
 import { PricingApiService, postgresPricingApiBackend } from '../pricing/pricing-api.service.js';
 import {
   handleCreateCommissionRule,
@@ -12,6 +15,7 @@ import {
   handleGetCommissionRule,
   handleGetPriceList,
   handleGetSalesRules,
+  handleGetPriceTaxGuide,
   handleGetSalesSettings,
   handleGetSalesperson,
   handleListCommissionRules,
@@ -27,6 +31,7 @@ import {
 } from '../routes/pricing/pricing.handlers.js';
 import { pricingRouteSchemas } from '../routes/pricing/pricing.schemas.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -44,6 +49,12 @@ export type PricingPluginDependencies = {
   today?: () => string;
 };
 
+function postgresPriceTaxGuide(app: FastifyInstance) {
+  const clock = { now: () => new Date() };
+  return createPriceTaxGuide({ headOffice: postgresOriginDraftDependencies(app.database, clock).headOffice, profileAt: postgresFiscalPreviewContext(app, clock).profileAt,
+    resolve: createTaxRuleResolver({ repository: new PostgresTaxRuleRepository(app.database), clock }).resolve, counts: postgresPriceTaxCounts(app.database), clock });
+}
+
 /**
  * F2-C3: API de preços, vendedores, regras de comissão e configurações de venda.
  *
@@ -56,6 +67,7 @@ export type PricingPluginDependencies = {
  *   GET|PATCH|DELETE   /api/commission-rules/:id        comissões: ver ("só os seus") | comissões: aprovar
  *   GET                /api/pricing/unit-price          vendas OU produtos: ver
  *   GET|PUT            /api/sales/settings              configurações: editar
+ *   GET                /api/sales/settings/price-tax    configurações: editar (R27-C6: exemplo e trava do preço sem imposto)
  *   GET                /api/sales/rules                 vendas: ver (só o que a venda e o PDF usam)
  *
  * Inventário de acesso: fragmento `f2-precos`. Junção: `app.ts` chama `registerPricingRoutes(app)`
@@ -65,7 +77,7 @@ export type PricingPluginDependencies = {
 export async function registerPricingRoutes(app: FastifyInstance, dependencies: PricingPluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresPricingApiBackend(app.database) as PricingApiBackend<unknown>);
   const routeDependencies: PricingRouteDependencies = {
-    service: new PricingApiService(backend),
+    service: new PricingApiService(backend, dependencies.backend ? {} : { priceTaxGuide: postgresPriceTaxGuide(app) }),
     audit: dependencies.audit ?? auditSinkOf(app),
     isActiveMember: dependencies.isActiveMember ?? (async (request, userId) => {
       const scope = resolveWorkspaceRecordScope(request.membershipContext);
@@ -106,5 +118,6 @@ export async function registerPricingRoutes(app: FastifyInstance, dependencies: 
   app.get('/api/pricing/unit-price', { schema: s.unitPrice, preValidation: a.readLists() }, async (request) => handleUnitPrice(request, d));
   app.get('/api/sales/settings', { schema: s.getSalesSettings, preValidation: a.settings('workspace:data:read') }, async (request) => handleGetSalesSettings(request, d));
   app.get('/api/sales/rules', { schema: s.getSalesRules, preValidation: a.readSalesRules() }, async (request) => handleGetSalesRules(request, d));
+  app.get('/api/sales/settings/price-tax', { schema: s.getPriceTaxGuide, preValidation: a.settings('workspace:data:read') }, async (request) => handleGetPriceTaxGuide(request, d));
   app.put('/api/sales/settings', { schema: s.updateSalesSettings, preValidation: a.settings('workspace:data:write') }, async (request) => handleUpdateSalesSettings(request, d));
 }

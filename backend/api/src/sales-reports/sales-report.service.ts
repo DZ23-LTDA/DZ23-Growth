@@ -1,3 +1,4 @@
+import { agreedCentsOf } from '../../../shared/src/price-installments.js';
 import { divideRoundHalfEven } from '../../../shared/src/rounding.js';
 import { decideAccess } from '../access-control/access-policy.js';
 
@@ -14,10 +15,12 @@ import type { SalesDocumentSummary, SalesListQuery, SalesListResult, SalesScope 
  * - Só venda `confirmada` entra; cancelada sai. Orçamento e pedido não são venda.
  * - Bruto = líquido + desconto do cabeçalho (itens já com o desconto da linha, + frete + outros);
  *   descontos = desconto do cabeçalho; líquido = total da venda. Assim bruto − descontos = líquido.
+ * - R27-B6: venda é o preço combinado. O que soma por fora (CBS, IBS, IPI, ICMS-ST) é cobrado e repassado: não entra no bruto, no líquido, no
+ *   ticket nem nos grupos; vem à parte em `taxesOnTopCents` (só quando há) e entra na conferência, porque o cliente deve o total com ele.
  * - Ticket médio = líquido ÷ quantidade, meio para cima (centavo inteiro).
  * - Recebíveis: soma das parcelas não canceladas das vendas do relatório (`statusForSale`). Em aberto
- *   = aberta/vencida, valor − recebido; recebido = o que já entrou. `differenceCents` = líquido −
- *   recebíveis e deve ser 0; diferente de 0 vai na resposta (a tela mostra o alerta), nunca some.
+ *   = aberta/vencida, valor − recebido; recebido = o que já entrou. `differenceCents` = líquido (com o
+ *   imposto por fora) − recebíveis e deve ser 0; diferente de 0 vai na resposta (a tela mostra o alerta), nunca some.
  * - "Só os seus" (vendedor): totais E grupos só com as vendas dele (`ownerIds`, filtrado no
  *   repositório, antes de somar). `groupBy=vendedor` mostra só a linha dele.
  * - Colunas de recebíveis só para quem vê TODOS os títulos a receber (`canSeeAllReceivables`); senão
@@ -79,6 +82,8 @@ export interface SalesReportTotals {
   discountCents: number;
   netCents: number;
   averageTicketCents: number;
+  /** Imposto somado por fora e cobrado do cliente nestas vendas; ausente quando não há. */
+  taxesOnTopCents?: number;
   receivableOpenCents: number | null;
   receivedCents: number | null;
 }
@@ -216,10 +221,13 @@ export class SalesReportService {
     let grossCents = 0;
     let discountCents = 0;
     let netCents = 0;
+    let taxesOnTopCents = 0;
     for (const sale of sales) {
-      netCents += sale.totals.totalCents;
+      const agreed = agreedCentsOf(sale.totals);
+      netCents += agreed;
+      taxesOnTopCents += sale.totals.totalCents - agreed;
       discountCents += sale.totals.discountCents;
-      grossCents += sale.totals.totalCents + sale.totals.discountCents;
+      grossCents += agreed + sale.totals.discountCents;
     }
 
     let receivableOpenCents: number | null = null;
@@ -249,14 +257,15 @@ export class SalesReportService {
         discountCents,
         netCents,
         averageTicketCents: divideCentsNbr5891(netCents, sales.length),
+        ...(taxesOnTopCents === 0 ? {} : { taxesOnTopCents }),
         receivableOpenCents,
         receivedCents,
       },
       groups: await this.groups(scope, query.groupBy, sales),
       reconciliation: {
-        salesNetCents: netCents,
+        salesNetCents: netCents + taxesOnTopCents,
         receivablesCents,
-        differenceCents: receivablesCents === null ? null : netCents - receivablesCents,
+        differenceCents: receivablesCents === null ? null : netCents + taxesOnTopCents - receivablesCents,
       },
       restricted: !viewer.canSeeReceivables,
       generatedAt: this.now().toISOString(),
@@ -309,10 +318,11 @@ export class SalesReportService {
       }
     } else {
       for (const sale of sales) {
-        if (groupBy === 'dia') add(sale.issueDate, sale.totals.totalCents, sale.issueDate, dayLabel(sale.issueDate));
-        else if (groupBy === 'mes') add(sale.issueDate.slice(0, 7), sale.totals.totalCents, sale.issueDate.slice(0, 7), monthLabel(sale.issueDate.slice(0, 7)));
-        else if (groupBy === 'vendedor') add(sale.salespersonId ?? NO_SALESPERSON_KEY, sale.totals.totalCents, '');
-        else add(sale.partyId, sale.totals.totalCents, '');
+        const agreed = agreedCentsOf(sale.totals);
+        if (groupBy === 'dia') add(sale.issueDate, agreed, sale.issueDate, dayLabel(sale.issueDate));
+        else if (groupBy === 'mes') add(sale.issueDate.slice(0, 7), agreed, sale.issueDate.slice(0, 7), monthLabel(sale.issueDate.slice(0, 7)));
+        else if (groupBy === 'vendedor') add(sale.salespersonId ?? NO_SALESPERSON_KEY, agreed, '');
+        else add(sale.partyId, agreed, '');
       }
     }
 

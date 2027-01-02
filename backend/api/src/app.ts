@@ -186,6 +186,10 @@ import { postgresServiceOrderBackend } from './service-orders/index.js';
 import { serviceOrderAcceptanceAnonymizer } from './service-orders/acceptance/party-anonymizer-link.js';
 import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
 import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
+import { registerFinancePeriodLockRoutes } from './plugins/finance-period-lock.js';
+import { registerFinanceCancelledReturnsRoutes } from './plugins/finance-cancelled-returns.js';
+import type { FinancePeriodLockPluginDependencies } from './plugins/finance-period-lock.js';
+import type { FinanceCancelledReturnsPluginDependencies } from './plugins/finance-cancelled-returns.js';
 import { registerFinanceSetupRoutes } from './plugins/finance-setup.js';
 import type { FinanceSetupPluginDependencies } from './plugins/finance-setup.js';
 import { registerBankingStatementPdfRoutes, registerBankingStatementsRoutes } from './plugins/banking-statements.js';
@@ -223,6 +227,7 @@ import { registerFiscalFileRoutes, type FiscalFilePluginDependencies } from './p
 import { registerFiscalPreviewRoutes, defaultFiscalPreviewService, type FiscalPreviewPluginDependencies } from './plugins/fiscal-preview.js';
 import { createTaxFiscalDocumentComposer, manualFiscalOriginReader, postgresFiscalIssuanceBackend } from './fiscal/issuance/index.js';
 import type { FiscalIssuanceBackend } from './fiscal/issuance/index.js';
+import { loadApproximateTaxes } from './fiscal/approximate-taxes/index.js';
 import { fiscalIssuanceRouting } from './fiscal/issuance/origin-routing.js';
 import { postgresFiscalBranchReader } from './fiscal/catalog/index.js';
 import { FiscalArchiveService, postgresFiscalArchiveBackend } from './fiscal/archive/index.js';
@@ -250,7 +255,7 @@ import { registerFiscalAutoIssueRoutes, type FiscalAutoIssuePluginDependencies }
 import { registerFiscalRulesRoutes, type FiscalRulesPluginDependencies } from './plugins/fiscal-rules.js';
 import { registerFiscalReceivedPayableRoutes, type FiscalReceivedPayablePluginDependencies } from './plugins/fiscal-received-payables.js';
 import { registerFiscalBellRoutes, type FiscalBellPluginDependencies } from './plugins/fiscal-bell.js';
-import { postgresFiscalFinanceContract, withSettlementEffects, type SettlementLinkService } from './fiscal/settlement/index.js';
+import { postgresCancelledReturnsBackend, postgresFiscalFinanceContract, withSettlementEffects, type CancelledReturnsBackend, type SettlementLinkService } from './fiscal/settlement/index.js';
 import { returnFinanceEffects, type FinanceReturnPort } from './fiscal/events/returns/index.js';
 import { postgresCertificateStore, withCertificateRemovalGuard, type CertificateStore } from './fiscal/certificates/index.js';
 import { postgresFiscalReturnBackend, withFiscalReturns } from './fiscal/events/returns/index.js';
@@ -437,7 +442,7 @@ export async function buildApp(
   fiscalRules: FiscalRulesPluginDependencies = {},
   // F4-F3 + F4-H4: conta a pagar da nota recebida, vínculo nota × liquidação e o contrato F3↔F4 (retenção na autorização, estorno no
   // cancelamento, devolução no financeiro). `contract: null` desliga o contrato (app de teste). Padrão: Postgres.
-  fiscalReceivedPayables: FiscalReceivedPayablePluginDependencies & { contract?: { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown> } | null } = {},
+  fiscalReceivedPayables: FiscalReceivedPayablePluginDependencies & { contract?: { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown>; cancellations?: CancelledReturnsBackend['cancellations'] } | null } = {},
   // F4-PEND-SRV (item 5): fontes do sino fiscal (vendas sem nota viva, alertas de manifestação). Padrão: Postgres.
   fiscalBell: FiscalBellPluginDependencies = {},
   // F4-M5: NFCom do ciclo do contrato (perfil por serviço, assinante e prévia). App de teste: em memória. Padrão: Postgres.
@@ -510,6 +515,10 @@ export async function buildApp(
   customerHealth: CustomerHealthPluginDependencies = {},
   // Conferência da assinatura em toda gravação. Padrão: a assinatura do banco. App de teste: assinatura em dia.
   licenseGate: LicenseGateDependencies = {},
+  // R27 DIN-1: trava do mês no financeiro. App de teste: em memória, sobre o razão dos títulos do teste. Padrão: Postgres.
+  financePeriodLock: FinancePeriodLockPluginDependencies = {},
+  // R27 DIN-1: notas de devolução canceladas que ainda pesam no financeiro. App de teste: sem notas. Padrão: Postgres, com o contrato F3↔F4.
+  financeCancelledReturns: Partial<FinanceCancelledReturnsPluginDependencies> = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), env.NODE_ENV); // em produção, chave fraca não sobe
@@ -696,6 +705,8 @@ export async function buildApp(
   await registerLegacyMigrationReportRoutes(app);
   // F3-B4: categorias, centros de custo, contas bancárias e configurações do financeiro.
   await registerFinanceSetupRoutes(app, financeSetup);
+  // R27 DIN-1: fechar e reabrir o mês no financeiro e pendências de fatos de mês fechado.
+  await registerFinancePeriodLockRoutes(app, financePeriodLock);
   // F3-B6: saldos por conta e fluxo de caixa diário/mensal (previsto × realizado), só do razão.
   await registerFinanceCashFlowRoutes(app, financeCashFlow);
   // F3-B7: DRE por competência e por caixa (lê só o razão) e modelos do DRE gerencial.
@@ -793,7 +804,9 @@ export async function buildApp(
   // F4-H1: leitores de venda, contrato e PDV e o rascunho por modelo (estabelecimento da A3 e regras da C2), lidos na
   // transação da emissão. As MESMAS peças servem à rota da D4 e às rotas da venda (mesmo previewHash).
   const salesFiscalSources = salesFiscal.sources ?? (postgresFiscalOriginSources(app.database) as unknown as FiscalOriginSources<unknown>);
-  const salesFiscalDrafts = salesFiscal.drafts ?? postgresOriginDraftDependencies(app.database, fiscalPreview.clock ?? { now: () => new Date() });
+  const salesFiscalDrafts = salesFiscal.drafts ?? postgresOriginDraftDependencies(app.database, fiscalPreview.clock ?? { now: () => new Date() },
+    loadApproximateTaxes(app.config.get('FISCAL_TRIBUTOS_APROXIMADOS_DIR'),
+      (file, reason) => app.log.error({ event: 'fiscal.tributos_aproximados_invalidos', file, reason }, 'tabela de tributos aproximados fora do formato')));
   // F4-M5/M6: NFCom e NFGas do ciclo do contrato — o MESMO motor (perfil, regras, tabelas) e o MESMO rascunho da H1 na prévia e na emissão.
   const utilityDeps = { drafts: salesFiscalDrafts, engine: fiscalTelecom.engine ?? defaultUtilityEngine(app, fiscalPreview.clock) };
   const fiscalRoutingParts = fiscalIssuanceRouting({
@@ -832,8 +845,13 @@ export async function buildApp(
         await recordAuditMaybeInForeignTransaction(sink, fiscalContractRequest, { ...event, actorKind: 'system', actorId: actor.actorId }, tx);
       },
       calculations: fiscalCalculationReader as unknown as Parameters<typeof postgresFiscalFinanceContract>[0]['calculations'],
-    }) as unknown as { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown> }
+    }) as unknown as { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown>; cancellations: CancelledReturnsBackend['cancellations'] }
     : fiscalReceivedPayables.contract;
+  // R27 DIN-1: a rotina das devoluções já canceladas usa as MESMAS peças do cancelamento.
+  const cancelledReturnsBackend = financeCancelledReturns.backend
+    ?? (fiscalContract?.cancellations ? postgresCancelledReturnsBackend(app.database, fiscalContract.cancellations as Parameters<typeof postgresCancelledReturnsBackend>[1]) as unknown as CancelledReturnsBackend : undefined);
+  // Com o contrato F3↔F4 desligado a devolução não mexe no financeiro: não há o que acertar e a rota não existe.
+  if (cancelledReturnsBackend) await registerFinanceCancelledReturnsRoutes(app, { ...financeCancelledReturns, backend: cancelledReturnsBackend });
   const fiscalAccountingFor = (calculations?: unknown) => {
     const recorder = fiscalDocuments.accounting
       ?? new FiscalAccountingRecorder({ calculations: readerOf(calculations) ?? fiscalCalculationReader, events: fiscalAccountingEvents });

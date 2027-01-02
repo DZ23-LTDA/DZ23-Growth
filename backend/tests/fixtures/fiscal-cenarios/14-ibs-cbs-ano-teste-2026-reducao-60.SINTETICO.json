@@ -129,9 +129,9 @@
           {
             "tipo": "pis",
             "cst": "01",
-            "base": 10000,
+            "base": 8200,
             "aliquotaPpm": 16500,
-            "valor": 165,
+            "valor": 135,
             "informativo": false,
             "retido": false,
             "regra": "nacional.pis.nao-cumulativo.lucro-real@v1"
@@ -139,9 +139,9 @@
           {
             "tipo": "cofins",
             "cst": "01",
-            "base": 10000,
+            "base": 8200,
             "aliquotaPpm": 76000,
-            "valor": 760,
+            "valor": 623,
             "informativo": false,
             "retido": false,
             "regra": "nacional.cofins.nao-cumulativa.lucro-real@v1"
@@ -149,9 +149,9 @@
           {
             "tipo": "cbs",
             "cst": "200",
-            "base": 7275,
+            "base": 7442,
             "aliquotaPpm": 3600,
-            "valor": 26,
+            "valor": 27,
             "informativo": true,
             "retido": false,
             "regra": "nacional.cbs.ano-teste-2026@v1"
@@ -159,7 +159,7 @@
           {
             "tipo": "ibs_uf",
             "cst": "200",
-            "base": 7275,
+            "base": 7442,
             "aliquotaPpm": 400,
             "valor": 3,
             "informativo": true,
@@ -169,7 +169,7 @@
           {
             "tipo": "ibs_mun",
             "cst": "200",
-            "base": 7275,
+            "base": 7442,
             "aliquotaPpm": 0,
             "valor": 0,
             "informativo": true,
@@ -186,9 +186,9 @@
       "liquidoEsperado": 10000,
       "impostos": {
         "icms": 1800,
-        "pis": 165,
-        "cofins": 760,
-        "cbs": 26,
+        "pis": 135,
+        "cofins": 623,
+        "cbs": 27,
         "ibs_uf": 3,
         "ibs_mun": 0
       }

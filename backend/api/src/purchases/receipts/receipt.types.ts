@@ -98,7 +98,7 @@ export interface ReceiptLine {
    * linha, ADR-0007 §2.3) e `unitPriceCents` é só a referência (vProd ÷ quantidade, meio-par) para a divergência de preço.
    */
   xmlItemNumber?: number | null;
-  /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha, só na entrada por XML de nota emitida de 01/01/2027 em diante. */
+  /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha, só na entrada por XML de nota emitida desde o início da cobrança da CBS. */
   reform?: ReceiptLineReform;
 }
 
@@ -152,7 +152,7 @@ export interface XmlReceiptDraft {
 }
 
 /**
- * FIX-F6-RISCO b (R-F6-46): o valor cobrado do recebimento feito à mão de 01/01/2027 em diante, em que a CBS e o IBS são cobrados por fora
+ * FIX-F6-RISCO b (R-F6-46): o valor cobrado do recebimento feito à mão desde o início da cobrança da CBS, em que a CBS e o IBS são cobrados por fora
  * e o custo digitado não os contém. Sem ele, a conta sai pelo custo e fica marcada como "não informado". Ausente = não se aplica.
  */
 export type ReceiptChargedAmount = { status: 'nao_informado'; message?: string } | { status: 'informado'; chargedCents?: number };

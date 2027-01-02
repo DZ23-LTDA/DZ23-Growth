@@ -76,6 +76,8 @@ function conflictText(conflict: OfflineConflict, zone: InstantZone): string {
       return "O cliente informado não existe mais nesta empresa: a venda entrou sem cliente (o dinheiro já tinha sido recebido).";
     case "fora_do_normal":
       return unusualText(conflict.reasons);
+    case "comprador_publico":
+      return `${conflict.message} A venda entrou porque o dinheiro já tinha sido recebido, mas a nota dela não sai assim. O que fazer: ${conflict.nextStep}`;
   }
 }
 

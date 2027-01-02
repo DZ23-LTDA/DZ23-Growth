@@ -79,6 +79,8 @@ export interface EffectiveAccess {
   profileId: string;
   profileName: string;
   isOwner: boolean;
+  /** Perfil pronto "Contador", sem mudança. Ausente = não é. */
+  isAccountant?: true;
   grants: AccessGrant[];
   scopes: AccessScopes;
 }

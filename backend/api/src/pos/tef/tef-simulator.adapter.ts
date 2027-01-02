@@ -1,4 +1,4 @@
-import { CardTerminalError, sanitizeAuthorization } from './card-terminal.port.js';
+import { CardTerminalError, TEF_SIMULATOR_ID, sanitizeAuthorization } from './card-terminal.port.js';
 import { TEF_SIMULATOR_DEFAULT_URL, isTefSimulatorUrl } from './tef-env.js';
 
 import type { CardAuthorization, CardAuthorizeInput, CardTerminalProvider } from './card-terminal.port.js';
@@ -81,7 +81,7 @@ function httpFailure(status: number): CardTerminalError {
 }
 
 export class TefSimulatorAdapter implements CardTerminalProvider {
-  readonly id = 'simulador';
+  readonly id = TEF_SIMULATOR_ID;
   readonly isSimulator = true;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;

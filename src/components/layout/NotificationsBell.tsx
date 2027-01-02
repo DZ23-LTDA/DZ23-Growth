@@ -11,6 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useStoppedNoticeAlerts } from "@/features/charges/useStoppedNoticeAlerts";
 import { useFiscalAlerts } from "@/features/fiscal/hooks";
 import { useOperationsAlerts } from "@/features/home/useOperationsAlerts";
 import { useReconciliationAlerts } from "@/features/reports/useReconciliationAlerts";
@@ -91,14 +92,15 @@ function FiscalAlertsMenu() {
 function OperationsAlertsMenu({ phase }: { phase: Phase }) {
   const fiscal = useFiscalAlerts({ enabled: true });
   const operations = useOperationsAlerts({ enabled: true });
+  const payments = useStoppedNoticeAlerts({ enabled: true });
   const reports = useScheduleAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
   const reconciliation = useReconciliationAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
-  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...reports.alerts, ...reconciliation.alerts]);
+  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...payments.alerts, ...reports.alerts, ...reconciliation.alerts]);
   const state: AlertsMenuState = {
     alerts,
-    loading: (fiscal.loading || operations.loading || reports.loading || reconciliation.loading) && alerts.length === 0,
-    failed: [...fiscal.failed, ...operations.failed, ...reports.failed, ...reconciliation.failed],
-    refetch: () => { fiscal.refetch(); operations.refetch(); reports.refetch(); reconciliation.refetch(); },
+    loading: (fiscal.loading || operations.loading || payments.loading || reports.loading || reconciliation.loading) && alerts.length === 0,
+    failed: [...fiscal.failed, ...operations.failed, ...payments.failed, ...reports.failed, ...reconciliation.failed],
+    refetch: () => { fiscal.refetch(); operations.refetch(); payments.refetch(); reports.refetch(); reconciliation.refetch(); },
   };
   return <AlertsMenu state={state} />;
 }

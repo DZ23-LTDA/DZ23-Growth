@@ -19,6 +19,7 @@ import type {
   CommissionPayout,
   CommissionPayoutLine,
   CommissionPayoutStatus,
+  CommissionSaleTaxes,
   CommissionScope,
 } from './commission.types.js';
 
@@ -189,6 +190,9 @@ export class InMemoryCommissionRepository implements CommissionRepository<InMemo
 
 /** Preços em memória (C1) + categorias informadas pelo teste. */
 export class InMemoryCommissionDirectory implements CommissionDirectory<InMemoryCommissionTransaction> {
+  /** R27 (D3): o que o teste quer que a venda tenha; sem isso, o preço combinado. */
+  saleTaxes: CommissionSaleTaxes | null = null;
+
   constructor(readonly pricing: InMemoryPricingRepository, readonly categories = new Map<string, string>()) {}
 
   salesperson(scope: CommissionScope, id: string): Promise<Salesperson | null> {
@@ -201,6 +205,10 @@ export class InMemoryCommissionDirectory implements CommissionDirectory<InMemory
 
   rules(scope: CommissionScope): Promise<CommissionRule[]> {
     return this.pricing.listCommissionRules(scope);
+  }
+
+  async saleTaxesOf(): Promise<CommissionSaleTaxes | null> {
+    return this.saleTaxes;
   }
 
   async categoriesOf(_scope: CommissionScope, itemIds: readonly string[]): Promise<Map<string, string>> {

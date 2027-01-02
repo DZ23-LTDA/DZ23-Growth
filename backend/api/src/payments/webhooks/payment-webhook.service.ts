@@ -7,7 +7,7 @@ import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { imputePayment } from '../../finance/ledger/settlement-imputation.js';
 import { ledgerProviderFeePort, providerFeeCents } from './provider-fee.js';
-import { isWebhookUuid } from './unapplied-payments.repository.js';
+import { isWebhookUuid, stoppedNoticeReason } from './unapplied-payments.repository.js';
 
 import type { AmountDue, FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { AccountingEventRecordResult } from '../../accounting-events/index.js';
@@ -27,6 +27,9 @@ import type {
   PaymentRecheckResolution,
   PaymentWebhookOwners,
   PaymentWebhookRepository,
+  RecheckFailureReason,
+  StoppedNoticeReason,
+  StoppedPaymentNotice,
   UnappliedListFilter,
   UnappliedPayment,
   UnappliedReason,
@@ -63,7 +66,7 @@ import type {
  *      `fin_unapplied_payments` (pendente, com trilha) para uma pessoa resolver. Trilha `charge.paid`,
  *      `charge.unapplied`, `charge.refunded`, ator `sistema:cobranca`, na mesma transação, que também fecha o
  *      evento (`finishInTransaction`). Falha → evento `falhou` e 500: o provedor repete e a repetição com o
- *      mesmo corpo é aceita.
+ *      mesmo corpo é aceita. REQ-F3-020: e a cobrança entra na fila de reconsulta, para a baixa não depender só do reenvio.
  *   6. `expired`/`cancelled` só mudam a cobrança se ela não estiver 'paga' (fora de ordem não desfaz o
  *      pagamento). `refunded` não estorna sozinho: cria a pendência "Estorne a baixa no Financeiro".
  *   7. Eventos `mandate.*` (E6) e `payment.*` (E8) seguem pelas portas `MandateEventsPort` e
@@ -86,6 +89,29 @@ export const PAYMENT_RECHECK_BATCH = 50;
 export function recheckDelayMs(attempts: number): number {
   return Math.min(6 * 3600_000, 15 * 60_000 * 2 ** Math.max(0, Math.min(attempts - 1, 10)));
 }
+/** REQ-F3-020: resultado de "Tentar de novo". */
+export interface NoticeRetryResult {
+  state: 'pago' | 'encerrado' | 'parado' | 'tentando';
+  reason: StoppedNoticeReason | null;
+}
+
+const NOTICE_STATE: Record<PaymentRecheckResolution, NoticeRetryResult['state']> = { paga: 'pago', encerrada: 'encerrado', prazo_esgotado: 'parado' };
+
+const EXPIRED_SUMMARY: Record<StoppedNoticeReason, string> = {
+  sem_resposta: 'Aviso de pagamento sem confirmação: o provedor não respondeu às reconsultas em 30 dias. Confira a cobrança no provedor.',
+  nao_confirmado: 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
+  sem_conta: 'Pagamento sem baixa há 30 dias: a empresa não tem conta bancária ativa para recebê-lo. Cadastre a conta e tente de novo em Cobranças.',
+  sem_credencial: 'Aviso de pagamento sem confirmação em 30 dias: a conexão com o provedor está desligada. Ligue em Integrações e tente de novo em Cobranças.',
+  falha: 'Aviso de pagamento sem baixa há 30 dias por falha no processamento. Tente de novo em Cobranças.',
+};
+
+function recheckFailureReason(error: unknown): RecheckFailureReason {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'PAYMENT_WEBHOOK_NO_ACCOUNT') return 'sem_conta';
+  if (code === 'PAYMENT_PROVIDER_NOT_CONFIGURED') return 'sem_credencial';
+  return error instanceof PaymentProviderError ? 'sem_resposta' : 'falha';
+}
+
 /** Token do caminho do webhook do Pix: 32 bytes em base64url. */
 export const PIX_HOOK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -176,6 +202,7 @@ export type PaymentWebhookErrorCode =
   | 'PAYMENT_PROVIDER_NOT_CONFIGURED'
   | 'PAYMENT_WEBHOOK_CHARGE_CONFLICT'
   | 'PAYMENT_WEBHOOK_NO_ACCOUNT'
+  | 'PAYMENT_NOTICE_NOT_FOUND'
   | 'UNAPPLIED_PAYMENT_NOT_FOUND'
   | 'UNAPPLIED_PAYMENT_ALREADY_RESOLVED'
   | 'UNAPPLIED_INSTALLMENT_REQUIRED'
@@ -193,6 +220,7 @@ const ERRORS: Record<PaymentWebhookErrorCode, { status: number; message: string 
   PAYMENT_PROVIDER_NOT_CONFIGURED: { status: 503, message: 'Pronto, aguardando credencial: este provedor de pagamento não está ligado neste ambiente.' },
   PAYMENT_WEBHOOK_CHARGE_CONFLICT: { status: 409, message: 'A cobrança mudou enquanto o aviso era processado. O provedor vai repetir o aviso.' },
   PAYMENT_WEBHOOK_NO_ACCOUNT: { status: 409, message: 'A empresa não tem conta bancária ativa para receber a baixa da cobrança. Cadastre uma conta em Financeiro > Contas.' },
+  PAYMENT_NOTICE_NOT_FOUND: { status: 404, message: 'Aviso de pagamento não encontrado nesta empresa. Atualize a lista.' },
   UNAPPLIED_PAYMENT_NOT_FOUND: { status: 404, message: 'Pagamento sem título não encontrado nesta empresa.' },
   UNAPPLIED_PAYMENT_ALREADY_RESOLVED: { status: 409, message: 'Este pagamento sem título já foi resolvido.' },
   UNAPPLIED_INSTALLMENT_REQUIRED: { status: 422, message: 'Escolha a parcela que vai receber este pagamento.' },
@@ -397,6 +425,12 @@ export class PaymentWebhookService<Tx = unknown> {
       const code = (error as { code?: unknown }).code;
       await this.deps.events.finish(context.key, event.eventId, 'falhou', typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'WEBHOOK_PROCESSING_FAILED')
         .catch(() => undefined);
+      if (event.type === 'charge.paid') {
+        await this.keepForRecheck(event, context).catch((failure: unknown) => {
+          this.deps.logger?.warn({ event: 'payment_webhook.recheck_enqueue_failed', provider: context.key, code: safeErrorCode(failure) },
+            'aviso de pagamento: não deu para guardar a reconsulta; fica o reenvio do provedor');
+        });
+      }
       throw error;
     }
   }
@@ -458,16 +492,26 @@ export class PaymentWebhookService<Tx = unknown> {
 
   /** F3-FIX4 (5.1): grava a reconsulta (cobrança 'criando'/'ativa' desta empresa) e fecha o aviso como `ignorado`. */
   private async scheduleRecheck(scope: FinanceScope, event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<'ignorado'> {
-    const at = this.now();
     return this.deps.transaction(scope, async (tx) => {
-      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (charge && (charge.status === 'criando' || charge.status === 'ativa')) {
-        await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
-          at: at.toISOString(), nextCheckAt: new Date(at.getTime() + PAYMENT_RECHECK_FIRST_DELAY_MS).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
-      }
+      await this.queueRecheck(tx, scope, event, context);
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'PAYMENT_NOT_CONFIRMED', scope);
       return 'ignorado' as const;
     });
+  }
+
+  /** Uma reconsulta por cobrança viva; encerrada ou paga não entra. */
+  private async queueRecheck(tx: Tx, scope: FinanceScope, event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<void> {
+    const at = this.now();
+    const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
+    if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa')) return;
+    await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
+      at: at.toISOString(), nextCheckAt: new Date(at.getTime() + PAYMENT_RECHECK_FIRST_DELAY_MS).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
+  }
+
+  /** REQ-F3-020: o aviso falhou ao ser aplicado; a rotina pergunta de novo ao provedor mesmo que ele não reenvie. */
+  private async keepForRecheck(event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<void> {
+    const scope = await this.chargeScope(event, context);
+    if (scope) await this.deps.transaction(scope, (tx) => this.queueRecheck(tx, scope, event, context));
   }
 
   /**
@@ -490,27 +534,70 @@ export class PaymentWebhookService<Tx = unknown> {
         report.failed += 1;
         const code = (error as { code?: unknown }).code;
         report.errors.push(typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'PAYMENT_RECHECK_FAILED');
-        // F3-FIX7b (1): o provedor falhando SEMPRE não pode deixar a reconsulta viva para sempre. Passado o prazo
-        // (30 dias do primeiro aviso) ela encerra como `prazo_esgotado` (estado final, com trilha), como quando o
-        // provedor responde "ativa" até o fim; antes do prazo, tenta de novo mais tarde.
-        const expired = now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS;
-        await this.deps.transaction(scope, async (tx) => {
-          if (expired) {
-            await this.expireRecheck(tx, scope, item, now, 'sem_resposta');
-            return;
-          }
-          await this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
-            attempts: item.attempts + 1, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
-          });
-        }).catch((failure: unknown) => {
-          // F3-FIX9 (6): a gravação falhou (o item segue na fila e volta na próxima rodada); fica o sinal no log, só com
-          // campos fixos (nunca id da cobrança, corpo ou mensagem do erro).
-          this.deps.logger?.warn({ event: 'payment_webhook.recheck_update_failed', step: expired ? 'expirar' : 'reagendar', code: safeErrorCode(failure) },
-            'reconsulta do pagamento: não deu para gravar o resultado da rodada');
-        });
+        await this.recheckFailed(scope, item, now, error);
       }
     }
     return report;
+  }
+
+  /**
+   * F3-FIX7b (1): o provedor falhando SEMPRE não pode deixar a reconsulta viva para sempre. Passado o prazo (30 dias do primeiro
+   * aviso) ela encerra como `prazo_esgotado` (com trilha), como quando o provedor responde "ativa" até o fim; antes do prazo, tenta
+   * de novo mais tarde. REQ-F3-020: o motivo fica gravado para quem acompanha os recebimentos.
+   */
+  private async recheckFailed(scope: FinanceScope, item: PaymentRecheck, now: Date, error: unknown): Promise<void> {
+    const expired = now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS;
+    const reason = recheckFailureReason(error);
+    await this.deps.transaction(scope, async (tx) => {
+      if (expired) {
+        await this.expireRecheck(tx, scope, item, now, reason);
+        return;
+      }
+      await this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
+        attempts: item.attempts + 1, lastProviderStatus: reason, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(),
+        actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
+      });
+    }).catch((failure: unknown) => {
+      // F3-FIX9 (6): a gravação falhou (o item segue na fila e volta na próxima rodada); fica o sinal no log, só com
+      // campos fixos (nunca id da cobrança, corpo ou mensagem do erro).
+      this.deps.logger?.warn({ event: 'payment_webhook.recheck_update_failed', step: expired ? 'expirar' : 'reagendar', code: safeErrorCode(failure) },
+        'reconsulta do pagamento: não deu para gravar o resultado da rodada');
+    });
+  }
+
+  async listStoppedNotices(scope: FinanceScope): Promise<StoppedPaymentNotice[]> {
+    return this.deps.transaction(scope, (tx) => this.deps.repository.listStoppedNotices(tx, scope));
+  }
+
+  /**
+   * REQ-F3-020/022: "Tentar de novo" de uma pessoa autorizada. Não reaplica o corpo do aviso nem lança valor: pergunta ao provedor a
+   * situação da cobrança, pelo mesmo caminho da rotina (a baixa é uma por cobrança, com clique duplo, rotina ou aviso atrasado junto).
+   * O pedido vai para a trilha antes da pergunta. Já resolvida → devolve a situação, sem perguntar de novo.
+   */
+  async retryStoppedNotice(actor: { actorId: string; audit(event: Omit<AuditEvent, 'scope'>, tx: Tx): Promise<void> }, scope: FinanceScope, chargeId: string): Promise<NoticeRetryResult> {
+    const now = this.now();
+    const item = await this.deps.transaction(scope, async (tx) => {
+      const row = await this.deps.repository.findRecheck(tx, scope, chargeId);
+      if (!row) throw new PaymentWebhookError('PAYMENT_NOTICE_NOT_FOUND');
+      if (row.resolution !== null && row.resolution !== 'prazo_esgotado') return null;
+      // Se este processo parar no meio, a rotina retoma daqui a 15 minutos.
+      await this.deps.repository.reopenRecheck(tx, scope, row.chargeId, { nextCheckAt: new Date(now.getTime() + recheckDelayMs(1)).toISOString(), actorId: actor.actorId });
+      await actor.audit({
+        action: 'charge.payment_recheck_retried', resource: 'charges', recordId: row.chargeId, summary: 'Pediu nova conferência do pagamento no provedor',
+        before: { state: row.resolution === null ? 'tentando' : 'parado', reason: stoppedNoticeReason(row.lastProviderStatus), attempts: row.attempts },
+      }, tx);
+      return row;
+    });
+    if (item) {
+      try {
+        await this.recheckOne(scope, item, now);
+      } catch (error) {
+        await this.recheckFailed(scope, item, now, error);
+      }
+    }
+    const after = await this.deps.transaction(scope, (tx) => this.deps.repository.findRecheck(tx, scope, chargeId));
+    const state = after?.resolution ? NOTICE_STATE[after.resolution] : 'tentando';
+    return { state, reason: state === 'parado' || state === 'tentando' ? stoppedNoticeReason(after?.lastProviderStatus ?? null) : null };
   }
 
   /**
@@ -522,9 +609,7 @@ export class PaymentWebhookService<Tx = unknown> {
       attempts: item.attempts + 1, actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
     await this.deps.audit(this.auditEvent(scope, {
       action: 'charge.payment_recheck_expired', resource: 'charges', recordId: item.chargeId,
-      summary: lastProviderStatus === 'sem_resposta'
-        ? 'Aviso de pagamento sem confirmação: o provedor não respondeu às reconsultas em 30 dias. Confira a cobrança no provedor.'
-        : 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
+      summary: EXPIRED_SUMMARY[stoppedNoticeReason(lastProviderStatus)],
       after: { attempts: item.attempts + 1, firstNoticeAt: item.firstNoticeAt, lastProviderStatus },
     }), tx);
   }
@@ -852,7 +937,7 @@ export class PaymentWebhookService<Tx = unknown> {
         const account = await this.deps.ledger.chargesAccount(tx, scope);
         if (!account) throw new PaymentWebhookError('PAYMENT_WEBHOOK_NO_ACCOUNT');
         const charge = await this.deps.repository.findCharge(tx, scope, { chargeId: row.chargeId });
-        const settled = await this.deps.ledger.settle(tx, scope, { actorId: actor.actorId, access: actor.access, via: 'cobranca' }, {
+        const settled = await this.deps.ledger.settle(tx, scope, { actorId: actor.actorId, access: actor.access, via: 'cobranca', lateFacts: 'data_aberta' }, {
           installmentId: installment.id, paidOn: row.paidOn, bankAccountId: account.accountId, method: charge ? METHOD_BY_KIND[charge.kind] ?? 'outro' : 'outro',
           principalCents: split.principalCents, fineCents: split.fineCents, interestCents: split.interestCents, discountCents: split.discountCents,
           source: 'cobranca', sourceRef: `sem-titulo:${row.id}`, idempotencyKey: `sem-titulo:${row.id}`,

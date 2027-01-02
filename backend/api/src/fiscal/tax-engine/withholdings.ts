@@ -10,16 +10,19 @@
  *   CSLL 1%, COFINS 3%, PIS 0,65% (art. 3º, §§ 3º e 4º) e o IR pela alíquota do Anexo I conforme a natureza (regra da
  *   empresa: o motor recusa a regra nacional do IR aqui); dispensa de valor INFERIOR a R$ 10,00 (art. 3º, § 6º, soma
  *   de IR e contribuições); Simples fora (art. 4º, XI).
+ * - Desde 01/01/2027 (LC 214, arts. 502, 509 e 544, III; IN RFB 2.356/2026) não há PIS nem COFINS a reter: ficam a CSLL e o IR. O fim está
+ *   nas regras do catálogo. A base da retenção quando a CBS e o IBS são cobrados é conferida em `calculate.ts`.
  * - IRRF de serviço profissional (Decreto 9.580/2018, art. 714): sem dispensa aplicada (a do art. 67 da Lei 9.430/1996 é
  *   para rendimento da declaração de ajuste da pessoa física).
- * - INSS na cessão de mão de obra (IN RFB 2.110/2022, art. 110): 11% do valor bruto. A dispensa do art. 115, I depende do
- *   "limite mínimo estabelecido pela RFB para recolhimento", que não está nas fontes: o motor só AVISA abaixo de R$ 10,00.
+ * - INSS na cessão de mão de obra (IN RFB 2.110/2022, art. 110): 11% do valor bruto. Dispensa quando os 11% da
+ *   nota são INFERIORES ao mínimo de recolhimento em documento de arrecadação (art. 115, I): R$ 10,00 (art. 238).
  *
  * Base de cada retenção: valor do serviço do item (bruto − desconto incondicional). Linhas por item (NBR 5891), dispensa
  * conferida no total da nota.
  */
 
 import { taxOf } from '../../../../shared/src/fiscal-math.js';
+import { RULE_EFFECT_TAGS } from './ibs-cbs.js';
 import { line, lookupRule, rateOf, refOf } from './rule-lookup.js';
 
 import type { TaxKind, TaxRuleMatch } from '../tax-rules/tax-rule.types.js';
@@ -46,13 +49,14 @@ export const WITHHOLDING_WAIVERS = Object.freeze({
     /** "valor inferior" */
     inclusive: false,
   }),
-  inss_aviso: Object.freeze({
+  inss: Object.freeze({
     act: 'Instrução Normativa RFB nº 2.110 (17 de outubro, multivigente)',
-    article: 'art. 115, I',
+    article: 'arts. 115, I, e 238',
     /** O mesmo arquivo oficial da regra nacional do INSS (`documentFile` dela no nacionais.json). */
     documentRuleId: 'nacional.inss.cessao-mao-de-obra',
     documentSha256: '9efd3fb4cd6254218c24822177382aee676e6024b680b3dc44d7648629752b07',
     limitCents: 1000,
+    /** "inferior" */
     inclusive: false,
   }),
 });
@@ -85,6 +89,11 @@ export async function computeWithholdings(resolve: BoundTaxRuleResolve, context:
       const rule = await lookupRule(resolve, { taxKind, factDate: context.factDate, knownAt: context.knownAt, match: item.match,
         jurisdiction: { uf: context.ufOrigin } }, log, { itemId: item.itemId });
       if (!rule) continue;
+      // PIS e COFINS retidos: extintos por regra com fonte e vigência (LC 214, art. 509). Sem linha e sem lacuna.
+      if (rule.ratePpm === null && rule.scenarios.includes(RULE_EFFECT_TAGS.ended)) {
+        log.use(refOf(rule));
+        continue;
+      }
       if (options.requireCompanyRule && rule.scope.kind === 'nacional') {
         log.gap('TAX_RULE_NOT_APPLICABLE', item.itemId, taxKind, `Item ${item.itemId}: ${options.requireCompanyRule}`, [`${rule.id}@v${rule.version}`]);
         continue;
@@ -126,11 +135,12 @@ export async function computeWithholdings(resolve: BoundTaxRuleResolve, context:
   if (withholding.inss) {
     const inss = await perItem('inss');
     const sum = total(inss);
-    if (inss.length > 0 && waived(sum, WITHHOLDING_WAIVERS.inss_aviso)) {
-      log.warnings.push(`INSS retido de ${brl(sum)}: abaixo de ${brl(WITHHOLDING_WAIVERS.inss_aviso.limitCents)} a IN RFB 2.110 (art. 115, I) pode dispensar a `
-        + 'retenção pelo limite mínimo de recolhimento da RFB, que não está nas fontes do DZ23. Confirme com o contador.');
+    if (inss.length > 0 && waived(sum, WITHHOLDING_WAIVERS.inss)) {
+      log.warnings.push(`Retenção de INSS de ${brl(sum)} dispensada (${WITHHOLDING_WAIVERS.inss.act.split(' (')[0]}, ${WITHHOLDING_WAIVERS.inss.article}): `
+        + `inferior a ${brl(WITHHOLDING_WAIVERS.inss.limitCents)}.`);
+    } else {
+      keep(inss);
     }
-    keep(inss);
   }
   return out;
 }

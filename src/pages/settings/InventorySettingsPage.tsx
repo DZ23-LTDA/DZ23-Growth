@@ -1,7 +1,10 @@
 import { PageHeader } from "@/components/ds/PageHeader";
 import { AccessGate } from "@/features/access/AccessGate";
+import { useAccess } from "@/features/access/useAccess";
 import { InventorySettingsForm } from "@/features/inventory/InventorySettingsForm";
 import { LocationsSettings } from "@/features/inventory/LocationsSettings";
+import { PendingSaleOutputs } from "@/features/inventory/PendingSaleOutputs";
+import { PendingSaleReturns } from "@/features/inventory/PendingSaleReturns";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
 /**
@@ -11,6 +14,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
  */
 export function InventorySettingsPage() {
   usePageTitle("Configurações › Estoque");
+  const { can } = useAccess();
   return (
     <div className="space-y-4">
       <PageHeader title="Configurações do estoque" description="Reserva no pedido de venda, alerta de validade, depósitos da empresa e de onde Vendas, Caixa e Ordens de serviço baixam o estoque." />
@@ -21,6 +25,7 @@ export function InventorySettingsPage() {
             <h2 id="estoque-depositos-titulo" className="text-lg font-semibold">Depósitos</h2>
             <LocationsSettings />
           </section>
+          {can("inventory", "approve") ? <><PendingSaleOutputs /><PendingSaleReturns /></> : null}
         </div>
       </AccessGate>
     </div>

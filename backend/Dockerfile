@@ -53,6 +53,10 @@ COPY --from=build /app/api/src/database/migration/scripts ./api/src/database/mig
 # F2-A5/FIX15: tabelas fiscais oficiais (NCM, CEST, NBS, cClassTrib) para a carga dentro do contêiner:
 # node dist/scripts/importar-tabelas-fiscais.js (lê /app/data/tabelas-fiscais; DATABASE_MIGRATION_URL).
 COPY --from=build /app/data/tabelas-fiscais ./data/tabelas-fiscais
+# Regras de imposto e os originais oficiais que a carga confere. O CMD carrega as regras antes de subir o programa: se a carga falha,
+# ele não sobe e a versão anterior continua no ar (docs/operacao/roteiro-regras-fiscais.md).
+COPY --from=build /app/data/regras-fiscais ./data/regras-fiscais
+COPY --from=build /app/data/originais ./data/originais
 COPY --from=build /app/api/src/plugins/internal-routes.ts ./api/src/plugins/internal-routes.ts
 COPY --from=build /app/api/src/routes/system.ts ./api/src/routes/system.ts
 EXPOSE 3333
@@ -65,4 +69,4 @@ USER node
 # in the container's own liveness probe. scripts.test.ts enforces this choice.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3333/api/health').then((response)=>{if(!response.ok)process.exit(1)}).catch(()=>process.exit(1))"]
-CMD ["sh", "-c", "node dist/api/src/database/migration/runner.js && DATABASE_URL=$DATABASE_MIGRATION_URL node dist/scripts/billing-plans-seed.js && unset DATABASE_MIGRATION_URL && exec node dist/api/src/main.js"]
+CMD ["sh", "-c", "node dist/api/src/database/migration/runner.js && DATABASE_URL=$DATABASE_MIGRATION_URL node dist/scripts/billing-plans-seed.js && node dist/scripts/importar-regras-fiscais.js && unset DATABASE_MIGRATION_URL && exec node dist/api/src/main.js"]

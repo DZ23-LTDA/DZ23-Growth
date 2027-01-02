@@ -23,6 +23,7 @@ import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { financeWorkerJobHealth, resetFinanceWorkerHealth } from '../api/src/scheduler/finance-worker.runtime.js';
 import { ReportsWorkerRuntime } from '../api/src/scheduler/reports-worker.runtime.js';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../api/src/scheduling/index.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -34,6 +35,8 @@ import type { LedgerSqlClient, StockMovementRequest } from '../api/src/inventory
 import type { RawTotals, ReportCheck, ReportsReconciliationReport, ReportsReconciliationRuntime } from '../api/src/reports/reconciliation/index.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+
+await awayFromMidnight();
 
 /*
  * F6-H1 no Postgres REAL (banco descartável, todas as migrações; leituras como dz23_app com RLS forçado): a rotina
@@ -333,7 +336,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
 
   it('os totais brutos são os do cenário, calculados à mão', async () => {
     // Venda 50000 + contrato 33000 + caixa 12000 e 3000; o espelho de 12000 e a cancelada não contam.
-    expect(await raw(A, 'vendas')).toEqual({ faturamentoCents: 98_000, vendas: 4, faturamentoVendasCents: 83_000, vendasVendas: 2, faturamentoPdvCents: 15_000, vendasPdv: 2, devolucoesCents: 0, faturamentoLiquidoCents: 98_000 });
+    expect(await raw(A, 'vendas')).toEqual({ faturamentoCents: 98_000, totalCobradoCents: 98_000, vendas: 4, faturamentoVendasCents: 83_000, vendasVendas: 2, faturamentoPdvCents: 15_000, vendasPdv: 2, devolucoesCents: 0, faturamentoLiquidoCents: 98_000 });
     expect(await raw(A, 'cmv')).toEqual({ saidasCents: 8_800, estornosCents: 5_500, cmvCents: 3_300 });
     expect(await raw(A, 'compras')).toEqual({ entradasCents: 50_000, devolvidoCents: 10_000, entradasLiquidasCents: 40_000, pedidosEmitidos: 1, valorPedidoCents: 50_000 });
     expect(await raw(A, 'contratos')).toEqual({ faturadoCents: 33_000, contratosAtivos: 1, contratosCancelados: 0 });

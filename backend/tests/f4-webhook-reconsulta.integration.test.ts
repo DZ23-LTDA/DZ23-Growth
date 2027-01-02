@@ -12,6 +12,7 @@ import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/c
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, outcome } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
 
@@ -56,7 +57,7 @@ describeWithDatabase('F4-D5: roteador na emissão v2 e aviso que só agenda reco
       establishments: { find: async (s, id) => (s.companyId === scope.companyId && id === scope.establishmentId ? { id, cnpj: '12345678000195', active: true } : null) },
       profiles: { current: async () => null },
     });
-    const service = new FiscalIssuanceService({
+    const service = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
       providers: router, quota: fakeQuota(), clock: { now: () => new Date() },
     });

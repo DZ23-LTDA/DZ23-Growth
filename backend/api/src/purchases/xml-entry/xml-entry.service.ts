@@ -13,12 +13,13 @@ import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js'
 import { readNfeItems } from './xml-items.js';
 import { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlItemReforms, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
 import { NO_ACQUISITION_CREDIT, acquisitionCreditRules } from '../../../../shared/src/acquisition-credits.js';
-import { issuedMonthOfAccessKey, reformCostRules, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { issuedMonthOfAccessKey, reformCostRules } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { noteAmountDue } from '../../fiscal/received/reform-xml.js';
 import { buildReformReviews } from './reform-review.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 import { XmlEntryConflict } from './xml-entry.repository.js';
+import { reformCharges } from '../../fiscal/tax-rules/index.js';
 
 import type { AcquisitionCreditPolicy, AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import type { NoteAmountDueSource, ReformCostRules } from '../../../../shared/src/acquisition-reform.js';
@@ -58,7 +59,7 @@ import type { XmlHeader, XmlItem } from './xml-items.js';
  * inexistente; pedido ou depósito fora do alcance → as respostas da C2 (404 / 422), iguais às do inexistente.
  * Acesso (A1): prévia e confirmação = `purchases.create` ("create … entrada por XML"); aceitar divergência = `approve`;
  * consultar a situação da nota = `view`. Custo só para quem vê custo (R-F5-08).
- * FIX-CUSTO-2027 (R-F6-35): a nota emitida de 01/01/2027 em diante (data escrita pelo emitente no `dhEmi`; sem ela, a gravada na nota e,
+ * FIX-CUSTO-2027 (R-F6-35): a nota emitida desde o início da cobrança da CBS (data escrita pelo emitente no `dhEmi`; sem ela, a gravada na nota e,
  * por último, o mês da chave de acesso)
  * traz CBS, IBS e Imposto Seletivo por fora: o custo segue o regime (`acquisition-reform.ts`), o crédito fica guardado "a confirmar",
  * a conta a pagar é o `vNFTot` (ou o calculado, avisado) e o que não dá para afirmar vai para a conferência da pessoa
@@ -268,7 +269,7 @@ type PreparedReform = {
 function prepareReform(document: ReceivedDocumentSnapshot, items: readonly XmlItem[], header: XmlHeader, facts: NfeReformFacts, now: Date): PreparedReform | null {
   const issuedOn = facts.issuedOn ?? document.issuedOn ?? (document.issuedAt ? businessDateOf(new Date(document.issuedAt), DEFAULT_BUSINESS_TIME_ZONE) : null)
     ?? issuedMonthOfAccessKey(document.accessKey) ?? businessDateOf(now, DEFAULT_BUSINESS_TIME_ZONE);
-  if (!usesReformCost(issuedOn)) return null;
+  if (!reformCharges(issuedOn)) return null;
   if (facts.invalidField !== null) throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: `${facts.invalidField}_fora_do_formato` });
   const due = noteAmountDue(facts, issuedOn);
   if (due === null || due.source === 'vnf') throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: 'vNF_ausente' });

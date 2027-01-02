@@ -39,6 +39,16 @@ export interface FiscalTimelineEvent {
   occurredAt: string;
 }
 
+/** F4-102: valor calculado pelo DZ23 × apurado pela autoridade (centavos), só quando diferem. */
+export interface AuthorityDivergence {
+  field: "vBC" | "vISSQN" | "vCBS" | "vIBSTot" | "vLiq" | "vTotNF";
+  dz23Cents: number;
+  authorityCents: number;
+  detectedAt: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+}
+
 /** A nota como o servidor devolve no detalhe (a da lista, com o que só o detalhe usa) e a linha do tempo. */
 export interface FiscalDocumentDetailData extends FiscalDocument {
   purpose: string;
@@ -53,10 +63,13 @@ export interface FiscalDocumentDetailData extends FiscalDocument {
   cancelledAt: string | null;
   /** Protocolo do evento de cancelamento homologado (só na nota cancelada). */
   cancellationProtocol?: string | null;
+  /** Cupom recusado por chegar atrasado à SEFAZ: o servidor diz o que fazer; `canReissue` = emitir de novo por aqui resolve. */
+  lateReceipt?: { canReissue: boolean; title: string; steps: string[]; sources: Array<{ label: string; url: string }> };
   recheck: { pendingSince: string | null; nextCheckAt: string | null; checkCount: number; alertAt: string | null; lastCheckedAt: string | null };
   /** F4-E5: não enviada que o emissor disse não ter recebido — emitir de novo reenvia ESTA nota (mesma referência e conteúdo). */
   sameReferenceResend?: boolean;
   timeline: FiscalTimelineEvent[];
+  authorityDivergences?: AuthorityDivergence[];
 }
 
 export interface CalculationSource {
@@ -199,7 +212,14 @@ export async function getFiscalDocumentDetail(id: string): Promise<FiscalDocumen
 }
 
 export async function getDocumentCalculation(id: string): Promise<DocumentCalculation> {
-  return unwrap<{ calculation: DocumentCalculation }>(await api.get(`${base(id)}/calculation`, { skipGlobalErrorHandler: true })).calculation;
+  const { calculation } = unwrap<{ calculation?: DocumentCalculation }>(await api.get(`${base(id)}/calculation`, { skipGlobalErrorHandler: true }));
+  if (!calculation) throw new Error("resposta sem o cálculo da nota");
+  return calculation;
+}
+
+/** F4-102: registra que a diferença foi conferida; não muda a nota nem o financeiro. */
+export async function reviewAuthorityValues(id: string): Promise<void> {
+  await api.post(`${base(id)}/authority-divergences/review`, {}, { skipGlobalErrorHandler: true });
 }
 
 export async function refreshFiscalDocument(id: string): Promise<FiscalDocument> {
@@ -267,6 +287,8 @@ export interface DetailErrorInfo {
   uncertain: boolean;
   /** FIX-O9 (a): o emissor recusou porque a remoção do certificado A1 foi pedida e não terminou (details.providerCode). */
   certificateRemovalPending: boolean;
+  /** A trava recusou a nota e o pedido ficou guardado como tarefa (details.taskId). */
+  heldTaskId: string | null;
 }
 
 const NETWORK_DOWN = "Sem conexão com o servidor. Confira a internet e tente de novo.";
@@ -274,7 +296,8 @@ const STALE_CODES = new Set(["FISCAL_CANCEL_PREVIEW_STALE", "FISCAL_CCE_PREVIEW_
 
 /** Texto para a pessoa: a mensagem do servidor quando existe; senão, uma frase curta com o que fazer. */
 export function detailErrorInfo(error: unknown, fallback = "Não foi possível concluir. Tente de novo em instantes."): DetailErrorInfo {
-  const failure = ApiError.from(error);
+  // Falha que não veio do servidor (resposta vazia, erro da própria tela): o texto dela é técnico.
+  const failure = error instanceof ApiError ? error : new ApiError({ code: "unknown", message: fallback, cause: error });
   const serverCode = typeof failure.details?.serverCode === "string" ? failure.details.serverCode : null;
   const status = failure.httpStatus ?? null;
   const network = failure.code === "network" || failure.code === "timeout" || status === 0;
@@ -287,5 +310,6 @@ export function detailErrorInfo(error: unknown, fallback = "Não foi possível c
     stale: serverCode !== null && STALE_CODES.has(serverCode),
     uncertain: network || (status !== null && status >= 500),
     certificateRemovalPending: failure.details?.providerCode === CERTIFICATE_REMOVAL_PENDING_CODE,
+    heldTaskId: serverCode === "FISCAL_RELEASE_BLOCKED" && typeof failure.details?.taskId === "string" ? failure.details.taskId : null,
   };
 }

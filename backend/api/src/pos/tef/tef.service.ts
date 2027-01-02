@@ -578,7 +578,7 @@ export class TefService<Tx = unknown> {
       });
       return this.write(tx, ctx, row, {
         ...base, status: 'aprovada', pendingOperation: null, nsu: authorization.nsu, authorizationCode: authorization.authorizationCode,
-        brand: authorization.brand, cardLast4: authorization.cardLast4, feePpm: fee?.ppm ?? null, feeCents: fee?.cents ?? null, nextCheckAt: null,
+        brand: authorization.brand, cardLast4: authorization.cardLast4, acquirerCnpj: authorization.acquirerCnpj ?? null, feePpm: fee?.ppm ?? null, feeCents: fee?.cents ?? null, nextCheckAt: null,
         uncertainSince: null, resolvedAt, ...(authorization.confirmed ? { confirmedAt: resolvedAt } : {}),
       }, 'pos.tef.aprovada', `Cobrança no cartão aprovada: ${brl(row.amountCents)}, ${authorization.brand ?? 'bandeira não informada'}, NSU ${authorization.nsu}`);
     }

@@ -50,6 +50,12 @@ export const CSOSN_BEHAVIOR: Readonly<Record<string, 'credito' | 'sem_credito' |
   '500': 'st_anterior',
 };
 
+/**
+ * R27-JAN: CSOSN 900 só na devolução do MEI (CRT 4), sem ICMS. NT 2024.001 v1.20: o CSOSN 102 não serve à devolução (N12a-90, rejeição
+ * 337) e o CFOP de finNFe 4 do MEI é um destes (I08-140, obs. 2, rejeição 327). Fora disso o DZ23 não calcula o 900.
+ */
+export const MEI_RETURN_CFOPS: readonly string[] = ['1202', '1553', '2202', '2553', '5202', '6202'];
+
 /** CST de ICMS monofásico de combustível (criados por NT depois do MOC 7.0; fora das fontes, PEND-48). */
 export const ICMS_MONOPHASE_CSTS: readonly string[] = ['02', '15', '53', '61'];
 

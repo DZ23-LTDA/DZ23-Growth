@@ -5,6 +5,7 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';
 import { PosError } from '../pos.errors.js';
 import { TefSaleLinkError } from '../tef/index.js';
+import { unsavedPosSale } from './legacy-sale.js';
 import {
   cancelPreviewHash,
   cashRefundOf,
@@ -16,10 +17,13 @@ import {
 } from './sale-totals.js';
 import { CARD_METHODS, SaleV2Error } from './sale-v2.types.js';
 
+import type { PublicBuyerRefusal } from '../../../../shared/src/public-buyer.js';
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { CardMethod, CardTransaction, CardTransactionRow, TefActorContext } from '../tef/index.js';
+import type { SaleTaxesOnTop } from '../../sales/sale-price.port.js';
+import type { PosSale } from '../pos.types.js';
 import type { CheckedPayments } from './sale-totals.js';
-import type { SaleV2Backend, SaleV2CatalogProduct, SaleV2ShiftRow, SaleV2Terminal, StoredSaleV2 } from './sale-v2.repository.js';
+import type { KitComposition, SaleV2Backend, SaleV2CatalogProduct, SaleV2ShiftRow, SaleV2Terminal, StoredSaleV2 } from './sale-v2.repository.js';
 import type {
   PosSaleV2,
   PosSaleV2CancelPreview,
@@ -75,6 +79,13 @@ export interface SaleV2ServiceOptions {
     completeSaleCancellation(ctx: TefActorContext, id: string): Promise<CardTransaction>;
   } | null;
   now?: () => Date;
+  /**
+   * R27: a CBS e o IBS que estão dentro do preço, calculados pela conta única ANTES da transação da venda. Nunca lança nem segura o caixa: sem
+   * resposta a tempo, `null`, e a sincronização com Vendas acerta o título depois.
+   */
+  taxes?: (ctx: SaleV2ActorContext, sale: PosSale) => Promise<SaleTaxesOnTop | null>;
+  /** R27: dá para vender hoje a este cliente (id do cadastro)? `null` = dá. Só responde da Reforma em diante. */
+  buyerRefusal?: (scope: SaleV2Scope, partyId: string) => Promise<PublicBuyerRefusal | null>;
   /** Janela antes da 1ª consulta do desfazimento (padrão: a da D4, 2 min). */
   tefCheckDelayMs?: number;
   /** FIX-F5-O4b (M1): teto da leitura completa da rota antiga (`listAll`); padrão `LIST_ALL_MAX`. */
@@ -93,6 +104,7 @@ interface PreparedSale {
   totals: ReturnType<typeof computeSaleTotals>;
   payments: CheckedPayments;
   lines: Array<{ item: PosSaleV2ItemInput; product: SaleV2CatalogProduct; priceDivergenceCents: number | null }>;
+  components: ReadonlyMap<string, NonNullable<KitComposition>>;
   physical: Array<{ productId: string; lotId: string | null; qtyMilli: number }>;
   roundedToZero: RoundedToZeroComponent[];
   inventoryKey: string;
@@ -177,6 +189,7 @@ export class SaleV2Service<Tx = unknown> {
 
   async preview(ctx: SaleV2ActorContext, input: Omit<PosSaleV2Input, 'payments' | 'changeCents' | 'deviceId' | 'clientSaleId'>): Promise<PosSaleV2Preview> {
     const totals = computeSaleTotals(input.items, input.discountCents);
+    await this.assertBuyer(ctx.scope, input.clientId);
     return this.run(ctx.scope, async (tx) => {
       const { terminal, shift } = await this.readTerminalAndShift(tx, ctx, input.terminalId, input.shiftId, 'none');
       await this.assertDiscountLimit(tx, ctx, input);
@@ -211,7 +224,10 @@ export class SaleV2Service<Tx = unknown> {
     const legacy = options.legacy === true;
     const prepared = await this.prepare(ctx, input, options);
     if ('replay' in prepared) return { ...this.view(prepared.replay), replayed: true };
-    const result = await this.run(ctx.scope, (tx) => this.finalizeIn(tx, ctx, input, prepared, legacy));
+    // Venda sem internet já aconteceu e cartão da maquininha já foi cobrado: não há o que evitar aqui, e a nota confere o comprador de novo.
+    if (!input.offline && prepared.payments.payments.every((payment) => payment.tefTransactionId === null)) await this.assertBuyer(ctx.scope, input.clientId);
+    const taxes = await this.options.taxes?.(ctx, unsavedPosSale(prepared, { clientId: normalizedClientId(input.clientId), vendor: input.vendor, createdAt: this.now().toISOString() })) ?? null;
+    const result = await this.run(ctx.scope, (tx) => this.finalizeIn(tx, ctx, input, prepared, legacy, taxes));
     if (!result.replayed) await this.afterFinalize(ctx, prepared);
     return { ...this.view(result.sale), replayed: result.replayed };
   }
@@ -299,14 +315,15 @@ export class SaleV2Service<Tx = unknown> {
       const unit = shift.businessUnitId ?? undefined;
       return {
         key, fingerprint, saleId, shift, terminal, totals, payments,
-        lines: catalog.lines, physical: catalog.physical, roundedToZero: catalog.roundedToZero(saleId),
+        lines: catalog.lines, components: catalog.components, physical: catalog.physical, roundedToZero: catalog.roundedToZero(saleId),
         inventoryKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'inventory' }),
         financeKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'finance' }),
       };
     });
   }
 
-  private async finalizeIn(tx: Tx, ctx: SaleV2ActorContext, input: PosSaleV2Input, prepared: PreparedSale, legacy: boolean): Promise<{ sale: StoredSaleV2; replayed: boolean }> {
+  private async finalizeIn(tx: Tx, ctx: SaleV2ActorContext, input: PosSaleV2Input, prepared: PreparedSale, legacy: boolean,
+    taxes: SaleTaxesOnTop | null): Promise<{ sale: StoredSaleV2; replayed: boolean }> {
     const { repository, effects } = this.backend;
     const scope = ctx.scope;
     // T1 — reivindicação da chave.
@@ -363,6 +380,7 @@ export class SaleV2Service<Tx = unknown> {
         return {
           productId: item.productId.toLowerCase(), name: product.name, qtyMilli: item.qtyMilli, unitPriceCents: item.unitPriceCents, discountCents: item.discountCents,
           lotId: item.lotId ? item.lotId.toLowerCase() : product.type === 'produto' ? single : null, priceDivergenceCents, stockPending: false,
+          kitComponents: product.type === 'kit' ? prepared.components.get(product.id) ?? null : null,
         };
       }),
       payments: prepared.payments.payments.map((payment) => ({ method: payment.method, amountCents: payment.amountCents, installments: payment.installments })),
@@ -378,7 +396,7 @@ export class SaleV2Service<Tx = unknown> {
     await effects.recordFinance(tx, {
       scope, businessUnitId: saleUnit, saleId: prepared.saleId, effectKey: prepared.financeKey,
       payments: prepared.payments.net.map((payment) => ({ method: payment.method, amount: reais(payment.amountCents), ...(payment.installments ? { installments: payment.installments } : {}) })),
-      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: normalizedClientId(trimmed(input.clientId, 160, 'Cliente')),
+      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: normalizedClientId(trimmed(input.clientId, 160, 'Cliente')), taxes,
     });
     for (const row of tefRows) await effects.linkTef(tx, scope, row, prepared.saleId, ctx.actorId);
     await repository.insertOutbox(tx, scope, [
@@ -634,6 +652,14 @@ export class SaleV2Service<Tx = unknown> {
     if (discount * 10_000n > BigInt(maxBp) * gross) throw new SaleV2Error('POS_DISCOUNT_APPROVAL_REQUIRED', undefined, { maxDiscountBp: maxBp });
   }
 
+  /** R27: cliente órgão público, da Reforma em diante: recusa antes de cobrar. Cliente que não é do cadastro (rota antiga) não tem o que conferir. */
+  private async assertBuyer(scope: SaleV2Scope, clientId: string | undefined | null): Promise<void> {
+    const client = normalizedClientId(clientId);
+    if (client === null || !UUID.test(client)) return;
+    const refusal = await this.options.buyerRefusal?.(scope, client);
+    if (refusal) throw new SaleV2Error('POS_PUBLIC_BUYER', `${refusal.message} ${refusal.nextStep}`, { field: 'clientId', reason: refusal.code, nextStep: refusal.nextStep });
+  }
+
   /** FIX-O13C (H-01): o cliente informado é o id (UUID) de uma pessoa não excluída desta empresa; senão 422 POS_SALE_INVALID. */
   private async assertClient(tx: Tx, ctx: SaleV2ActorContext, clientId: string | undefined | null): Promise<void> {
     const client = normalizedClientId(clientId);
@@ -699,6 +725,7 @@ export class SaleV2Service<Tx = unknown> {
     }
     return {
       lines,
+      components,
       kitParts,
       physical: [...physical.values()],
       roundedToZero: (saleId: string): RoundedToZeroComponent[] => zero.map((rounded) => ({ ...rounded, origin: { kind: 'pdv_venda', id: saleId } })),

@@ -14,12 +14,14 @@ import {
   listChargeableInstallments,
   listCharges,
   getChargeAvailability,
+  listStoppedNotices,
   listUnappliedPayments,
   AVAILABILITY_OF_KIND,
   refreshCharge,
   reissueCharge,
   requestMandate,
   resolveUnappliedPayment,
+  retryNotice,
   setInstallmentDunningPaused,
   type ChargeKind,
   type ChargeListItem,
@@ -203,6 +205,26 @@ export function useResolveUnapplied() {
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: chargeKeys.unapplied(companyId) });
+      void client.invalidateQueries({ queryKey: chargeKeys.all(companyId) });
+      void invalidateFinance();
+    },
+  });
+}
+
+/* ---------------------------------- avisos de pagamento sem baixa ---------------------------------- */
+
+export function useStoppedNotices(enabled = true) {
+  const companyId = useChargesCompanyId();
+  return useQuery({ queryKey: chargeKeys.stoppedNotices(companyId), queryFn: listStoppedNotices, enabled, retry: false, staleTime: 60_000 });
+}
+
+export function useRetryNotice() {
+  const client = useQueryClient();
+  const companyId = useChargesCompanyId();
+  const invalidateFinance = useInvalidateFinance();
+  return useMutation({
+    mutationFn: retryNotice,
+    onSettled: () => {
       void client.invalidateQueries({ queryKey: chargeKeys.all(companyId) });
       void invalidateFinance();
     },

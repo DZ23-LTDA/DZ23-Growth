@@ -34,6 +34,8 @@ export interface FiscalXmlInspection {
 }
 
 export const SIMULATOR_XML_MARK = 'SIMULADOR-DZ23';
+/** JUNCAO-R27-W1: o ambiente de simulação do emissor de verdade assina assim (`verAplic`). Sem isto a nota simulada dele passaria por de homologação. */
+const EMITTER_SIMULATION_MARK = 'SIMULADOR-ONB';
 
 const KEY44 = /^[0-9]{6}[0-9A-Z]{12}[0-9]{26}$/u;
 const KEY50 = /^[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]$/u;
@@ -262,7 +264,7 @@ export function inspectFiscalXml(body: Uint8Array): FiscalXmlInspection {
     protocol: proofText('nProt', PROTOCOL),
     statusCode: proofText('cStat', /^\d{3}$/u),
     environment: tpAmb === '1' || tpAmb === '2' ? tpAmb : null,
-    simulated: text.includes(SIMULATOR_XML_MARK),
+    simulated: text.includes(SIMULATOR_XML_MARK) || text.includes(EMITTER_SIMULATION_MARK),
     number: kind === 'nfse' ? clean(first((element) => ['nNFSe', 'Numero', 'numero'].includes(element.name))?.text, /^.{1,20}$/u) : null,
     verificationCode: kind === 'nfse' ? clean(first((element) => /^codigoVerificacao$/iu.test(element.name))?.text, /^.{1,60}$/u) : null,
     eventType: isEvent ? clean(first((element) => element.name === 'tpEvento')?.text, /^\d{6}$/u) : null,
@@ -388,7 +390,7 @@ export function inspectVoidXml(body: Uint8Array): FiscalVoidXmlInspection {
     protocol: value('nProt', /^[0-9]{15}$/u),
     statusCode: value('cStat', /^\d{3}$/u),
     environment: tpAmb === '1' || tpAmb === '2' ? tpAmb : null,
-    simulated: text.includes(SIMULATOR_XML_MARK),
+    simulated: text.includes(SIMULATOR_XML_MARK) || text.includes(EMITTER_SIMULATION_MARK),
     emitterCnpj: cnpjOf(elements.find((element) => /^cnpj$/iu.test(element.name) && inReturn(element))),
     model: value('mod', /^(55|65)$/u),
     series: value('serie', /^(0|[1-9][0-9]{0,2})$/u),

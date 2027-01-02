@@ -6,6 +6,7 @@
  * Trilha: requisição sintética do sistema (actorKind `system`, `sistema:emissao-automatica`), como as rotinas da F3.
  * O arquivo XML/PDF da nota autorizada fica para a rotina `arquivo-fiscal-pendente` (não segura a rodada).
  */
+import { loadApproximateTaxes } from '../approximate-taxes/index.js';
 import { FiscalAccountingRecorder } from '../../accounting-events/index.js';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { EstablishmentError, EstablishmentService, postgresEstablishmentBackend } from '../../establishments/index.js';
@@ -67,7 +68,8 @@ export function postgresFiscalAutoIssueRuntime(ctx: FinanceJobContext, parts: { 
     codes: (tenantId) => fiscalCodeLookupFromRepository(references, tenantId), clock,
   });
   const sources = postgresFiscalOriginSources(database);
-  const drafts = postgresOriginDraftDependencies(database, clock);
+  const drafts = postgresOriginDraftDependencies(database, clock, loadApproximateTaxes(parts.config.get('FISCAL_TRIBUTOS_APROXIMADOS_DIR'),
+    (file, reason) => ctx.logger.error({ event: 'fiscal.tributos_aproximados_invalidos', file, reason }, 'tabela de tributos aproximados fora do formato')));
   const backend = postgresFiscalIssuanceBackend(database) as FiscalIssuanceBackend<unknown>;
   const origins = dispatchFiscalOriginReaders(salesFiscalOriginReaders(sources), manualFiscalOriginReader());
   const calculations = new PostgresTaxCalculationRepository();
@@ -91,7 +93,7 @@ export function postgresFiscalAutoIssueRuntime(ctx: FinanceJobContext, parts: { 
     accounting: withSettlementEffects(new FiscalAccountingRecorder({ calculations }), contract.settlement),
   });
   const links = new PostgresFiscalOriginLinkRepository() as unknown as FiscalOriginLinkRepository<unknown>;
-  const originFiscal = new OriginFiscalService<unknown>({ backend, origins, drafts, preview, issuance, links });
+  const originFiscal = new OriginFiscalService<unknown>({ backend, origins, drafts, preview, issuance, links, clock });
   const port = createAutoIssueIssuer<unknown>({
     backend, origins, originFiscal, issuance, links, headOffice: (scope) => drafts.headOffice(scope),
     sales: {

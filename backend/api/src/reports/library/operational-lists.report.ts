@@ -191,7 +191,7 @@ export function createOperationalLists(options: OperationalListsOptions = {}): r
       limitations: [
         'A conta paga entra pelo dia do pagamento; a que ainda não foi paga, pelo dia em que foi criada.',
         ...(views.receber === null ? [] : [CARD_NOTE]),
-        '"Cliente" é a pessoa da conta: nas contas a pagar, é o fornecedor. Os totais em aberto e vencido são de hoje e só das contas a receber.',
+        '"Cliente" é a pessoa da conta: nas contas a pagar, é o fornecedor. A situação e o valor em aberto de cada conta são de hoje, também em mês já fechado; os totais em aberto e vencido também, e só das contas a receber.',
         ...(views.receber === null ? ['Sem acesso às contas a receber: a lista traz só as contas a pagar.'] : []),
         ...(views.pagar === null ? ['Sem acesso às contas a pagar: a lista traz só as contas a receber.'] : []),
       ],

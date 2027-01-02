@@ -55,6 +55,7 @@ const POINTS: Record<string, Point> = {
   'privacy/subject-requests/erase-doubts.ts': { count: 2, paths: ['duvida-apagar'] },
   'privacy/subject-requests/erase-jobs.ts': { count: 3, paths: ['rotina-esquecer', 'rotina-titular', 'duvida-apagar'] },
   'privacy/subject-requests/party-conversations.eraser.ts': { count: 15, paths: ['titular-dono', 'titular-ligada', 'cliente-dono', 'cliente-ligada', 'conversa-caixa', 'conversa-registro', 'rotina-titular'] },
+  'recurring-contracts/adjustment.service.ts': { count: 2, reason: 'atualiza a data, a orientação e o desfecho da tarefa de aviso do contrato, criada pelo próprio sistema; não é conversa' },
   'reports/export/export-jobs.ts': { count: 1, reason: 'planilha gerada para baixar; os dados continuam' },
   'reports/export/export.service.ts': { count: 4, reason: 'planilha gerada para baixar; os dados continuam' },
   'routes/pos/pos-advanced.handlers.ts': { count: 2, reason: 'venda suspensa do caixa; não é conversa' },

@@ -15,7 +15,7 @@ import { postgresEstablishmentTimeZone, zonedDateTime } from '../api/src/fiscal/
 import { postgresTransportServiceBackend } from '../api/src/fiscal/transport/transport-service.repository.js';
 import { validEnv } from './helpers/env.js';
 import { asPreCutLegacy } from './helpers/fiscal-legacy-rows.js';
-import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FocusNfeClient } from '../api/src/fiscal-focus/index.js';
@@ -78,7 +78,7 @@ describeWithDatabase('FIX-O9 no PostgreSQL', () => {
       const composer = fakeComposer();
       const service = new FiscalIssuanceService({
         backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
-        providers: fakeResolver(new FakeFiscalProvider()), quota: fakeQuota(), clock: { now: () => new Date() },
+        providers: fakeResolver(new FakeFiscalProvider()), quota: fakeQuota(), clock: emissionClock,
       });
       const actor: FiscalActorContext = { tenantId, companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
       const originId = randomUUID();

@@ -118,6 +118,7 @@ import { InMemoryPixMandatesRepository } from '../../api/src/payments/mandates/i
 import type { PaymentsMandatesPluginDependencies } from '../../api/src/plugins/payments-mandates.js';
 import { createBatchPartnerResolver, inMemoryPaymentBatchesBackend } from '../../api/src/payments/batches/index.js';
 import type { PaymentsBatchesPluginDependencies } from '../../api/src/plugins/payments-batches.js';
+import { InMemoryFinancePeriodRepository } from '../../api/src/finance/period-lock/index.js';
 import { InMemoryFinanceAttachmentStore, inMemoryFinanceTitlesBackend } from '../../api/src/plugins/finance-titles.js';
 import type { FinanceTitlesPluginDependencies } from '../../api/src/plugins/finance-titles.js';
 import { inMemoryCashFlowBackend } from '../../api/src/finance/cash-flow/index.js';
@@ -166,7 +167,9 @@ import type { FiscalCarrierPluginDependencies } from '../../api/src/plugins/fisc
 import { InMemoryNfcomRepository } from '../../api/src/fiscal/telecom/index.js';
 import { InMemoryGasRepository } from '../../api/src/fiscal/gas/index.js';
 import { inMemoryCarrierSettingsStore } from '../../api/src/fiscal/transport/carrier-settings.js';
+import { inMemoryAuthorityDivergences } from '../../api/src/fiscal/alerts/authority-divergences.js';
 import { inMemorySalesWithoutDocument } from '../../api/src/fiscal/alerts/sales-without-document.js';
+import { inMemoryYearEndPending } from '../../api/src/fiscal/alerts/year-end-pending.js';
 import { inMemoryFiscalManifestationBackend } from '../../api/src/fiscal/received/index.js';
 import { inMemoryReceivedPayableBackend, inMemoryReceivedProductImportBackend } from '../../api/src/fiscal/received/index.js';
 import { InMemorySettlementLinkStore } from '../../api/src/fiscal/settlement/index.js';
@@ -242,6 +245,9 @@ import type { ReportsExportsPluginDependencies } from '../../api/src/plugins/rep
 import { InMemoryReportExportBackend } from '../../api/src/reports/export/in-memory-export.repository.js';
 import type { ReportsSchedulesPluginDependencies } from '../../api/src/plugins/reports-schedules.js';
 import { InMemoryReportScheduleBackend } from '../../api/src/reports/schedules/index.js';
+import type { FinancePeriodLockPluginDependencies } from '../../api/src/plugins/finance-period-lock.js';
+import type { FinanceCancelledReturnsPluginDependencies } from '../../api/src/plugins/finance-cancelled-returns.js';
+import type { InMemoryFinanceTitlesBackend } from '../../api/src/finance/ledger/titles.service.js';
 import type { CustomerHealthPluginDependencies } from '../../api/src/plugins/customer-health.js';
 
 export type BuildTestAppOptions = {
@@ -410,8 +416,13 @@ export type BuildTestAppOptions = {
    * sua rota). 'real' = a conferência de produção, sobre `billing`; é o que os testes da licença usam.
    */
   licenseGate?: 'real' | LicenseGateDependencies;
+  /** R27 DIN-1: trava do mês no financeiro (padrão: em memória, sobre o razão dos títulos do teste). */
+  financePeriodLock?: FinancePeriodLockPluginDependencies;
+  financeCancelledReturns?: FinanceCancelledReturnsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
+  /** Configurações da empresa (padrão: em memória). R27 DIN-1 usa a do Postgres. */
+  companySettingsRepository?: ConstructorParameters<typeof CompanySettingsService>[0];
   usersFallbackData?: InMemoryUserRepositoryData;
   aiMemoryAdapter?: QdrantClientAdapter;
   aiMemoryAuditRepository?: AiMemoryAuditRepository;
@@ -545,7 +556,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     fallbackData: options.companiesFallbackData ?? defaultCompaniesFallbackData,
   }), new CompanyPolicy(), membership);
   // F1-FIX1: o tipo da empresa acompanha o ramo dentro do mesmo upsert (no Drizzle, mesma transação).
-  const companySettings = new CompanySettingsService(new InMemoryCompanySettingsRepository({}, {
+  const companySettings = new CompanySettingsService(options.companySettingsRepository ?? new InMemoryCompanySettingsRepository({}, {
     syncCompanyType: async ({ tenantId, companyId, branch }) => {
       await companies.syncCompanyTypeWithBranch(createTenantContext({
         identity: { tenantId },
@@ -787,7 +798,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       };
     })(),
     // F4-PEND-SRV (item 5): sino fiscal em memória.
-    { sales: inMemorySalesWithoutDocument([]), manifestationBackend: inMemoryFiscalManifestationBackend(inMemoryFiscalReceivedBackend({ establishments: [] })), ...(options.fiscalBell ?? {}) },
+    { sales: inMemorySalesWithoutDocument([]), authorityDivergences: inMemoryAuthorityDivergences([]), yearEnd: inMemoryYearEndPending([]), manifestationBackend: inMemoryFiscalManifestationBackend(inMemoryFiscalReceivedBackend({ establishments: [] })), ...(options.fiscalBell ?? {}) },
     // F4-M5/M6: cadastros da NFCom e da NFGas em memória.
     { backend: { repository: new InMemoryNfcomRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalTelecom ?? {}) },
     { backend: { repository: new InMemoryGasRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalGas ?? {}) },
@@ -891,6 +902,19 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     // F6-I2: saúde do cliente sem banco: fuso padrão e transação que recusa; o teste da rota passa o leitor e o executor dele.
     { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.customerHealth ?? {}) },
     options.licenseGate === 'real' ? {} : options.licenseGate ?? { check: async () => ({ allowed: true }) },
+    // R27 DIN-1: trava do mês em memória, sobre o MESMO razão dos títulos do teste.
+    (() => {
+      const ledger = (financeTitles.backend as Partial<InMemoryFinanceTitlesBackend> | undefined)?.ledger ?? new InMemoryFinanceLedgerRepository({ setup: new InMemoryFinanceSetupRepository() });
+      return {
+        backend: { repository: new InMemoryFinancePeriodRepository(ledger), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined), auditTransaction: () => undefined },
+        ...(options.financePeriodLock ?? {}),
+      };
+    })(),
+    // R27 DIN-1: nenhuma nota de devolução cancelada; o Postgres real está em r27-din1-devolucao-cancelada.integration.
+    options.financeCancelledReturns ?? {
+      backend: { notes: async () => [], transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined), auditTransaction: () => undefined,
+        cancellations: { plan: async () => { throw new Error('sem notas no app de teste'); }, undoReturn: async () => { throw new Error('sem notas no app de teste'); }, lock: async () => undefined } },
+    },
   );
 
   return {

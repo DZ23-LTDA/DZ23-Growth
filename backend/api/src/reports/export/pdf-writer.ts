@@ -170,6 +170,7 @@ export function pdfInputOf(
       `Gerado em ${localInstant(doc.generatedAt, doc.timeZone)}; dados até ${localInstant(doc.dataAsOf, doc.timeZone)} (fuso da empresa: ${doc.timeZone})`,
       ...(doc.partial ? ['Parcial pelo seu acesso: parte dos dados não aparece para o seu perfil.'] : []),
       ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${restrictedNames(doc.restricted)}.`] : []),
+      ...(doc.notices ?? []).map((text) => `Aviso: ${text}`),
     ],
     columns: doc.columns,
     rows: doc.rows,

@@ -1,9 +1,10 @@
-import { issuedMonthOfAccessKey, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { issuedMonthOfAccessKey } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { defaultCategoryId } from '../../finance/setup/index.js';
 import { PurchasePayableError } from './payable.errors.js';
 import { payableInstallments, termsFor } from './payable-terms.js';
+import { reformCharges } from '../../fiscal/tax-rules/index.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceActor, FinanceLedgerServiceDeps } from '../../finance/ledger/ledger.service.js';
@@ -22,12 +23,12 @@ import type { PayableNote, PayableNoteStore, PurchasePayableRepository } from '.
  *   o recebimento só liga (`created: false`); senão nasce a conta de origem `nota_recebida` (a mesma da F4, `origin_ref` = id da
  *   nota: a tela da F4 passa a ver "já virou conta" e o índice único da F4 recusa a segunda) pelo total da nota (vNF) e a nota
  *   é ligada a ela (`fiscal_received_documents.payable_document_id`, gravado uma vez);
- * - FIX-CUSTO-2027 (R-F6-35): nota emitida de 01/01/2027 em diante → a conta é pelo valor DEVIDO (`vNFTot`, ou vNF + CBS + IBS +
+ * - FIX-CUSTO-2027 (R-F6-35): nota emitida desde o início da cobrança da CBS → a conta é pelo valor DEVIDO (`vNFTot`, ou vNF + CBS + IBS +
  *   monofásico + Imposto Seletivo quando a nota não o traz, dito na observação da conta), nunca pelo vNF, que não tem esses impostos.
  *   Vem da própria entrada por XML ou da captura da nota; sem nenhum dos dois → 409 PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE;
  * - recebimento sem nota: conta de origem `compra`, `origin_ref` = id do recebimento (índice único
  *   `fin_documents_purchase_receipt_payable_key`), pelo custo total do recebimento (o que entrou: no recebimento parcial, só a
- *   parte recebida). FIX-F6-RISCO b: de 01/01/2027 em diante, pelo valor cobrado que a pessoa informou; sem ele, continua pelo custo e
+ *   parte recebida). FIX-F6-RISCO b: desde o início da cobrança da CBS, pelo valor cobrado que a pessoa informou; sem ele, continua pelo custo e
  *   a observação da conta diz que falta. A conta nunca muda sozinha depois (R-F6-46);
  * - parcelas da condição de pagamento do pedido (sem pedido: o prazo do cadastro do fornecedor; sem nada: à vista), sobre a
  *   data da emissão da nota (com nota) ou a data de hoje no fuso da empresa (sem nota); a soma das parcelas é o total, ao centavo;
@@ -125,7 +126,7 @@ export class ReceiptPayableService<Tx = unknown> {
   async amountDue(tx: Tx, scope: PurchaseScope, note: PayableNote, receipt: Pick<ConfirmedReceipt, 'noteAmountDue'> = {}): Promise<{ cents: number; source: 'vnftot' | 'calculado' } | null> {
     const due = receipt.noteAmountDue ?? note.amountDue ?? null;
     if (due) return due.source === 'vnf' ? null : { cents: due.cents, source: due.source };
-    if (!usesReformCost(note.issuedOn ?? issuedMonthOfAccessKey(note.accessKey) ?? await this.today(tx, scope))) return null;
+    if (!reformCharges(note.issuedOn ?? issuedMonthOfAccessKey(note.accessKey) ?? await this.today(tx, scope))) return null;
     throw new PurchasePayableError('PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE', undefined, { receivedDocumentId: note.id });
   }
 

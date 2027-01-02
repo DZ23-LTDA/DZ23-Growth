@@ -18,6 +18,7 @@ import { ChargesList } from "./ChargesList";
 import { CreateChargeDialog } from "./CreateChargeDialog";
 import { KIND_LABEL, TAB_STATUSES } from "./format";
 import { useCharges, usePaidChargesSync, useRefreshAll, useUnappliedPayments } from "./hooks";
+import { StoppedNotices } from "./StoppedNotices";
 import { UnappliedPayments } from "./UnappliedPayments";
 
 type TabId = "ativas" | "pagas" | "encerradas" | "sem-titulo";
@@ -167,6 +168,8 @@ export function ChargesView() {
           </p>
         ) : null}
 
+        <p className="text-xs text-muted-foreground">As cobranças aparecem com a situação de hoje, também as de meses já fechados.</p>
+
         <Tabs value={tab} onValueChange={(next) => setTab(next as TabId)}>
           <TabsList aria-label="Situação das cobranças">
             <TabsTrigger value="ativas">{`Ativas (${byTab.ativas.length})`}</TabsTrigger>
@@ -193,6 +196,7 @@ export function ChargesView() {
   return (
     <div className="space-y-4">
       <PageHeader title="Cobranças" description="Boletos com Pix, Pix e links de cartão enviados aos clientes, e o que já foi pago." actions={actions} />
+      <StoppedNotices />
       {content}
       <ChargeDetail charge={selected} onClose={() => setSelectedId(null)} />
       <CreateChargeDialog

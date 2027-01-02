@@ -94,6 +94,57 @@ export async function gravarVendas(admin: Client, scope: EstoqueScope, data: { c
   for (const table of TABLES) await admin.query(`ANALYZE public.${table}`);
 }
 
+/** Uma saída de estoque de uma venda, na ordem em que aconteceu. `sale_id` só na venda do caixa. */
+export interface BaixaEmMassa { id: string; product_id: string; origin_kind: 'venda' | 'pdv_venda'; origin_id: string; created_at: string; cost_cents: number }
+
+/** Baixa uma unidade por linha, com a corrente de saldo de cada produto (abertura e saídas). Devolve o custo total. */
+export async function gravarBaixas(admin: Client, scope: EstoqueScope, location: string, baixas: readonly BaixaEmMassa[]): Promise<number> {
+  const left = new Map<string, { units: number; cents: number }>();
+  for (const { product_id, cost_cents } of baixas) {
+    const now = left.get(product_id) ?? { units: 0, cents: 0 };
+    left.set(product_id, { units: now.units + 1, cents: now.cents + cost_cents });
+  }
+  const opening = [...left].map(([product, { units, cents }]) => ({ id: product, product_id: product, sale_id: null as string | null, movement_type: 'opening_balance', quantity: units, previous_stock: 0, value_cents: cents, previous_value: 0,
+    origin_kind: 'saldo_inicial', origin_id: product, created_at: '2026-11-01T12:00:00Z' }));
+  const rows = [...opening, ...baixas.map((baixa) => {
+    const now = left.get(baixa.product_id)!;
+    const row = { id: baixa.id, product_id: baixa.product_id, sale_id: baixa.origin_kind === 'pdv_venda' ? baixa.origin_id : null, movement_type: baixa.origin_kind === 'venda' ? 'sale_output' : 'pos_sale', quantity: -1,
+      previous_stock: now.units, value_cents: -baixa.cost_cents, previous_value: now.cents, origin_kind: baixa.origin_kind, origin_id: baixa.origin_id, created_at: baixa.created_at };
+    left.set(baixa.product_id, { units: now.units - 1, cents: now.cents - baixa.cost_cents });
+    return row;
+  })];
+  await admin.query('BEGIN');
+  try {
+    await adminCompanyScope(admin, scope, true);
+    await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
+    await admin.query("INSERT INTO public.inventory_locations (id, tenant_id, company_id, code, name, created_by) VALUES ($1, $2, $3, 'MASSA', 'Depósito SINTETICO', 'teste:fix-rev-a')", [location, scope.tenantId, scope.companyId]);
+    await inserir(admin, `INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, sale_id, location_id, movement_type, quantity, previous_stock, resulting_stock, value_cents,
+        previous_value_cents, resulting_value_cents, origin_kind, origin_id, effect_key, fingerprint, created_at, created_by)
+      SELECT r.id, $1, $2, r.product_id, r.sale_id, '${location}'::uuid, r.movement_type, r.quantity, r.previous_stock, r.previous_stock + r.quantity, r.value_cents, r.previous_value, r.previous_value + r.value_cents,
+             r.origin_kind, r.origin_id, 'massa:' || r.id, pg_catalog.repeat('0', 64), r.created_at, 'teste:fix-rev-a'
+        FROM jsonb_to_recordset($3::jsonb) AS r(id uuid, product_id uuid, sale_id uuid, movement_type text, quantity numeric, previous_stock numeric, value_cents bigint, previous_value bigint,
+             origin_kind text, origin_id text, created_at timestamptz)`, scope, rows);
+    await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
+    await admin.query('COMMIT');
+  } catch (error) {
+    await admin.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+  await admin.query('ANALYZE public.inventory_stock_movements');
+  return baixas.reduce((sum, baixa) => sum + baixa.cost_cents, 0);
+}
+
+/** Tira as saídas antes das vendas e libera o espaço: senão, apagar cada venda do caixa percorre todas elas. */
+export async function apagarBaixas(admin: Client, scope: EstoqueScope): Promise<void> {
+  await admin.query('BEGIN');
+  await adminCompanyScope(admin, scope, true);
+  await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
+  await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2', [scope.tenantId, scope.companyId]);
+  await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
+  await admin.query('COMMIT');
+  await admin.query('VACUUM (ANALYZE) public.inventory_stock_movements');
+}
+
 /** Terminal e turno do caixa, abertos por `owner`. */
 export async function abrirTurno(admin: Client, scope: EstoqueScope, ids: { terminal: string; register: string }, input: { unit?: string | null; owner?: string | null; operator?: string; openedAt?: string } = {}): Promise<void> {
   const unit = input.unit ?? null;

@@ -110,7 +110,9 @@ describe('F3-E5: rotas públicas dos webhooks de pagamento', () => {
   it('registra as rotas do inventário', async () => {
     const { routes } = await buildFixture();
     expect(routes.sort()).toEqual([
+      'GET /api/finance/payment-notices/stopped',
       'GET /api/finance/unapplied-payments',
+      'POST /api/finance/payment-notices/:chargeId/retry',
       'POST /api/finance/pix/webhook',
       'POST /api/finance/unapplied-payments/:id/resolve',
       'POST /api/webhooks/payments/:provider',
@@ -211,6 +213,31 @@ describe('F3-E5: pagamentos sem título (rotas internas)', () => {
     const again = await app.inject({ method: 'POST', url, headers: { 'x-test-actor': 'financeiro' }, payload: { resolution: 'devolvido_ao_cliente' } });
     expect(again.statusCode).toBe(409);
     expect(again.json().error.code).toBe('UNAPPLIED_PAYMENT_ALREADY_RESOLVED');
+  });
+
+  it('REQ-F3-020: avisos parados — só quem aprova recebimentos vê e manda tentar; corpo com campo → 400; de fora → 404; trilha com a pessoa', async () => {
+    const { app, h, auditStore } = await buildFixture();
+    const { installmentId, charge } = await chargeFixture(h);
+    await h.repository.scheduleRecheck(undefined, h.scopes.a, { chargeId: charge.id, provider: charge.provider, providerChargeId: charge.providerChargeId,
+      at: '2026-11-01T12:00:00.000Z', nextCheckAt: '2026-11-01T12:05:00.000Z', actorId: 'sistema:cobranca' });
+    await h.repository.updateRecheck(undefined, h.scopes.a, charge.id, { resolvedAt: '2026-12-02T12:00:00.000Z', resolution: 'prazo_esgotado', lastProviderStatus: 'sem_resposta', actorId: 'sistema:cobranca' });
+    const url = `/api/finance/payment-notices/${charge.id}/retry`;
+    const call = (method: 'GET' | 'POST', target: string, actor?: ActorKey, payload?: object) =>
+      app.inject({ method, url: target, ...(actor ? { headers: { 'x-test-actor': actor } } : {}), ...(payload ? { payload } : {}) });
+    expect((await call('GET', '/api/finance/payment-notices/stopped')).statusCode).toBe(401);
+    for (const actor of ['contador', 'vendedor'] as const) {
+      expect((await call('GET', '/api/finance/payment-notices/stopped', actor)).statusCode).toBe(403);
+      expect((await call('POST', url, actor, { valor: 1 })).statusCode).toBe(403);
+    }
+    expect((await call('GET', '/api/finance/payment-notices/stopped', 'financeiro')).json().data.items).toMatchObject([{ chargeId: charge.id, state: 'parado', reason: 'sem_resposta' }]);
+    expect((await call('POST', url, 'financeiro', { valor: 1 })).statusCode).toBe(400);
+    expect((await call('POST', '/api/finance/payment-notices/99999999-9999-4999-8999-999999999999/retry', 'financeiro', {})).statusCode).toBe(404);
+    const done = await call('POST', url, 'financeiro', {});
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json().data).toEqual({ state: 'pago', reason: null });
+    expect(await h.settlements(h.scopes.a, installmentId)).toHaveLength(1);
+    expect(auditStore.rows.filter((row) => row.action === 'charge.payment_recheck_retried')).toMatchObject([{ actorId: 'user-fin', recordId: charge.id }]);
+    expect((await call('GET', '/api/finance/payment-notices/stopped', 'financeiro')).json().data.items).toEqual([]);
   });
 
   it('ligar o aviso do Pix: contador → 403; financeiro → 200 sem devolver o token', async () => {

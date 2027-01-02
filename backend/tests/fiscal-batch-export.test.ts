@@ -2,13 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { FiscalDeliveryError, buildZip, manifestCsv } from '../api/src/fiscal/delivery/index.js';
+import { FiscalBatchExportService, FiscalDeliveryError, buildZip, manifestCsv } from '../api/src/fiscal/delivery/index.js';
+import { MARKED_SALES_FILE, markedSalesCsv } from '../api/src/fiscal/delivery/marked-sales.js';
 import { DELIVERY_SCOPE, OTHER_SCOPE, deliveryEnv, readZip } from './helpers/fiscal-delivery-fakes.js';
 import { SINTETICO_CNPJ, SINTETICO_EST, syntheticAccessKey } from './helpers/fiscal-issuance-fakes.js';
 import { bytes, eventXml, nfeProcXml } from './helpers/fiscal-archive-fakes.js';
 
 import type { DeliveryEnv } from './helpers/fiscal-delivery-fakes.js';
 import type { FiscalFileRow } from '../api/src/fiscal/archive/index.js';
+import type { MarkedSaleRow } from '../api/src/fiscal/delivery/marked-sales.js';
 
 /*
  * F4-G2: exportação de um mês (competência) em pacote ZIP — XML dos emitidos, dos eventos e dos recebidos + manifesto.csv
@@ -138,6 +140,30 @@ describe('F4-G2: exportação por competência', () => {
     expect((await env.exporter.listExports(own)).items).toHaveLength(1);
   });
 
+  it('R27 (REV2): as vendas marcadas sem nota do mês vão num arquivo próprio, com motivo e quem marcou; o pacote de "só os seus" não leva', async () => {
+    const env = await deliveryEnv({ environment: 'producao' });
+    await env.issue();
+    const row: MarkedSaleRow = {
+      number: '42', factDate: '2026-12-10', totalCents: 123_456, missingCents: 100_000, situation: 'rejeitada', markedByName: null,
+      mark: { id: 'm-1', kind: 'dispensada', reason: '=1+1, "Brinde"', documentNumber: null, accessKey: null, createdBy: 'dono-1', createdAt: '2026-12-26T15:00:00.000Z' },
+    };
+    const asked: string[] = [];
+    const pack = async (rows: MarkedSaleRow[], ctx = env.ctx()) => {
+      const exporter = new FiscalBatchExportService({ backend: env.deliveryBackend, storage: env.storage, clock: env.clock, markedSales: async (_scope, competence) => { asked.push(competence); return rows; } });
+      await exporter.requestExport(ctx, { establishmentId: SINTETICO_EST, competence: '2026-12' });
+      expect(await exporter.runPending(DELIVERY_SCOPE, { audit: SYSTEM_AUDIT })).toMatchObject({ processed: 1, failed: 0 });
+      return readZip(env.storage.objects.get(env.storage.puts.at(-1)!)!.body);
+    };
+    const full = await pack([row]);
+    expect(full.get(MARKED_SALES_FILE)!.toString('utf8')).toBe(markedSalesCsv([row]));
+    expect(markedSalesCsv([row]).split('\r\n')[1]).toBe(`42,2026-12-10,1234.56,1000.00,nota rejeitada,dispensada de nota,"'=1+1, ""Brinde""",,,pessoa sem nome cadastrado,2026-12-26T15:00:00.000Z`);
+    expect(full.get('manifesto.csv')!.toString('utf8')).not.toContain('Brinde');
+    expect((await pack([])).has(MARKED_SALES_FILE)).toBe(false);
+    expect(asked).toEqual(['2026-12', '2026-12']);
+    expect((await pack([row], env.ctx({ actorId: 'financeiro-1', ownOnly: true }))).has(MARKED_SALES_FILE)).toBe(false);
+    expect(asked).toHaveLength(2);
+  });
+
   it('arquivo adulterado no armazenamento → a exportação falha com FISCAL_EXPORT_INTEGRITY e nada é publicado', async () => {
     const env = await deliveryEnv({ environment: 'producao' });
     await env.issue();
@@ -215,6 +241,23 @@ describe('F4-G2: exportação por competência', () => {
     expect(await codeOf(env.exporter.requestExport(env.ctx(), { establishmentId: '88888888-8888-4888-8888-888888888888', competence: '2026-12' })))
       .toEqual({ code: 'FISCAL_EXPORT_ESTABLISHMENT_NOT_FOUND', status: 404 });
     expect(await codeOf(env.exporter.getExport(env.ctx(), '99999999-9999-4999-8999-999999999999'))).toEqual({ code: 'FISCAL_EXPORT_NOT_FOUND', status: 404 });
+  });
+
+  it.each([
+    // Noronha está uma hora à frente de Brasília; Manaus, uma atrás. 1º de janeiro de 2027 na virada de cada lugar.
+    ['America/Noronha', '2027-01-01T02:30:00.000Z', '2027-01', null],
+    ['America/Noronha', '2027-01-01T01:59:59.000Z', '2027-01', 'FISCAL_EXPORT_COMPETENCE_INVALID'],
+    ['America/Sao_Paulo', '2027-01-01T02:30:00.000Z', '2027-01', 'FISCAL_EXPORT_COMPETENCE_INVALID'],
+    ['America/Sao_Paulo', '2027-01-01T03:00:00.000Z', '2027-01', null],
+    ['America/Manaus', '2027-01-01T03:30:00.000Z', '2027-01', 'FISCAL_EXPORT_COMPETENCE_INVALID'],
+    ['America/Manaus', '2027-01-01T04:00:00.000Z', '2027-01', null],
+    ['America/Manaus', '2027-01-01T03:30:00.000Z', '2026-12', null],
+  ])('PEND-214: o mês só começa quando começa no fuso do estabelecimento (%s, %s, %s)', async (timeZone, at, competence, refusal) => {
+    const env = await deliveryEnv({ environment: 'producao', timeZone });
+    env.clock.at = new Date(at);
+    const failure = await codeOf(env.exporter.requestExport(env.ctx(), { establishmentId: SINTETICO_EST, competence }));
+    expect(failure?.code ?? null).toBe(refusal);
+    expect((await env.exporter.listExports(env.ctx())).items).toHaveLength(refusal ? 0 : 1);
   });
 
   it('a empresa B nunca vê nem baixa exportação da A', async () => {

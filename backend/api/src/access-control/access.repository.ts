@@ -24,7 +24,8 @@ export type StoredAccessProfile = {
 
 export interface AccessRepository {
   /** Perfil gravado no vínculo ATIVO do usuário com a empresa; null quando não há perfil gravado. */
-  findMemberProfile(scope: AccessScope, userId: string): Promise<StoredAccessProfile | null>;
+  /** `closedToo`: também o perfil guardado de quem está bloqueado, saiu ou ainda não aceitou o convite (volta a valer com o acesso). */
+  findMemberProfile(scope: AccessScope, userId: string, options?: { closedToo?: boolean }): Promise<StoredAccessProfile | null>;
   /** Perfil pronto da empresa; null quando a empresa não tem o preset gravado. */
   findPresetProfile(scope: AccessScope, presetKey: PresetProfileKey): Promise<StoredAccessProfile | null>;
 }
@@ -50,7 +51,7 @@ export class DatabaseAccessRepository implements AccessRepository {
     private readonly options: DatabaseAccessRepositoryOptions = {},
   ) {}
 
-  async findMemberProfile(scope: AccessScope, userId: string): Promise<StoredAccessProfile | null> {
+  async findMemberProfile(scope: AccessScope, userId: string, { closedToo = false }: { closedToo?: boolean } = {}): Promise<StoredAccessProfile | null> {
     if (await this.disconnected()) return null;
     return this.database.withTenantScope(scope, async (transaction) => {
       const result = await (transaction as unknown as ExecuteClient).execute(sql`
@@ -63,7 +64,7 @@ export class DatabaseAccessRepository implements AccessRepository {
          WHERE membership.tenant_id = ${scope.tenantId}
            AND membership.company_id = ${scope.companyId}
            AND membership.user_id::text = ${userId}
-           AND membership.status = 'active'
+           AND (${closedToo} OR membership.status = 'active')
          LIMIT 1
       `);
       return loadProfile(transaction, result.rows[0] as ProfileRow | undefined);

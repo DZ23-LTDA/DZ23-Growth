@@ -219,6 +219,35 @@ describe("SalesDocumentForm (F2-G3)", () => {
     expect(mocks.createSalesDocument.mock.calls[1]![0]).toMatchObject({ overrideCreditLimit: true });
   });
 
+  it("R27: nota que não vai sair: mostra o motivo e o que fazer, e confirmar guarda a ciência; o crédito depois não esquece o total visto", async () => {
+    const readinessHash = "a".repeat(64);
+    mocks.createSalesDocument
+      .mockRejectedValueOnce(new ApiError({
+        code: "conflict", httpStatus: 409, message: "Confira o total com o cliente antes de confirmar.",
+        details: { serverCode: "SALES_TOTAL_CHANGED", agreedCents: 3000, taxesOnTopCents: 258, totalCents: 3258, readinessHash,
+          reasons: [{ code: "FISCAL_FEATURE_NOT_ENABLED", model: null, message: "A emissão de 2027 ainda não está liberada.", nextStep: "Aguarde o aviso." }] },
+      }))
+      .mockRejectedValueOnce(new ApiError({
+        code: "conflict", httpStatus: 409, message: "Esta venda passa do limite de crédito do cliente.",
+        details: { serverCode: "CREDIT_LIMIT_EXCEEDED", openCents: 80000, limitCents: 80000, reason: "limite_excedido" },
+      }))
+      .mockResolvedValueOnce(savedDocument());
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "3");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    const alerta = await within(form).findByRole("alert");
+    expect(alerta).toHaveTextContent("A emissão de 2027 ainda não está liberada. Aguarde o aviso.");
+    await user.click(within(alerta).getByRole("button", { name: "Confirmar por R$ 32,58 sem emitir a nota" }));
+    await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(2));
+    expect(mocks.createSalesDocument.mock.calls[1]![0]).toMatchObject({ expectedTotalCents: 3258, acknowledgeFiscalBlock: { readinessHash } });
+    await user.click(await within(form).findByRole("button", { name: "Aprovar mesmo assim" }));
+    await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(3));
+    expect(mocks.createSalesDocument.mock.calls[2]![0]).toMatchObject({ overrideCreditLimit: true, expectedTotalCents: 3258, acknowledgeFiscalBlock: { readinessHash } });
+  });
+
   it("sem sales.approve o 409 de crédito não oferece liberar; sem products.edit não mostra custo nem margem", async () => {
     mocks.access.current = fakeAccess({ denyActions: [["sales", "approve"], ["products", "edit"]] });
     mocks.createSalesDocument.mockRejectedValue(new ApiError({
@@ -269,6 +298,153 @@ describe("SalesDocumentForm (F2-G3)", () => {
     expect(body).toMatchObject({ partyId: "cliente-1", billing: { frequency: "mensal", dayOfMonth: 10, startDate: "2027-01-01", end: { mode: "n_vezes", count: 3 } } });
     expect(mocks.createSalesDocument).not.toHaveBeenCalled();
     await waitFor(() => expect(onDone).toHaveBeenCalled());
+  });
+
+  describe("contrato com imposto por fora (R27-D1)", () => {
+    it("antes de ativar, mostra preço, imposto e total por cobrança; confirmar repete só a ativação com o total conferido", async () => {
+      mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho", version: "v1" });
+      mocks.activateContract.mockReset().mockRejectedValueOnce(new ApiError({ code: "conflict", httpStatus: 409, message: "Confira com o cliente quanto ele vai pagar por cobrança em 01/2027.",
+        details: { serverCode: "CONTRACT_TOTAL_CHANGED", competence: "2027-01", agreedCents: 100_000, taxesOnTopCents: 8_610, totalCents: 108_610, fiscalBlock: null } }))
+        .mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo", version: "v2" });
+      const user = userEvent.setup();
+      const onDone = vi.fn();
+      renderSales(<SalesDocumentForm initialKind="recorrente" onDone={onDone} />);
+      const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+      await escolherCliente(user, form);
+      await adicionarArroz(user, form, "1");
+      await preencher(user, within(form).getByLabelText("Dia do vencimento"), "10");
+      fireEvent.change(within(form).getByLabelText("Início"), { target: { value: "2027-01-01" } });
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      const confirmar = await screen.findByRole("button", { name: /^Confirmar por R\$\s1\.086,10$/u });
+      expect(screen.getByText("Impostos por fora").nextElementSibling).toHaveTextContent(/86,10/u);
+      await user.click(confirmar);
+      await waitFor(() => expect(mocks.activateContract).toHaveBeenLastCalledWith("contrato-1", "v1", 108_610));
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(mocks.createContract).toHaveBeenCalledTimes(1);
+    });
+
+    it("a nota não vai sair e o total é o combinado: avisa como conferência, sem linha de diferença zero, e confirma pelo mesmo total", async () => {
+      mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho", version: "v1" });
+      mocks.activateContract.mockReset().mockRejectedValueOnce(new ApiError({ code: "conflict", httpStatus: 409, message: "A nota das cobranças deste contrato não vai sair pelo DZ23 a partir de 01/2027.",
+        details: { serverCode: "CONTRACT_TOTAL_CHANGED", competence: "2027-01", agreedCents: 100_000, taxesOnTopCents: 0, totalCents: 100_000, fiscalBlock: { reasons: [] } } }))
+        .mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo", version: "v2" });
+      const user = userEvent.setup();
+      renderSales(<SalesDocumentForm initialKind="recorrente" onDone={vi.fn()} />);
+      const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+      await escolherCliente(user, form);
+      await adicionarArroz(user, form, "1");
+      await preencher(user, within(form).getByLabelText("Dia do vencimento"), "10");
+      fireEvent.change(within(form).getByLabelText("Início"), { target: { value: "2027-01-01" } });
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      const confirmar = await screen.findByRole("button", { name: /^Confirmar por R\$\s1\.000,00$/u });
+      const aviso = confirmar.closest('[role="alert"]')!;
+      expect(within(aviso as HTMLElement).getAllByRole("term").map((term) => term.textContent)).toEqual(["Preço combinado", "Total a cobrar"]);
+      expect(aviso).toHaveClass("border-warning/40");
+      expect(aviso).not.toHaveClass("text-danger");
+      await user.click(confirmar);
+      await waitFor(() => expect(mocks.activateContract).toHaveBeenLastCalledWith("contrato-1", "v1", 100_000));
+    });
+  });
+
+  describe("R27: mercadoria e serviço na mesma venda", () => {
+    const INSTALACAO = { id: "item-instalacao", name: "Instalação", sku: "INS-1", unit: "UN", salePriceCents: 5000, costPriceCents: 0, variants: [], type: "servico" };
+    const MISTA = { code: "SALE_MIXED_ITEMS", model: null, message: "Aqui há mercadoria e serviço juntos.", nextStep: "Faça duas vendas." };
+    const recusa = () => new ApiError({ code: "validation", httpStatus: 422, message: "Aqui há mercadoria e serviço juntos. Faça duas vendas.", details: { serverCode: "SALES_TAX_UNKNOWN", reasons: [MISTA] } });
+
+    async function mista(user: UserEvent) {
+      mocks.searchSellableItems.mockResolvedValue([ARROZ, INSTALACAO]);
+      const form = screen.getByRole("form", { name: "Nova venda" });
+      await escolherCliente(user, form);
+      await adicionarArroz(user, form, "2");
+      await user.click(within(form).getByRole("button", { name: "Adicionar item" }));
+      await preencher(user, within(form).getByLabelText("Item 2"), "instala");
+      await user.click(await within(form).findByRole("button", { name: /Instalação/u }));
+      await waitFor(() => expect(within(form).getByLabelText("Preço unitário do item 2")).toHaveValue("10,00"));
+      return form;
+    }
+
+    it("o botão separa: salva a da mercadoria e abre a do serviço com o mesmo cliente", async () => {
+      mocks.createSalesDocument.mockReset().mockRejectedValueOnce(recusa()).mockResolvedValue(savedDocument());
+      const onDone = vi.fn();
+      const user = userEvent.setup();
+      renderSales(<SalesDocumentForm initialKind="venda" onDone={onDone} />);
+      const form = await mista(user);
+      await preencher(user, within(form).getByLabelText("Frete"), "15,00");
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      await user.click(await screen.findByRole("button", { name: "Separar em duas vendas" }));
+      expect(screen.queryByRole("button", { name: "Separar em duas vendas" })).toBeNull();
+      expect(within(form).queryByLabelText("Item 2")).toBeNull();
+      expect(screen.getByText(/ficou só com a mercadoria/u)).toBeInTheDocument();
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(2));
+      expect(mocks.createSalesDocument.mock.calls[1]![0]).toMatchObject({ partyId: "cliente-1", freightCents: 1500, items: [{ itemId: "item-arroz", quantity: "2" }] });
+
+      await waitFor(() => expect(within(screen.getByRole("form", { name: "Nova venda" })).getByLabelText("Item 1")).toHaveValue("Instalação"));
+      expect(onDone).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ andNew: true }));
+      const segunda = screen.getByRole("form", { name: "Nova venda" });
+      expect(screen.queryByText(/ficou só com a mercadoria/u)).toBeNull();
+      await user.click(within(segunda).getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(3));
+      const ultima = mocks.createSalesDocument.mock.calls[2]![0];
+      expect(ultima).toMatchObject({ partyId: "cliente-1", items: [{ itemId: "item-instalacao" }] });
+      expect(ultima.freightCents ?? 0).toBe(0);
+      expect(onDone).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ andNew: false }));
+    });
+
+    it("juntar de novo devolve o serviço à venda", async () => {
+      mocks.createSalesDocument.mockReset().mockRejectedValue(recusa());
+      const user = userEvent.setup();
+      renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+      const form = await mista(user);
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      await user.click(await screen.findByRole("button", { name: "Separar em duas vendas" }));
+      await user.click(screen.getByRole("button", { name: "Juntar de novo" }));
+      expect(within(form).getByLabelText("Item 2")).toHaveValue("Instalação");
+    });
+
+    it("com desconto em reais no total, só orienta: o DZ23 não adivinha quanto fica em cada venda", async () => {
+      mocks.createSalesDocument.mockReset().mockRejectedValue(recusa());
+      const user = userEvent.setup();
+      renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+      const form = await mista(user);
+      await preencher(user, within(form).getByLabelText("Desconto do documento"), "1,00");
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      expect(await screen.findByText(/Faça duas vendas/u)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Separar em duas vendas" })).toBeNull();
+    });
+  });
+
+  it("R27: cliente que o cadastro não diz se é órgão público: mostra a pergunta e o caminho até o cadastro, sem perder a venda", async () => {
+    mocks.createSalesDocument.mockReset().mockRejectedValue(new ApiError({ code: "validation", httpStatus: 422, message: "O cadastro deste cliente não diz se ele é particular ou órgão público.", details: { serverCode: "PUBLIC_BUYER_UNCONFIRMED", reasons: [] } }));
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    const aviso = await screen.findByText(/não diz se ele é particular ou órgão público/u);
+    expect(aviso).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Abrir o cadastro do cliente/u })).toHaveAttribute("href", expect.stringMatching(/^\/dashboard\/contatos\?registro=.+/u));
+    expect(within(form).getByRole("button", { name: "Salvar" })).toBeEnabled();
+  });
+
+  describe("preço cadastrado sem os impostos (R27-D1)", () => {
+    it.each([["recorrente", "Nova venda recorrente", "Valor de cada cobrança, sem os impostos por fora"], ["venda", "Nova venda", "Total sem os impostos por fora"]] as const)(
+      "%s: antes de o servidor calcular, o valor da tela diz que está sem os impostos", async (kind, name, label) => {
+        mocks.getSalesSettings.mockResolvedValue({ maxDiscountBp: 1000, defaultValidityDays: 15, known: true, priceTaxMode: "sem" });
+        renderSales(<SalesDocumentForm initialKind={kind} onDone={vi.fn()} />);
+        const form = screen.getByRole("form", { name });
+        expect(await within(form).findByText(label)).toBeInTheDocument();
+        expect(within(form).getByText(/Os impostos entram antes de você confirmar\./u)).toBeInTheDocument();
+      });
+
+    it("no padrão, os nomes são os de sempre", async () => {
+      renderSales(<SalesDocumentForm initialKind="recorrente" onDone={vi.fn()} />);
+      const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+      await waitFor(() => expect(mocks.getSalesSettings).toHaveBeenCalled());
+      expect(within(form).getByText("Valor de cada cobrança")).toBeInTheDocument();
+      expect(within(form).queryByText(/impostos por fora|Os impostos entram/u)).toBeNull();
+    });
   });
 
   describe("contrato que mudou entre criar e ativar (FIX-REV-D)", () => {

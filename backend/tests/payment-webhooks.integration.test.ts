@@ -248,6 +248,30 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     expect((await admin.query('SELECT status FROM fin_charges WHERE id = $1', [charge.id])).rows[0].status).toBe('paga');
   });
 
+  it('REQ-F3-020: aviso parado — dois pedidos ao mesmo tempo dão uma baixa; outra empresa não vê nem manda tentar; a trilha tem quem pediu', async () => {
+    const [installmentId] = await seedTitle(scopes.a, [40_000], ['2026-12-10']);
+    const charge = await newCharge(installmentId!, 'e5-integracao-parado');
+    await simulator.payBoleto(charge.providerChargeId);
+    await admin.query(`INSERT INTO fin_charge_payment_rechecks (tenant_id, company_id, charge_id, provider, provider_charge_id, first_notice_at, next_check_at, attempts,
+        last_provider_status, resolved_at, resolution, created_by)
+      VALUES ($1, $2, $3, 'parceiro_asaas', $4, now() - interval '40 days', now(), 120, 'sem_resposta', now(), 'prazo_esgotado', 'sistema:cobranca')`,
+    [scopes.a.tenantId, scopes.a.companyId, charge.id, charge.providerChargeId]);
+    const mine = async (scope: FinanceScope) => (await service.listStoppedNotices(scope)).filter((item) => item.chargeId === charge.id);
+    expect(await mine(scopes.a)).toMatchObject([{ state: 'parado', reason: 'sem_resposta', amountCents: 40_000, payerName: 'Cliente Sintético Ltda' }]);
+    const asked: string[] = [];
+    const retry = (scope: FinanceScope) => service.retryStoppedNotice({ actorId: 'user-financeiro', audit: async (event) => { asked.push(`${event.action}:${event.recordId}`); } }, scope, charge.id);
+    for (const scope of [scopes.b, scopes.c]) {
+      expect(await mine(scope)).toEqual([]);
+      await expect(retry(scope)).rejects.toMatchObject({ code: 'PAYMENT_NOTICE_NOT_FOUND' });
+    }
+    expect(asked).toEqual([]);
+    const results = await Promise.all([retry(scopes.a), retry(scopes.a)]);
+    expect(results).toEqual([{ state: 'pago', reason: null }, { state: 'pago', reason: null }]);
+    expect(await settlementsOf(installmentId!)).toEqual([{ source: 'cobranca', source_ref: charge.providerChargeId, total_cents: '40000', kind: 'baixa' }]);
+    expect(asked[0]).toBe(`charge.payment_recheck_retried:${charge.id}`);
+    expect(await mine(scopes.a)).toEqual([]);
+  });
+
   it('cobrança cancelada no DZ23 e paga no parceiro: o gatilho recusa "paga" e o dinheiro vira pendência (cobranca_encerrada)', async () => {
     const charge = await newCharge(installments[3]!, 'e5-integracao-0004');
     await database.withTenantScope(scopes.a, (tx) => tx.execute(
