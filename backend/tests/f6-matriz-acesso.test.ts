@@ -126,7 +126,8 @@ const tem = (perfil: EffectiveAccess, [recurso, acao]: Alvo, semSoOsSeus = false
 const abre = (perfil: EffectiveAccess, chave: string): boolean => {
   const { algum, todos = [], empresa = false, custo = false } = FONTES[chave]!;
   // `reports` nunca exige a empresa inteira: ver relatórios é livre (R-F6-09).
-  const ve = (recurso: AccessResource): boolean => tem(perfil, [recurso, 'view'], empresa && recurso !== 'reports');
+  // Conta bancária e estoque são sempre da empresa inteira: "só os seus" ali não abre a fonte.
+  const ve = (recurso: AccessResource): boolean => tem(perfil, [recurso, 'view'], recurso === 'bank_accounts' || recurso === 'inventory' || (empresa && recurso !== 'reports'));
   const veCusto = perfil.isOwner || tem(perfil, ['inventory', 'edit']) || tem(perfil, ['purchases', 'view'])
     || (['finance_payables', 'finance_receivables', 'bank_accounts'] as const).some((recurso) => tem(perfil, [recurso, 'view'], true));
   return algum.some(ve) && todos.every(ve) && (!custo || veCusto);

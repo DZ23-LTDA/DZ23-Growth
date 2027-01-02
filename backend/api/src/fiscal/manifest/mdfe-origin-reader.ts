@@ -95,9 +95,9 @@ export async function readManifestOrigin<Tx>(
 
 export function createMdfeOriginReader<Tx>(backend: ManifestBackend<Tx>): FiscalOriginReader {
   return {
-    async read(tx, scope, origin): Promise<FiscalOriginSnapshot> {
+    async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
       if (origin.kind !== 'manifesto') throw new FiscalIssuanceError('FISCAL_ORIGIN_KIND_NOT_AVAILABLE', undefined, { originKind: origin.kind });
-      const { row, payload } = await readManifestOrigin(backend, tx as Tx, scope, origin.id);
+      const { row, payload } = await readManifestOrigin(backend, tx as Tx, scope, origin.id, actor.ownOnly ? actor.actorId : undefined);
       return {
         kind: 'manifesto',
         id: row.id,

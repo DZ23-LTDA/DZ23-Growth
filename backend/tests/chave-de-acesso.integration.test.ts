@@ -19,7 +19,7 @@ const STEP_UP = { code: 'AUTH_STEP_UP_REQUIRED' };
 
 describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
   const scenario = passkeyScenario();
-  const { call, ok, person, asSession, signIn, openSession, withPassword, withCode, enroll, loginOptions, enter, withPasskey, sessions, nextCode, enableTotp, createApiKey, keyHolder } = scenario;
+  const { call, ok, person, asSession, signIn, openSession, withPassword, withCode, enroll, loginOptions, enter, withPasskey, sessions, nextCode, enableTotp, createApiKey, keyHolder, withoutCodes } = scenario;
 
   beforeAll(scenario.start, 60_000);
   afterAll(scenario.stop);
@@ -27,7 +27,8 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
   describe('cadastro e entrada', () => {
     it('cadastra, lista, entra e guarda só o que confere a assinatura', async () => {
       const { user, session, key, id, saved } = await keyHolder();
-      expect(saved).toEqual({ id, name: 'Aparelho', deviceType: 'singleDevice', backedUp: false, suspended: false, createdAt: expect.any(String) });
+      expect(saved).toEqual({ id, name: 'Aparelho', deviceType: 'singleDevice', backedUp: false, suspended: false, createdAt: expect.any(String), recoveryCodes: expect.any(Array) });
+      expect(saved.recoveryCodes).toHaveLength(10);
 
       const entered = await enter(user, key);
       expect(entered.status, entered.body).toBe(200);
@@ -36,6 +37,7 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
       expect(await ok('GET', '/api/auth/passkeys', undefined, session)).toEqual({
         passkeys: [{ id, name: 'Aparelho', deviceType: 'singleDevice', backedUp: false, suspended: false, createdAt: expect.any(String), lastUsedAt: expect.any(String) }],
         emailProven: true,
+        canSendEmail: false,
       });
       const { rows } = await scenario.db.query('SELECT * FROM user_passkeys WHERE user_id = $1', [user.id]);
       expect(Object.keys(rows[0]).sort()).toEqual([
@@ -49,11 +51,11 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
       const [user, other] = [await person(), await person()];
       const session = await withPassword(await signIn(user));
       await scenario.db.query('UPDATE user_credentials SET email_verified = false WHERE user_id = $1', [user.id]);
-      expect(await ok('GET', '/api/auth/passkeys', undefined, session)).toEqual({ passkeys: [], emailProven: false });
+      expect(await ok('GET', '/api/auth/passkeys', undefined, session)).toEqual({ passkeys: [], emailProven: false, canSendEmail: false });
       expect(await call('POST', '/api/auth/passkeys/registration/options', undefined, session)).toMatchObject({ status: 403, code: 'AUTH_EMAIL_PROOF_REQUIRED' });
-      expect(await ok('GET', '/api/auth/passkeys', undefined, await signIn(other))).toEqual({ passkeys: [], emailProven: true });
+      expect(await ok('GET', '/api/auth/passkeys', undefined, await signIn(other))).toEqual({ passkeys: [], emailProven: true, canSendEmail: false });
       const googleOnly = await person({ password: false, google: true });
-      expect(await ok('GET', '/api/auth/passkeys', undefined, await openSession(googleOnly))).toEqual({ passkeys: [], emailProven: true });
+      expect(await ok('GET', '/api/auth/passkeys', undefined, await openSession(googleOnly))).toEqual({ passkeys: [], emailProven: true, canSendEmail: false });
     }, 60_000);
 
     it('as opções pedem a conferência sem exigir, aceitam qualquer aparelho e não dizem quem tem conta', async () => {
@@ -161,6 +163,7 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
   describe('chave que não confere a pessoa', () => {
     it('não abre sessão sozinha; a senha completa, uma vez', async () => {
       const { user, key } = await keyHolder({ userVerified: false });
+      await withoutCodes(user);
       const before = await sessions(user);
       const pending = await enter(user, key, { userVerified: false });
       expect(pending.status, pending.body).toBe(200);
@@ -206,6 +209,7 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
     it('conta sem senha, segundo fator nem códigos: não entra por ela', async () => {
       const user = await person({ password: false, google: true });
       const { key } = await enroll(await openSession(user), { userVerified: false });
+      await withoutCodes(user);
       expect(await enter(user, key, { userVerified: false })).toMatchObject({ status: 403, code: 'PASSKEY_VERIFICATION_REQUIRED', cookie: undefined });
       expect((await enter(user, key)).status).toBe(200);
     }, 60_000);
@@ -217,6 +221,7 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
 
     it('quem só tem essa chave liga o segundo fator entrando de novo com a chave e a senha, e chega à ação', async () => {
       const { user, session, key } = await keyHolder({ userVerified: false });
+      await withoutCodes(user);
       const confirmed = await withPassword(session);
       expect(await call('POST', '/api/auth/totp/setup', { currentPassword: PASSWORD }, confirmed)).toMatchObject({
         status: 403, ...STEP_UP, details: { methods: ['passkey'], reauthentication: 'password' },
@@ -261,6 +266,7 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
     it('a chave que não confere a pessoa ainda pede a senha depois da empresa', async () => {
       const user = await person({ tenants: 2 });
       const { key } = await enroll(await withPassword(await signIn(user)));
+      await withoutCodes(user);
       const { challengeId } = (await enter(user, key, { userVerified: false })).details;
       const pending = await call('POST', '/api/auth/passkeys/authentication/tenant', { challengeId, tenantSlug: user.tenants[1]!.slug });
       expect(pending.data).toMatchObject({ status: 'password_required' });
@@ -307,10 +313,10 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
 
     it('chave, código do aplicativo e código de recuperação confirmam; o cadastro não conta', async () => {
       const { session, key } = await keyHolder();
-      expect(await createApiKey(session)).toMatchObject({ status: 403, details: { methods: ['passkey'], reauthentication: 'password' } });
+      expect(await createApiKey(session)).toMatchObject({ status: 403, details: { methods: ['passkey', 'recovery_code'], reauthentication: 'password' } });
       const byKey = asSession((await withPasskey(session, key)).data);
       expect((await createApiKey(byKey)).status).toBe(200);
-      expect(await ok('GET', '/api/auth/step-up', undefined, byKey)).toEqual({ confirmed: true, confirmedUntil: expect.any(String), methods: ['passkey'], reauthentication: 'password' });
+      expect(await ok('GET', '/api/auth/step-up', undefined, byKey)).toEqual({ confirmed: true, confirmedUntil: expect.any(String), methods: ['passkey', 'recovery_code'], reauthentication: 'password' });
 
       const { secret, recoveryCodes } = await enableTotp(byKey);
       const fresh = { token: session.token, sessionId: session.sessionId };
@@ -345,7 +351,7 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
         for (const [method, url, payload] of attempts) {
           const refused = await call(method, url, payload, current);
           expect(refused, url).toMatchObject({ status: 403, ...STEP_UP });
-          expect(refused.details, url).toEqual({ methods: ['passkey'], reauthentication: 'password' });
+          expect(refused.details, url).toEqual({ methods: ['passkey', 'recovery_code'], reauthentication: 'password' });
         }
       }
     }, 60_000);
@@ -486,6 +492,8 @@ describeWithDatabase('chave de acesso contra o PostgreSQL', () => {
 
   it('quem perdeu o único método pede revisão pelo link do e-mail, e a liberação retira tudo', async () => {
     const { user, session } = await keyHolder();
+    // O relógio dos códigos anda à frente neste cenário; eles nasceram com a chave, ontem.
+    await scenario.db.query("UPDATE account_recovery_codes SET generated_at = now() - interval '1 day' WHERE user_id = $1", [user.id]);
     const token = randomUUID().replace(/-/gu, '').repeat(2);
     await scenario.context.app.accountFlows.seedPasswordResetForTest({ token, userId: user.id });
     await ok('POST', '/api/auth/second-factor-requests', { resetToken: token });

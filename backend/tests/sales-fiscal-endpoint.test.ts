@@ -130,7 +130,7 @@ describe('F4-H1: rotas de nota a partir da venda, do contrato e do PDV', () => {
     expect(error(denied).code).toBe('ACCESS_ACTION_DENIED');
     expect(reached).toBe(0);
 
-    // Perfil com "emitir só as suas": a venda dele sim; a do dono não (403 ACCESS_OWN_ONLY).
+    // Perfil com "emitir só as suas": a venda dele sim; a do dono responde como a que não existe.
     const custom = await buildFixture({ access: (member) => (member === 'vendedor-1' ? sellerWhoIssues() : preset(member)) });
     const mine = await custom.h.sales.create(custom.h.salesContext('vendedor-1'), { kind: 'venda', idempotencyKey: 'venda-do-vendedor-h1', partyId: custom.h.cliente.id,
       items: [{ itemId: custom.h.mesa.id, quantity: '1', unitPriceCents: 100000 }], fiscalOperationRuleId: NFE_RULE });
@@ -142,8 +142,9 @@ describe('F4-H1: rotas de nota a partir da venda, do contrato e do PDV', () => {
       { type: 'nfe', previewHash: data(ok).preview.previewHash, idempotencyKey: 'chave-rota-h1-SINTETICO-0003' });
     expect(issued.statusCode, issued.body).toBe(201);
     const notMine = await custom.send('vendedor-1', 'POST', `/api/sales/${other.id}/fiscal-documents/preview`, { type: 'nfe' });
-    expect(notMine.statusCode).toBe(403);
-    expect(error(notMine).code).toBe('ACCESS_OWN_ONLY');
+    const unknown = await custom.send('vendedor-1', 'POST', '/api/sales/0f0e0d0c-0b0a-4908-8706-050403020100/fiscal-documents/preview', { type: 'nfe' });
+    expect([notMine.statusCode, error(notMine).code, error(notMine).message]).toEqual([404, error(unknown).code, error(unknown).message]);
+    expect(unknown.statusCode).toBe(404);
     expect(data(await custom.send('vendedor-1', 'GET', `/api/sales/${other.id}/fiscal-documents`)).documents).toEqual([]);
   });
 

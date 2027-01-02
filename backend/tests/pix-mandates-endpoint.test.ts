@@ -50,15 +50,15 @@ describe('F3-E6: rotas do Pix Automático', () => {
     expect(trail.map((event) => event.action).sort()).toEqual(['charge.mandate.created', 'charge.mandate.request']);
   });
 
-  it('vendedor pede o Pix Automático do PRÓPRIO contrato e NÃO o do colega (403 ACCESS_OWN_ONLY, nada criado); não cancela', async () => {
+  it('vendedor pede o Pix Automático do PRÓPRIO contrato e NÃO o do colega (404, como inexistente, nada criado); não cancela', async () => {
     const { call, repository } = await fixture();
     const other = await call('vendedor', 'POST', url(CONTRATO_DO_COLEGA), { idempotencyKey: 'mandato-0002' });
-    expect(other.status).toBe(403);
-    expect(other.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(other.status).toBe(404);
+    expect(other.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(repository.all()).toHaveLength(0);
     const own = await call('vendedor', 'POST', url(), { idempotencyKey: 'mandato-0001' });
     expect(own.status).toBe(201);
-    expect((await call('colega', 'GET', url())).status).toBe(403);
+    expect((await call('colega', 'GET', url())).status).toBe(404);
     const cancel = await call('vendedor', 'POST', `/api/finance/pix-mandates/${own.body.data.mandate.id}/cancel`, { reason: 'teste' });
     expect(cancel.status).toBe(403);
   });

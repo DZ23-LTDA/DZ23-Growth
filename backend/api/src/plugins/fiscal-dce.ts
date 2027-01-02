@@ -22,6 +22,7 @@ import {
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -234,6 +235,7 @@ export async function registerFiscalDceRoutes(app: FastifyInstance, dependencies
       actorKind: 'pessoa',
       requestId: request.id,
       ownOnly: await ownOnlyFor(request, action),
+      reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction as Parameters<typeof hook>[1]);

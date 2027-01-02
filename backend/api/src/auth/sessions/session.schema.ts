@@ -29,6 +29,7 @@ export const authSessions = pgTable('auth_sessions', {
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   rotatedAt: timestamp('rotated_at', { withTimezone: true }),
+  secondFactorAt: timestamp('second_factor_at', { withTimezone: true }),
 }, (table) => [
   index('idx_auth_sessions_user_id').on(table.userId),
   index('idx_auth_sessions_tenant_id').on(table.tenantId),

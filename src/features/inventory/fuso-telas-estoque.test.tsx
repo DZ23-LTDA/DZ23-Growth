@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -185,5 +185,24 @@ describe("Lotes: a faixa de validade conta a partir do dia da empresa", () => {
     expect(within(screen.getByRole("row", { name: /L-VENCIDO/u })).getByText("Vencido")).toBeInTheDocument();
     expect(await screen.findByText(/Não consegui ler o fuso horário da empresa/u)).toBeInTheDocument();
     expect(screen.getByLabelText("Vencimento")).toBeDisabled();
+  });
+});
+
+describe("internet lenta: a ficha técnica espera o dia da empresa", () => {
+  it('"Salvar versão" espera o fuso e libera quando ele chega', async () => {
+    preparar();
+    let chegar = () => undefined as void;
+    const base = mocked.get.getMockImplementation()!;
+    mocked.get.mockImplementation((path, options) => path === SETTINGS
+      ? new Promise((resolve) => { chegar = () => resolve(ok({ businessTimezone: "America/Manaus" })); })
+      : base(path, options));
+    montar(<BomEditor open base={bomRow()} onOpenChange={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "Nova versão da ficha técnica" });
+    const salvar = within(dialog).getByRole("button", { name: "Salvar versão" });
+    expect(salvar).toBeDisabled();
+    await waitFor(() => expect(mocked.get.mock.calls.some((call) => call[0] === SETTINGS)).toBe(true));
+    await act(async () => chegar());
+    await waitFor(() => expect(salvar).toBeEnabled());
+    expect(within(dialog).getByLabelText("Vale a partir de")).not.toHaveValue("");
   });
 });

@@ -96,10 +96,25 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     expect(alert).toHaveTextContent("Peça aprovação a quem aprova descontos (até 10 % você pode dar sozinho).");
   });
 
+  it("duplicar sem poder aprovar o desconto: diz o que fazer e não abre cópia nenhuma", async () => {
+    accessState.options = { denyActions: [["sales", "approve"]] };
+    server.overrides.set("POST /api/sales/documents/orc-desconto/duplicate", () => {
+      throw apiError(403, "SALES_DISCOUNT_APPROVAL_REQUIRED", "A aprovação dele não vale para a cópia.", { maxDiscountBp: 1000 });
+    });
+    const user = userEvent.setup();
+    const { props } = renderDetail("orc-desconto");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 15" });
+    await user.click(within(panel).getByRole("button", { name: "Duplicar" }));
+    const alert = await within(panel).findByRole("alert");
+    expect(alert).toHaveTextContent("A aprovação dele não vale para a cópia.");
+    expect(alert).toHaveTextContent("Peça aprovação a quem aprova descontos");
+    expect(props.onOpenDocument).not.toHaveBeenCalled();
+  });
+
   it("desconto já aprovado aparece no detalhe", async () => {
     renderDetail("orc-desconto");
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 15" });
-    expect(within(panel).getByText("Desconto aprovado por quem aprova vendas.")).toBeInTheDocument();
+    expect(within(panel).getByText(/Desconto aprovado por quem aprova vendas, só para este cliente.*duplicar pede nova aprovação/u)).toBeInTheDocument();
   });
 
   it("sem sales.edit: nada de editar, converter nem cancelar", async () => {

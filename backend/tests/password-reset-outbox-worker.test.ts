@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { PasswordResetOutboxWorker } from '../api/src/auth/account-flows/password-reset-outbox.worker.js';
+import { runOutboxRound } from '../api/src/auth/account-flows/outbox-round.js';
 import { OutboxPasswordResetTokenIssuer } from '../api/src/auth/account-flows/password-reset-outbox.token-issuer.js';
 
 import type {
@@ -147,6 +148,52 @@ describe('PasswordResetOutboxWorker', () => {
     });
     expect(issue).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('leva a data do aviso e diz quando o link é para comprovar o e-mail', async () => {
+    const due = new Date('2026-11-16T10:00:00.000Z');
+    const dispatch = vi.fn(async () => ({ status: 'sent' as const }));
+    const dispatchSecurityNotice = vi.fn(async () => ({ status: 'sent' as const }));
+    const issue = async () => ({ ok: true as const, token: 'token', expiresAt: new Date() });
+    for (const line of [
+      row({ delivery_kind: 'security_notice', notice_event: 'integration_key_stops', notice_due_at: due }), row({ notice_event: 'email_proof' }),
+    ]) await new PasswordResetOutboxWorker(fakeDatabase([line]).db as never, { dispatch, dispatchSecurityNotice }, { issue }, silentLogger()).runOnce(new Date('2026-11-09T10:00:00.000Z'));
+    expect(dispatchSecurityNotice).toHaveBeenCalledWith(expect.objectContaining({ event: 'integration_key_stops', dueAt: due }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ to: 'teste@dz23.com.br', token: 'token', emailProof: true });
+  });
+
+  it('a exigência do segundo fator começa só depois de um e-mail aceito, e um problema nos avisos não segura a fila', async () => {
+    const calls: string[] = [];
+    const logger = silentLogger();
+    const keysCheck = { at: 0 };
+    const round = (sent: number, failNotices = false, claimed = sent) => runOutboxRound({
+      logger, keysCheck,
+      worker: {
+        reclaimExpiredLeases: async () => 0,
+        runOnce: async () => ({ claimed, sent, retried: claimed - sent, failed: 0, skipped: 0, leaseLost: 0 }),
+      },
+      database: {
+        execute: async (query: { queryChunks: Array<{ value: string[] }> }) => {
+          const text = query.queryChunks[0]!.value.join('');
+          calls.push(/start_enforcement/u.test(text) ? 'start' : /unwarned/u.test(text) ? 'keys' : 'notices');
+          if (/unwarned/u.test(text)) return { rows: [{ total: 2 }] };
+          if (failNotices && /queue_key_notices/u.test(text)) throw new Error('falha de teste');
+          return { rows: [{ started: true }] };
+        },
+      } as never,
+    });
+    await round(0);
+    expect(calls.splice(0)).toEqual(['notices', 'keys']);
+    // As chaves que passaram do prazo sem aviso viram erro no registro, de hora em hora e não a cada rodada.
+    expect(logger.entries).toEqual([{ event: 'second_factor_keys_without_notice', creators: 2 }]);
+    // O provedor recusou: reservado não é enviado.
+    await round(0, false, 1);
+    expect(calls.splice(0)).toEqual(['notices']);
+    expect((await round(1, true)).sent).toBe(1);
+    expect(calls.splice(0)).toEqual(['notices', 'start']);
+    keysCheck.at -= 60 * 60_000;
+    await round(0);
+    expect(calls).toEqual(['notices', 'keys']);
   });
 
   it('aviso de segurança: a falha do provedor agenda nova tentativa', async () => {

@@ -3,6 +3,7 @@ import { InMemoryPricingRepository } from './in-memory-pricing.repository.js';
 import { pricingItemOf } from './pricing-api.service.js';
 import { InMemorySalesRepository } from '../sales/in-memory-sales.repository.js';
 
+import type { ReachableParty } from '../parties/party-reach.js';
 import type { CatalogItem } from '../catalog/catalog.types.js';
 import type { DocumentSequenceRepository } from '../sequences/index.js';
 import type { PricingRepository, PricingScope } from './pricing.repository.js';
@@ -37,7 +38,7 @@ function bound<T extends object>(target: T, pick: (tx: MemoryTx) => unknown): T 
 /** Catálogo (B2) em memória visto pela API de preços: só o que não foi excluído existe. */
 export type MemoryCatalogReader = { get(scope: PricingScope, id: string): Promise<CatalogItem | null> };
 export type MemoryCategoryReader = { listCategories(scope: PricingScope): Promise<ReadonlyArray<{ id: string }>> };
-export type MemoryPartyReader = { get(scope: PricingScope, id: string): Promise<{ defaultPriceListId?: string } | null> };
+export type MemoryPartyReader = { get(scope: PricingScope, id: string): Promise<(ReachableParty & { defaultPriceListId?: string }) | null> };
 
 export type InMemoryPricingApiOptions = {
   pricing?: InMemoryPricingRepository;
@@ -85,7 +86,7 @@ export function inMemoryPricingApiBackend(options: InMemoryPricingApiOptions = {
     },
     async partyDefaultPriceList(scope, partyId) {
       const party = options.parties ? await options.parties.get(scope, partyId) : null;
-      return party ? party.defaultPriceListId ?? null : undefined;
+      return party ? { party, listId: party.defaultPriceListId ?? null } : undefined;
     },
     transaction: (_scope, work) => pricing.transaction((pricingTx) => sales.transaction((salesTx) => sequences.transaction((sequencesTx) => {
       const tx: TaggedTx = Object.freeze({ pricing: pricingTx, sales: salesTx, sequences: sequencesTx, [MEMORY_TX]: true as const });

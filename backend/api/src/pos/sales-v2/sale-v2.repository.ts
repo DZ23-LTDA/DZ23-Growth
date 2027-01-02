@@ -13,6 +13,8 @@ import { ShiftService, postgresShiftBackend } from '../shifts/index.js';
 import { PostgresTefRepository, lockApprovedTefForSale, linkTefToSale } from '../tef/index.js';
 import { SaleV2Error } from './sale-v2.types.js';
 
+import type { PartyRole } from '../../parties/parties.types.js';
+import type { ReachableParty } from '../../parties/party-reach.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { LedgerSqlClient, PostOptions, PostedMovement, StockMovementRequest, StoredMovementRow } from '../../inventory/ledger/index.js';
 import type { CardMethod, CardTransactionRow } from '../tef/index.js';
@@ -143,7 +145,7 @@ export interface SaleV2Repository<Tx> {
   /** SEG-13: limite de desconto da empresa em pontos-base (o mesmo das Vendas); sem configuração, 10 000 (sem limite). */
   maxDiscountBp(tx: Tx, scope: SaleV2Scope): Promise<number>;
   /** FIX-O13C (H-01): a pessoa (cadastro) existe nesta empresa e não foi excluída — o cliente da venda é o id dela, nunca texto livre. */
-  partyExists(tx: Tx, scope: SaleV2Scope, partyId: string): Promise<boolean>;
+  findParty(tx: Tx, scope: SaleV2Scope, partyId: string): Promise<ReachableParty | null>;
   /** `update` só no cancelamento com dinheiro a devolver: o turno da venda é travado uma vez, sem subir de FOR SHARE para FOR UPDATE. */
   shift(tx: Tx, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null>;
   /** Reivindica a chave (`INSERT … ON CONFLICT` com o alvo do índice da unidade ou da empresa): a única espera é a de outra transação com a MESMA chave. */
@@ -275,12 +277,12 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
     return Number(result.rows[0]?.max_discount_bp ?? 10_000);
   }
 
-  async partyExists(tx: DatabaseTransaction, scope: SaleV2Scope, partyId: string): Promise<boolean> {
-    if (!isUuid(partyId)) return false;
-    const result = await tx.execute(sql`
-      SELECT 1 FROM public.parties AS p
+  async findParty(tx: DatabaseTransaction, scope: SaleV2Scope, partyId: string): Promise<ReachableParty | null> {
+    if (!isUuid(partyId)) return null;
+    const result = await tx.execute<{ id: string; ownerId: string; roles: PartyRole[] }>(sql`
+      SELECT p.id::text AS id, p.owner_id AS "ownerId", p.roles FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${partyId.toLowerCase()}::uuid AND p.deleted_at IS NULL`);
-    return result.rows.length > 0;
+    return result.rows[0] ?? null;
   }
 
   async shift(tx: DatabaseTransaction, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null> {

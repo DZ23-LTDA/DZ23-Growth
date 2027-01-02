@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
@@ -196,6 +196,16 @@ describe('F3-E5: pagamentos sem título (rotas internas)', () => {
     const list = await app.inject({ method: 'GET', url: '/api/finance/unapplied-payments?status=pendente', headers: { 'x-test-actor': 'financeiro' } });
     expect(list.statusCode).toBe(200);
     expect(list.json().data).toMatchObject({ total: 1, items: [{ id: pending.id, reason: 'titulo_pago', amountCents: 40_000, status: 'pendente' }] });
+  });
+
+  it('dinheiro sem título não tem dono: "só os seus" não lista nem resolve', async () => {
+    const { app, pending } = await withPending();
+    vi.spyOn(app.access, 'forRequest').mockResolvedValue({ profileId: 'custom', profileName: 'Personalizado', isOwner: false, scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+      grants: [{ resource: 'finance_receivables', actions: ['view', 'edit', 'approve'], ownOnly: true }] });
+    for (const request of [{ method: 'GET' as const, url: '/api/finance/unapplied-payments' }, { method: 'POST' as const, url: `/api/finance/unapplied-payments/${pending.id}/resolve`, payload: { resolution: 'devolvido_ao_cliente' } }]) {
+      const response = await app.inject({ ...request, headers: { 'x-test-actor': 'financeiro' } });
+      expect([response.statusCode, response.json().error.code]).toEqual([403, 'ACCESS_OWN_ONLY']);
+    }
   });
 
   it('resolver: aplicar em outra parcela dá baixa nela; de novo → 409; corpo inválido → 400; vendedor → 403 antes do corpo', async () => {

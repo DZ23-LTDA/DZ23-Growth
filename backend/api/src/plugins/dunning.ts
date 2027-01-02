@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
-import { decideAccess } from '../access-control/access-policy.js';
-import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { versionSchema } from '../database/row-version.js';
@@ -15,6 +14,7 @@ import { PublicQuoteRateLimiter } from '../sales/quote-share.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { chargeVisibility } from './payments-charges.js';
+import { hiddenRecord, assertRecordAccess } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -186,24 +186,23 @@ function scopeList(value: unknown): 'all' | string[] {
 }
 
 function installmentAuthorizer(actorId: string, access: EffectiveAccess): DunningContext['authorizeInstallment'] {
+  const notFound = () => new DunningError('DUNNING_INSTALLMENT_NOT_FOUND');
   return (installment, action) => {
     if (access.isOwner !== true) {
       const centers = scopeList(access.scopes?.costCenterIds);
       const accounts = scopeList(access.scopes?.bankAccountIds);
       const centersOk = centers === 'all' || (installment.costCenterIds.length > 0 && installment.costCenterIds.every((id) => id !== null && centers.includes(id)));
       const accountOk = accounts === 'all' || installment.expectedBankAccountId === null || accounts.includes(installment.expectedBankAccountId);
-      if (!centersOk || !accountOk) throw new DunningError('DUNNING_INSTALLMENT_NOT_FOUND');
+      if (!centersOk || !accountOk) throw hiddenRecord(notFound(), { code: 'ACCESS_SCOPE_DENIED', resource: 'charges', action });
     }
-    const decision = decideAccess(actorId, access, { resource: 'charges', action, record: { ownerId: installment.ownerId } });
-    if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'charges', action }));
+    assertRecordAccess(actorId, access, { resource: 'charges', action, record: { ownerId: installment.ownerId } }, notFound);
   };
 }
 
 function partyAuthorizer(actorId: string, access: EffectiveAccess): DunningContext['authorizeParty'] {
   return (party) => {
     if (!party.roles.includes('customer')) throw new DunningError('DUNNING_PARTY_NOT_FOUND');
-    const decision = decideAccess(actorId, access, { resource: 'customers', action: 'edit', record: { ownerId: party.ownerId } });
-    if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'customers', action: 'edit' }));
+    assertRecordAccess(actorId, access, { resource: 'customers', action: 'edit', record: { ownerId: party.ownerId } }, () => new DunningError('DUNNING_PARTY_NOT_FOUND'));
   };
 }
 

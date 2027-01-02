@@ -444,19 +444,18 @@ describe('F2-FIX1: pagamento de comissão (achados 1, 2 e 3 da auditoria da onda
     expect((await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.error?.code).toBe('COMMISSION_NOTHING_TO_PAY');
   });
 
-  it('"só as suas" com commissions.approve: paga e cancela só o pagamento do próprio vendedor; de outro → 403 e nada gravado', async () => {
+  it('"só as suas" com commissions.approve: paga e cancela só o pagamento do próprio vendedor; de outro → como inexistente, e nada gravado', async () => {
     const { app, store, confirm } = await buildFixture();
     await confirm(sale());
     await confirm(sale({ salespersonId: BETO, lines: [[ITEM_B, 20000, 0]] }));
 
     const other = await call(app, 'beto', 'POST', '/api/commissions/payouts', payout(LUCAS));
-    expect(other.status).toBe(403);
-    expect(other.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect([other.status, other.body.error?.code]).toEqual([422, 'COMMISSION_SALESPERSON_NOT_FOUND']);
     expect(store.payables.records()).toEqual([]);
     expect(store.repository.snapshot().payouts).toEqual([]);
 
     const unknown = await call(app, 'beto', 'POST', '/api/commissions/payouts', payout(uuid(4243)));
-    expect(unknown.status).toBe(403);
+    expect([unknown.status, unknown.body.error?.code]).toEqual([422, 'COMMISSION_SALESPERSON_NOT_FOUND']);
 
     const own = await call(app, 'beto', 'POST', '/api/commissions/payouts', payout(BETO));
     expect(own.status, JSON.stringify(own.body)).toBe(201);
@@ -464,8 +463,8 @@ describe('F2-FIX1: pagamento de comissão (achados 1, 2 e 3 da auditoria da onda
 
     const lucasPayout = (await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.data.payout;
     const cancelOther = await call(app, 'beto', 'POST', `/api/commissions/payouts/${lucasPayout.id}/cancel`, {});
-    expect(cancelOther.status).toBe(403);
-    expect(cancelOther.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(cancelOther.status).toBe(404);
+    expect(cancelOther.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(store.repository.snapshot().payouts.find((item) => item.id === lucasPayout.id)?.status).toBe('aberto');
 
     const cancelOwn = await call(app, 'beto', 'POST', `/api/commissions/payouts/${own.body.data.payout.id}/cancel`, {});

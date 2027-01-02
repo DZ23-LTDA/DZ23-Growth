@@ -81,7 +81,7 @@ describe('/api/purchases business-unit authorization', () => {
 
     expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${allowedPurchaseId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${legacyPurchaseId}`, headers })).statusCode).toBe(200);
-    expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${deniedPurchaseId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${deniedPurchaseId}`, headers })).statusCode).toBe(404);
     expect((await context.app.inject({ method: 'PATCH', url: `/api/purchases/${allowedPurchaseId}`, headers, payload: { notes: 'Atualizada' } })).statusCode).toBe(410);
     const reassigned = await context.app.inject({ method: 'PATCH', url: `/api/purchases/${allowedPurchaseId}`, headers, payload: { businessUnitId: deniedUnitId } });
     expect(reassigned.statusCode).toBe(410);

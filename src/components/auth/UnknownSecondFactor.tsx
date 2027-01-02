@@ -3,10 +3,10 @@ import { Button } from "@/components/ui/button";
 import { TotpApiClient, totpErrorMessage, type SecondFactorProof } from "@/services/auth/totp-api-client";
 
 /**
- * Saída de quem não reconhece o segundo fator da própria conta. O pedido não libera a entrada: a administração do
- * DZ23 confere e decide. `proof` é o que a pessoa já provou (o login em andamento ou o link do e-mail).
+ * Saída de quem não reconhece o segundo fator da própria conta. O pedido não libera a entrada: o dono da empresa
+ * ou a administração do DZ23 confere e decide. `proof` é o que a pessoa já provou (o login em andamento ou o link do e-mail).
  */
-export function UnknownSecondFactor({ proof, label = "Não fui eu que liguei esta verificação", sentMessage }: { proof: SecondFactorProof; label?: string; sentMessage?: string }) {
+export function UnknownSecondFactor({ proof, label = "Não fui eu que liguei esta verificação" }: { proof: SecondFactorProof; label?: string }) {
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
   const [error, setError] = useState<string | null>(null);
 
@@ -23,10 +23,9 @@ export function UnknownSecondFactor({ proof, label = "Não fui eu que liguei est
   }
 
   if (state === "sent") {
-    if (sentMessage) return <p role="status" className="text-sm text-muted-foreground">{sentMessage}</p>;
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        Pedido registrado. A administração do DZ23 vai conferir se a conta é sua antes de retirar a verificação. Até lá, a
+        Pedido registrado. O dono da empresa ou a administração do DZ23 vai conferir se a conta é sua antes de retirar a verificação. Até lá, a
         entrada continua pedindo o código. O pedido vale 7 dias e deixa de valer se você entrar com o código. Se for
         aceito, a senha atual cai e você volta criando outra pelo link do e-mail ou entrando com o Google.
       </p>

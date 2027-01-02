@@ -41,6 +41,12 @@ export const UNIT_SCOPED_RESOURCES: ReadonlySet<WorkspaceRecordResource> = new S
   'tasks', 'calendar', 'projects', 'purchases', 'inventory',
 ]);
 
+/** A regra da lista para quem soma ou junta registros: o da unidade da pessoa e o que é da empresa toda. `all` = o dono. */
+export function inBusinessUnits(resource: string, data: Record<string, unknown>, units: readonly string[] | 'all'): boolean {
+  const unit = data.businessUnitId;
+  return units === 'all' || unit === undefined || unit === null || !UNIT_SCOPED_RESOURCES.has(resource as WorkspaceRecordResource) || units.includes(String(unit));
+}
+
 export type WorkspaceRecordData = Record<string, unknown>;
 
 export type WorkspaceRecord = {

@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { MAX_MONEY_CENTS } from '../../../../shared/src/money.js';
-import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { cardFee } from './card-fee.js';
 import { CARD_MAX_INSTALLMENTS, CARD_METHODS, CardTerminalError, LONG_DIGIT_RUN, containsCardNumber } from './card-terminal.port.js';
 import { InMemoryTefRepository, PostgresTefRepository, isTefId, translateTefError } from './tef.repository.js';
 import { CARD_TRANSACTION_STATUSES, TefError } from './tef.types.js';
+import { hiddenRecord } from '../../access-control/record-access.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -307,7 +307,7 @@ export class TefService<Tx = unknown> {
       // Turno por último (T6), com FOR SHARE: o fechamento (FOR UPDATE) espera ou é esperado, sem impasse.
       const shift = await repository.shiftForShare(tx, ctx.scope, input.shiftId);
       if (!shift) throw new TefError('POS_TEF_SHIFT_NOT_FOUND');
-      this.requireOwner(ctx, shift.createdBy, 'create');
+      this.requireOwner(ctx, shift.createdBy, 'create', 'POS_TEF_SHIFT_NOT_FOUND');
       if (shift.terminalId !== input.terminalId) throw new TefError('POS_TEF_TERMINAL_MISMATCH');
       if (shift.status === 'fechando') throw new TefError('POS_SHIFT_CLOSING');
       if (shift.status !== 'aberto') throw new TefError('POS_SHIFT_CLOSED');
@@ -670,20 +670,20 @@ export class TefService<Tx = unknown> {
     const row = await this.backend.repository.find(tx, scope, idOf(id, 'Cobrança'));
     if (!row) throw new TefError('POS_TEF_TRANSACTION_NOT_FOUND');
     if (ownerId !== null && (await this.backend.repository.shiftOwner(tx, scope, row.shiftId)) !== ownerId) {
-      throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'pos', action: 'view' }));
+      throw hiddenRecord(new TefError('POS_TEF_TRANSACTION_NOT_FOUND'), { code: 'ACCESS_OWN_ONLY', resource: 'pos', action: 'view' });
     }
     return row;
   }
 
   private async requireRowOwner(tx: Tx, ctx: TefActorContext, row: CardTransactionRow, action: 'create'): Promise<void> {
     if (!ctx.ownOnly) return;
-    this.requireOwner(ctx, await this.backend.repository.shiftOwner(tx, ctx.scope, row.shiftId), action);
+    this.requireOwner(ctx, await this.backend.repository.shiftOwner(tx, ctx.scope, row.shiftId), action, 'POS_TEF_TRANSACTION_NOT_FOUND');
   }
 
-  /** "Só os seus" (ADR-0008 §2.2, H13): turno alheio → 403 ACCESS_OWN_ONLY. */
-  private requireOwner(ctx: TefActorContext, ownerId: string | null, action: 'create'): void {
+  /** "Só os seus" (ADR-0008 §2.2, H13): turno alheio responde como o inexistente. */
+  private requireOwner(ctx: TefActorContext, ownerId: string | null, action: 'create', notFound: 'POS_TEF_SHIFT_NOT_FOUND' | 'POS_TEF_TRANSACTION_NOT_FOUND'): void {
     if (!ctx.ownOnly || ownerId === ctx.actorId) return;
-    throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'pos', action }));
+    throw hiddenRecord(new TefError(notFound), { code: 'ACCESS_OWN_ONLY', resource: 'pos', action });
   }
 
   private async run<T>(scope: TefScope, work: (tx: Tx) => Promise<T>): Promise<T> {

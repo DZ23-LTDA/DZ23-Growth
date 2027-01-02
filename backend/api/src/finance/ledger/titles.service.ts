@@ -4,6 +4,7 @@ import { businessToday } from '../../../../shared/src/finance.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { partyReach } from '../../parties/party-reach.js';
 import { assertNotUnderLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { LedgerCategoryHistory, NO_RECONCILIATION_RULES, PostgresCategoryHistory, suggestCategory } from './category-suggestion.js';
@@ -599,8 +600,14 @@ export class FinanceTitlesService<Tx = unknown> {
 
   async suggestCategory(context: TitlesContext, input: { direction: FinanceDirection; partyId?: string; description?: string }): Promise<CategorySuggestion | null> {
     assertAllowed(context, input.direction, 'view');
-    return this.backend.transaction(context.scope, async (tx) => suggestCategory({ history: this.backend.history, rules: this.backend.rules ?? (NO_RECONCILIATION_RULES as ReconciliationRuleSuggester<Tx>),
-      setup: this.backend.setup }, tx, context.scope, { ...input, today: await this.today(tx, context.scope) }));
+    return this.backend.transaction(context.scope, async (tx) => {
+      // Pessoa fora do alcance responde como a que não existe: fica só a regra pela descrição.
+      const party = input.partyId ? await this.backend.parties.find(tx, context.scope, input.partyId) : null;
+      const { partyId: _asked, ...rest } = input;
+      const reached = party && partyReach(context.actorId, context.access, context.scope)(party) ? { ...rest, partyId: party.id } : rest;
+      return suggestCategory({ history: this.backend.history, rules: this.backend.rules ?? (NO_RECONCILIATION_RULES as ReconciliationRuleSuggester<Tx>),
+        setup: this.backend.setup }, tx, context.scope, { ...reached, today: await this.today(tx, context.scope) });
+    });
   }
 
   /* ------------------------------------------- histórico -------------------------------------- */

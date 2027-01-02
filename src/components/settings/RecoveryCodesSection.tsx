@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 
+import { RecoveryCodesList } from "@/components/auth/RecoveryCodesList";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { SettingsSection } from "@/components/common/SettingsSection";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,15 +12,6 @@ import { passkeyErrorMessage } from "@/services/auth/passkey-errors";
 
 const FEW = 3;
 
-function download(codes: string[]) {
-  const url = URL.createObjectURL(new Blob([`Códigos de recuperação DZ23\n\n${codes.join("\n")}\n`], { type: "text/plain;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "dz23-codigos-de-recuperacao.txt";
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
 export function RecoveryCodesSection() {
   const companyZone = useCompanyZone();
   const [status, setStatus] = useState<RecoveryCodesStatus | null>(null);
@@ -31,7 +22,6 @@ export function RecoveryCodesSection() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const generateRef = useRef<HTMLButtonElement>(null);
-  const listTitleRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -41,10 +31,6 @@ export function RecoveryCodesSection() {
       .catch(() => { if (active) setLoadFailed(true); });
     return () => { active = false; };
   }, [attempt]);
-
-  useEffect(() => {
-    if (codes) listTitleRef.current?.focus();
-  }, [codes]);
 
   async function generate() {
     setBusy(true);
@@ -60,15 +46,6 @@ export function RecoveryCodesSection() {
     }
   }
 
-  async function copy(values: string[]) {
-    try {
-      await navigator.clipboard.writeText(values.join("\n"));
-      toast.success("Códigos copiados.");
-    } catch {
-      toast.error("Não foi possível copiar. Baixe o arquivo ou anote os códigos.");
-    }
-  }
-
   const hasOld = Boolean(status && (status.generatedAt || status.remaining > 0));
 
   return (
@@ -81,17 +58,7 @@ export function RecoveryCodesSection() {
       ) : status === null ? (
         <p role="status" className="text-sm text-muted-foreground">Carregando os códigos de recuperação...</p>
       ) : codes ? (
-        <div className="space-y-3 rounded-md border border-border p-4">
-          <p ref={listTitleRef} tabIndex={-1} className="text-sm font-medium">Guarde estes códigos em lugar seguro. Eles aparecem só agora.</p>
-          <ul aria-label="Códigos de recuperação" className="grid grid-cols-1 gap-1 font-mono text-sm sm:grid-cols-2">
-            {codes.map((item) => <li key={item}>{item}</li>)}
-          </ul>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => void copy(codes)}>Copiar códigos</Button>
-            <Button variant="outline" onClick={() => download(codes)}>Baixar códigos</Button>
-            <Button onClick={() => { setCodes(null); setTimeout(() => generateRef.current?.focus(), 0); }}>Já guardei os códigos</Button>
-          </div>
-        </div>
+        <RecoveryCodesList codes={codes} onDone={() => { setCodes(null); setTimeout(() => generateRef.current?.focus(), 0); }} />
       ) : (
         <>
           <p className="text-sm text-muted-foreground">

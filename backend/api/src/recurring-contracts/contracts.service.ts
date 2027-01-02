@@ -24,6 +24,7 @@ import { DrizzleContractsRepository } from './contracts.repository.js';
 import { ContractError, RECURRING_BILLING_ACTOR } from './contracts.types.js';
 import { InMemoryContractsRepository } from './in-memory-contracts.repository.js';
 
+import type { PartyReach } from '../parties/party-reach.js';
 import type { ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem, CatalogRepository, CatalogVariant } from '../catalog/catalog.types.js';
@@ -359,6 +360,8 @@ export interface ContractsContext {
   authorize: (ownerId: string, action: ContractRecordAction) => void;
   /** Pode aprovar desconto acima do limite da empresa (`sales.approve`). Sem dizer: não pode. */
   canApproveDiscount?: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
 }
 
 export type ContractWithAmount = RecurringContract & { amountCents: number };
@@ -468,7 +471,7 @@ export class ContractsService<Tx = unknown> {
     const replay = await this.store.repository.get(scope, id);
     if (replay) return this.visibleReplay(context, replay);
     try {
-      const party = await this.customer(scope, command.partyId);
+      const party = await this.customer(scope, command.partyId, context.reachesParty);
       const salesperson = command.salespersonId === undefined ? null : await this.salesperson(scope, command.salespersonId);
       const items = await this.lines(scope, command.items);
       const ownerId = salesperson?.userId ?? actorId;
@@ -524,7 +527,7 @@ export class ContractsService<Tx = unknown> {
       if (command.items !== undefined || command.discount !== undefined) requireVersions({ version: command.version });
       assertVersion(seen, command.version, actorId);
       assertEditable(seen, command);
-      const patch = await this.preparePatch(scope, seen, command);
+      const patch = await this.preparePatch(context, seen, command);
       // Outro cliente, outra tabela de preço: as linhas entram de novo, medidas pela tabela dele.
       const newParty = patch.partyId !== undefined && patch.partyId !== seen.partyId;
       const { items: priced, ...approvedDiscountBy } = patch.items === undefined && patch.discount === undefined && !newParty ? { items: undefined, approvedDiscountBy: undefined } : await this.discountApproval(context,
@@ -760,10 +763,10 @@ export class ContractsService<Tx = unknown> {
     return this.withAmount(contract);
   }
 
-  private async preparePatch(scope: ContractsScope, seen: RecurringContract, command: ContractPatchCommand): Promise<ContractPatch> {
+  private async preparePatch({ scope, reachesParty }: ContractsContext, seen: RecurringContract, command: ContractPatchCommand): Promise<ContractPatch> {
     const patch: ContractPatch = {};
     if (command.partyId !== undefined) {
-      await this.customer(scope, command.partyId);
+      await this.customer(scope, command.partyId, command.partyId.toLowerCase() === seen.partyId.toLowerCase() ? undefined : reachesParty);
       patch.partyId = command.partyId.toLowerCase();
     }
     if (command.salespersonId !== undefined) {
@@ -813,9 +816,9 @@ export class ContractsService<Tx = unknown> {
     };
   }
 
-  private async customer(scope: ContractsScope, partyId: string): Promise<Party> {
+  private async customer(scope: ContractsScope, partyId: string, reaches?: PartyReach): Promise<Party> {
     const party = isUuid(partyId) ? await this.lookups.parties.get(scope, partyId.toLowerCase()) : null;
-    if (!party) throw new ContractError('CONTRACT_PARTY_NOT_FOUND');
+    if (!party || reaches?.(party) === false) throw new ContractError('CONTRACT_PARTY_NOT_FOUND');
     if (!party.active || !party.roles.includes('customer')) throw apiError(422, 'CONTRACT_PARTY_NOT_CUSTOMER');
     return party;
   }

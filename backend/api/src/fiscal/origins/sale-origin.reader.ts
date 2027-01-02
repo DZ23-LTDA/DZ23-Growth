@@ -8,16 +8,26 @@
  * - `payloadFromSale` é o mesmo para o contrato e o PDV (itens, cliente, regra de operação e parcelas da venda).
  */
 
+import { hiddenRecord } from '../../access-control/record-access.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { installmentsOf, itemFromLine, paymentMethodsOf, recipientFromParty } from './origin-mapping.js';
 import { FiscalOriginError, ORIGIN_LINKS } from './origin.types.js';
 
 import type { SalesDocument } from '../../../../shared/src/sales.js';
-import type { FiscalOriginReader, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
+import type { FiscalOriginActor, FiscalOriginReader, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { FiscalOriginSources } from './origin-sources.js';
 import type { OriginFiscalPayload } from './origin.types.js';
 
 export const ORIGIN_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * "Só os seus": a operação de outra pessoa responde o mesmo que a inexistente (`notFound` é o erro que o leitor dá quando não
+ * acha nada), logo depois da leitura e antes de qualquer conferência de estado.
+ */
+export function assertOriginReach(actor: FiscalOriginActor, ownerUserId: string, notFound: () => Error): void {
+  if (actor.ownOnly !== true || ownerUserId === actor.actorId) return;
+  throw hiddenRecord(notFound(), { code: 'ACCESS_OWN_ONLY', resource: 'fiscal', action: 'create' });
+}
 
 export function originNotFound(what: string): FiscalIssuanceError {
   return new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND', `${what} não foi encontrada nesta empresa. Confira a lista e tente de novo.`);
@@ -71,11 +81,12 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
 
 export function createSaleOriginReader<Tx>(sources: FiscalOriginSources<Tx>): FiscalOriginReader {
   return {
-    async read(tx, scope, origin): Promise<FiscalOriginSnapshot> {
+    async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
       if (origin.kind !== 'venda') throw new FiscalIssuanceError('FISCAL_ORIGIN_KIND_NOT_AVAILABLE', undefined, { originKind: origin.kind });
       if (!ORIGIN_UUID.test(origin.id)) throw originNotFound('A venda');
       const sale = await sources.sale(tx as Tx, scope, origin.id.toLowerCase());
       if (!sale) throw originNotFound('A venda');
+      assertOriginReach(actor, sale.ownerId, () => originNotFound('A venda'));
       assertConfirmedSale(sale);
       if (sale.origin === 'pdv' || (sale.origin === 'contrato' && sale.contractId)) {
         throw new FiscalOriginError('FISCAL_ORIGIN_USE_OTHER', undefined, { saleOrigin: sale.origin });

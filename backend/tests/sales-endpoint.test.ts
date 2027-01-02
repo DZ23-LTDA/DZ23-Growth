@@ -113,7 +113,7 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
     today: () => TODAY,
   });
   await app.ready();
-  return { app, store, receivables, commissions, auditStore, cliente, item, vendedora };
+  return { app, store, parties, receivables, commissions, auditStore, cliente, item, vendedora };
 }
 
 type Body = { data: any; error: { code: string; message: string; details?: any } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
@@ -305,6 +305,25 @@ describe('F2-C4: alçada de desconto pela API', () => {
     expect(denied.body.error?.code).toBe('SALES_DISCOUNT_APPROVAL_REQUIRED');
     const approved = await create(f, 'admin', { discount: { type: 'percentual', value: 2000 } });
     expect(approved.approvedDiscountBy).toBe('user-admin');
+  });
+
+  it('a aprovação não segue para a cópia, para outro cliente nem para outro preço; quem tem a aprovação continua podendo', async () => {
+    const f = await buildFixture();
+    const outro = await f.parties.create(undefined, scopeA, { kind: 'pj', roles: ['customer'], name: 'Outro Cliente Ltda' }, 'user-dono');
+    const line = (unitPriceCents: number) => ({ items: [{ itemId: f.item.id, quantity: '1', unitPriceCents }] });
+    const approved = await create(f, 'admin', { salespersonId: f.vendedora.id, ...line(1000) });
+    const url = `/api/sales/documents/${approved.id}`;
+    const version = async () => (await call(f.app, 'vendedor', 'GET', url)).body.data.version as string;
+    const refused = [
+      await call(f.app, 'vendedor', 'POST', `${url}/duplicate`),
+      await call(f.app, 'vendedor', 'PATCH', url, { partyId: outro.id, version: await version() }),
+      await call(f.app, 'vendedor', 'PATCH', url, { ...line(900), version: await version() }),
+    ];
+    expect(refused.map((response) => [response.status, response.body.error?.code])).toEqual(refused.map(() => [403, 'SALES_DISCOUNT_APPROVAL_REQUIRED']));
+    expect((await call(f.app, 'vendedor', 'GET', url)).body.data).toMatchObject({ partyId: f.cliente.id, approvedDiscountBy: 'user-admin' });
+    expect((await call(f.app, 'admin', 'POST', `${url}/duplicate`)).status).toBe(201);
+    const sale = await call(f.app, 'vendedor', 'POST', `${url}/convert`, { to: 'venda', idempotencyKey: key() });
+    expect([sale.status, sale.body.data.approvedDiscountBy, sale.body.data.partyId]).toEqual([200, 'user-admin', f.cliente.id]);
   });
 });
 

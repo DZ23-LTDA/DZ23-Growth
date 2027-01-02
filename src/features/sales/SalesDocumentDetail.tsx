@@ -329,7 +329,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
           <dt className="font-semibold">Total</dt>
           <dd className="text-right font-semibold">{brl(totals.totalCents)}</dd>
         </dl>
-        {doc.approvedDiscountBy ? <p className="text-muted-foreground">Desconto aprovado por quem aprova vendas.</p> : null}
+        {doc.approvedDiscountBy ? <p className="text-muted-foreground">Desconto aprovado por quem aprova vendas, só para este cliente, estes itens e estes preços. Mudar ou duplicar pede nova aprovação.</p> : null}
       </section>
 
       <section aria-labelledby={`${baseId}-parcelas`} className="space-y-2">

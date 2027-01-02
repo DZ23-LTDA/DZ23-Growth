@@ -1,3 +1,4 @@
+import type { PartyReach } from '../../parties/party-reach.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PosPaymentMethod } from '../pos.types.js';
@@ -122,6 +123,8 @@ export interface SaleV2ActorContext {
   foreignShift: 'not_found' | 'forbidden';
   /** SEG-13: `sales.approve`: pode dar desconto acima do limite da empresa. Ausente → não pode. */
   canApproveDiscount?: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
   /** SEG-13: `sales.approve` da empresa inteira: decide a venda sem internet de outra pessoa. Ausente → não pode. */
   canApproveCompanySales?: boolean;
   /** SEG-13: dono da empresa: a venda sem internet do próprio turno não espera outra pessoa conferir. Ausente → não é. */

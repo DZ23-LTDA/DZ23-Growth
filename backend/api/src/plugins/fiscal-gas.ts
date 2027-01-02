@@ -14,7 +14,7 @@ import {
   gasErrorStatus,
   postgresGasBackend,
 } from '../fiscal/gas/index.js';
-import { FiscalIssuanceError } from '../fiscal/issuance/fiscal-document.types.js';
+import { assertOriginReach, originNotFound } from '../fiscal/origins/sale-origin.reader.js';
 import { utilityPreviewNotWired } from '../fiscal/telecom/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -214,8 +214,9 @@ export async function registerFiscalGasRoutes(app: FastifyInstance, dependencies
   app.post('/api/fiscal/v2/gas/nfgas/preview', { schema: schemas.preview, preValidation: previewFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const body = previewBody.parse(request.body);
-    const { origin, composition } = await preview.preview(session.scope, session.actorId, body);
-    if (await fiscalCreateOwnOnly(request) && origin.ownerUserId !== session.actorId) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
+    const ownOnly = await fiscalCreateOwnOnly(request);
+    const { origin, composition } = await preview.preview(session.scope, session.actorId, body, ownOnly);
+    assertOriginReach({ actorId: session.actorId, ownOnly }, origin.ownerUserId, () => originNotFound('O contrato'));
     return successResponse(utilityPreviewView(origin, composition), request.id);
   });
 }

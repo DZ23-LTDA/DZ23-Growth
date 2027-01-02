@@ -30,10 +30,10 @@ function setup() {
 }
 
 describe('F4-FIX-O21 (V3): "só os seus" antes de qualquer chamada ao emissor', () => {
-  it('origem de outra pessoa → 403 ACCESS_OWN_ONLY sem perguntar as capacidades ao emissor, sem rota e sem envio', async () => {
+  it('origem de outra pessoa → 404, como inexistente sem perguntar as capacidades ao emissor, sem rota e sem envio', async () => {
     const env = setup();
     await expect(env.issuance.issue(env.actor('vendedor-o21'), env.request('origem-alheia-o21', 'chave-emissao-o21-alheia-sintetico')))
-      .rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY' });
+      .rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u) });
     expect(env.preflight).not.toHaveBeenCalled();
     expect(env.resolver.issueCalls).toBe(0);
     expect(env.provider.issued).toHaveLength(0);

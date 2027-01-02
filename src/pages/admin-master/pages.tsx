@@ -360,7 +360,7 @@ export function OverviewPage() {
       {o.accessReviewPending === true && (
         <Alert>
           <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>Há contas da administração master sem conferência</AlertTitle>
+          <AlertTitle>Há contas de administração sem conferência</AlertTitle>
           <AlertDescription>
             Peça a quem cuida do servidor para rodar o comando <code>npm run platform:owner:access-review</code> e registrar uma decisão para cada conta.
           </AlertDescription>
@@ -369,7 +369,7 @@ export function OverviewPage() {
       {o.accessReviewPending === null && (
         <Alert>
           <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>Não foi possível ver se há contas da administração master sem conferência</AlertTitle>
+          <AlertTitle>Não foi possível ver se há contas de administração sem conferência</AlertTitle>
           <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
         </Alert>
       )}
@@ -1312,6 +1312,16 @@ export function HealthPage() {
           <div><span className="text-muted-foreground">Coletado em</span><p className="font-medium">{formatInstant(health.collectedAt, companyZone, "completo")}</p></div>
         </CardContent>
       </Card>
+      {health.email?.status === "error" && (
+        <Alert variant="destructive">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>A API não consegue mandar e-mail</AlertTitle>
+          <AlertDescription>
+            A verificação em duas etapas já é exigida, e quem precisa comprovar o e-mail não recebe o link. Confira no processo da API {health.email.reasonCode === "EMAIL_SENDER_NOT_ALLOWED"
+              ? "o remetente (SMTP_FROM) e o domínio dele (EMAIL_SENDER_DOMAIN)" : "a chave do provedor (RESEND_API_KEY)"}: ela e o processo que entrega os e-mails precisam da mesma configuração.
+          </AlertDescription>
+        </Alert>
+      )}
       {health.containers.status === "unavailable" && (
         <Alert><AlertTriangle className="h-4 w-4" /><AlertTitle>Métricas de containers indisponíveis</AlertTitle><AlertDescription>{health.containers.reason}</AlertDescription></Alert>
       )}

@@ -1,7 +1,7 @@
 import { Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCompanyZone } from "@/contexts/company-zone";
-import { useBusinessDayField } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDayField } from "@/hooks/useBusinessDay";
 
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
@@ -222,11 +222,11 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
         <>
           <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Cancelar</Button>
           {editing ? (
-            <Button type="button" disabled={busy} aria-busy={busy} onClick={() => void save(false)}>{busy ? "Salvando…" : "Salvar mudanças"}</Button>
+            <Button type="button" disabled={busy || awaitingDay(dayField.day, scheduledFor)} aria-busy={busy} onClick={() => void save(false)}>{busy ? "Salvando…" : "Salvar mudanças"}</Button>
           ) : (
             <>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => void save(false)}>{busy ? "Salvando…" : "Salvar rascunho"}</Button>
-              <Button type="button" disabled={busy} aria-busy={busy} onClick={() => void save(true)}>Salvar e enviar para aprovação</Button>
+              <Button type="button" variant="outline" disabled={busy || awaitingDay(dayField.day, scheduledFor)} onClick={() => void save(false)}>{busy ? "Salvando…" : "Salvar rascunho"}</Button>
+              <Button type="button" disabled={busy || awaitingDay(dayField.day, scheduledFor)} aria-busy={busy} onClick={() => void save(true)}>Salvar e enviar para aprovação</Button>
             </>
           )}
         </>

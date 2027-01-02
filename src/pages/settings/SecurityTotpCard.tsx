@@ -51,7 +51,7 @@ function groupSecret(secret: string): string {
   return secret.replace(/(.{4})/gu, "$1 ").trim();
 }
 
-export function SecurityTotpCard() {
+export function SecurityTotpCard({ onEnabled }: { onEnabled?: () => void } = {}) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -297,7 +297,10 @@ export function SecurityTotpCard() {
           </ul>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => void copyCodes(view.recoveryCodes)}>Copiar códigos</Button>
-            <Button onClick={() => setView({ kind: "ready", status: { enabled: true, pendingSetup: false, recoveryCodesRemaining: view.recoveryCodes.length } })}>
+            <Button onClick={() => {
+              setView({ kind: "ready", status: { enabled: true, pendingSetup: false, recoveryCodesRemaining: view.recoveryCodes.length } });
+              onEnabled?.();
+            }}>
               Já guardei os códigos
             </Button>
           </div>

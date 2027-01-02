@@ -23,9 +23,13 @@ import {
   updatePipelineBodySchema,
   updateStageBodySchema,
 } from './crm.schemas.js';
+import { assertRecordDecision } from '../../access-control/record-access.js';
+import { reachWithOwnRecord } from '../../parties/own-record-party.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
+import type { DatabaseService } from '../../database/index.js';
 import type { AuditSink } from '../../audit-trail/index.js';
 import type { CrmContext, CrmOpportunityUpdate, CrmService } from '../../crm/crm.service.js';
 import type { CrmScope } from '../../crm/crm.types.js';
@@ -41,6 +45,8 @@ export type CrmRouteDependencies = {
   service: CrmService<unknown>;
   /** Trilha da app; sem ela nenhuma escrita acontece (falha fechada: nada sem auditoria). */
   audit: AuditSink | undefined;
+  /** Banco para o passo que continua um registro da pessoa (`reachWithOwnRecord`); ausente no app em memória. */
+  database?: Pick<DatabaseService, 'withTenantCompanyScope'>;
 };
 
 type DataPermission = 'workspace:data:read' | 'workspace:data:write';
@@ -91,23 +97,28 @@ async function prepare(request: FastifyRequest, dependencies: CrmRouteDependenci
     canApprove: canApproveSales(actorId, access),
     audit,
     authorize: (ownerId, action) => {
-      const decision = decideSalesRecord(actorId, access, ownerId, action);
-      if (decision.allowed) return;
-      if (action !== 'create' && !decideSalesRecord(actorId, access, ownerId, 'view').allowed) throw salesDocumentNotFound();
-      throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'sales', action }));
+      assertRecordDecision({
+        decision: decideSalesRecord(actorId, access, ownerId, action),
+        target: { resource: 'sales', action },
+        visible: () => action === 'create' || decideSalesRecord(actorId, access, ownerId, 'view').allowed,
+        notFound: salesDocumentNotFound,
+      });
     },
   };
   const context: CrmContext = {
     scope,
     actorId,
     audit,
+    reachesParty: partyReach(actorId, access, scope),
     sales,
-    authorize: (ownerId, action) => {
-      const decision = decideAccess(actorId, access, { resource: 'sales', action, record: { ownerId } });
-      if (decision.allowed) return;
-      // Ler a de outro dono: não revela que existe. Mexer: 403 ACCESS_OWN_ONLY (plano F2-C7).
-      if (action === 'view') throw new CrmApiError('OPPORTUNITY_NOT_FOUND');
-      throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'sales', action }));
+    authorize: (ownerId, action, destination = false) => {
+      assertRecordDecision({
+        decision: decideAccess(actorId, access, { resource: 'sales', action, record: { ownerId } }),
+        target: { resource: 'sales', action },
+        // Criar e passar a oportunidade a alguém não são pedidos sobre um registro alheio: a recusa diz o motivo.
+        visible: () => destination || action === 'create' || decideAccess(actorId, access, { resource: 'sales', action: 'view', record: { ownerId } }).allowed,
+        notFound: () => new CrmApiError('OPPORTUNITY_NOT_FOUND'),
+      });
     },
   };
   return { scope, actorId, access, context };
@@ -217,7 +228,10 @@ export async function handleCreateOpportunity(request: FastifyRequest, reply: Fa
   const { context } = await prepare(request, dependencies, 'workspace:data:write');
   noQuery(request);
   const body = exact(createOpportunityBodySchema.parse(request.body));
-  return reply.status(201).send(successResponse(await dependencies.service.createOpportunity(context, body), request.id));
+  // O agendamento da pessoa vira oportunidade com o cliente que já está nele.
+  const reachesParty = context.reachesParty && await reachWithOwnRecord(dependencies.database, context.reachesParty,
+    { from: 'agendamento', scope: context.scope, actorId: context.actorId, partyId: body.partyId });
+  return reply.status(201).send(successResponse(await dependencies.service.createOpportunity({ ...context, ...(reachesParty ? { reachesParty } : {}) }, body), request.id));
 }
 
 export async function handleUpdateOpportunity(request: FastifyRequest, dependencies: CrmRouteDependencies) {

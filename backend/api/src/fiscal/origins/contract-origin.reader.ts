@@ -12,7 +12,7 @@
 
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { FISCAL_ORIGIN_ENRICHERS } from './enrichers/index.js';
-import { ORIGIN_UUID, assertConfirmedSale, originNotFound, payloadFromSale } from './sale-origin.reader.js';
+import { ORIGIN_UUID, assertConfirmedSale, assertOriginReach, originNotFound, payloadFromSale } from './sale-origin.reader.js';
 import { FiscalOriginError } from './origin.types.js';
 
 import type { FiscalOriginReader, FiscalOriginSnapshot } from '../issuance/fiscal-document.types.js';
@@ -37,6 +37,7 @@ export function createContractOriginReader<Tx>(sources: FiscalOriginSources<Tx>,
       if (!ids) throw originNotFound('A competência do contrato');
       const contract = await sources.contract(tx as Tx, scope, ids.contractId);
       if (!contract) throw originNotFound('O contrato');
+      assertOriginReach(actor, contract.ownerId, () => originNotFound('O contrato'));
       const billing = (await sources.contractBillings(tx as Tx, scope, contract.id)).find((entry) => entry.id.toLowerCase() === ids.cycleId);
       if (!billing) throw originNotFound('A competência do contrato');
       if (billing.status !== 'gerada' || !billing.salesDocumentId) {

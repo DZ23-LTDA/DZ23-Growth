@@ -1,4 +1,5 @@
 import { decideAccess } from '../access-control/access-policy.js';
+import { assertRecordAccess } from '../access-control/record-access.js';
 import { AccessDeniedError, accessDeniedMessage, requireAccess, requireAnyAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
@@ -118,8 +119,8 @@ async function effectiveAccess(request: FastifyRequest): Promise<EffectiveAccess
   return service.forRequest(request);
 }
 
-function deny(access: EffectiveAccess, actorId: string, resource: AccessResource, action: AccessAction, ownerId?: string): void {
-  const target = { resource, action, ...(ownerId === undefined ? {} : { record: { ownerId } }) };
+function deny(access: EffectiveAccess, actorId: string, resource: AccessResource, action: AccessAction): void {
+  const target = { resource, action };
   const decision = decideAccess(actorId, access, target);
   if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
 }
@@ -152,7 +153,7 @@ async function batchFor(request: FastifyRequest, dependencies: RouteDependencies
   if (!UUID_PATTERN.test(id)) throw new ImportError('IMPORT_BATCH_NOT_FOUND');
   const batch = await dependencies.service.get(scope, id);
   const access = await effectiveAccess(request);
-  deny(access, actorId, 'data_imports', action, batch.createdBy);
+  assertRecordAccess(actorId, access, { resource: 'data_imports', action, record: { ownerId: batch.createdBy } }, () => new ImportError('IMPORT_BATCH_NOT_FOUND'));
   denyAll(access, actorId, TARGET_RESOURCES[batch.target], action === 'view' ? 'view' : action);
   return { batch, access, actorId };
 }

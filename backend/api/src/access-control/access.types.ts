@@ -7,6 +7,7 @@
 export {
   ACCESS_ACTIONS,
   ACCESS_RESOURCES,
+  supportsOwnOnly,
   PRESET_PROFILE_KEYS,
   type AccessAction,
   type AccessGrant,

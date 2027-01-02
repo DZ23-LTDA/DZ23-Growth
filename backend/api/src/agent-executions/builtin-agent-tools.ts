@@ -5,10 +5,11 @@ import { auditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import { sendWhatsAppForScope } from '../routes/whatsapp/whatsapp-outbound.handlers.js';
 import { WorkspaceModuleAccessService } from '../workspace-records/workspace-module-access.service.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/workspace-records.repository.js';
-import { AgentExecutionError } from './agent-execution.errors.js';
+import { AgentExecutionError, toolRecordNotFound } from './agent-execution.errors.js';
 import { AgentToolRegistry } from './agent-tool.registry.js';
 import { postgresAgentOpportunities, postgresAgentParties } from './agent-commercial.js';
 import { postgresAgentReceivables } from './agent-finance.js';
+import { agentReachesParty } from './agent-finance.js';
 
 import type { AuditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import type { AgentOpportunities, AgentOpportunity, AgentParties } from './agent-commercial.js';
@@ -141,7 +142,7 @@ export function createBuiltinAgentToolRegistry(
       await modules.assertEnabled(context, 'crm');
       // F2-I2: desconto no valor da oportunidade do funil; motivo nas observações; trilha `crm.*` na transação.
       const updated = await opportunities.applyDiscount(context, { id: input.dealId, discountPercent: input.discountPercent, reason: input.reason });
-      if (!updated) throw new AgentExecutionError('AGENT_TOOL_DEAL_NOT_FOUND', 'A oportunidade não foi encontrada nesta empresa.', 404);
+      if (!updated) throw toolRecordNotFound();
       return { id: input.dealId, discountPercent: input.discountPercent, updated: true as const };
     },
   });
@@ -188,7 +189,7 @@ export function createBuiltinAgentToolRegistry(
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'documents');
       const customer = await parties.get({ tenantId: context.tenantId, companyId: context.companyId }, input.customerId);
-      if (!customer || !customer.roles.includes('customer')) throw new AgentExecutionError('AGENT_TOOL_CUSTOMER_NOT_FOUND', 'O cliente não foi encontrado nesta empresa.', 404);
+      if (!customer || !customer.roles.includes('customer') || !agentReachesParty(context, customer)) throw new AgentExecutionError('AGENT_TOOL_CUSTOMER_NOT_FOUND', 'O cliente não foi encontrado nesta empresa.', 404);
       const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'documents', actorId: context.actorId, data: { title: input.title, kind: 'contract', partyId: customer.id, content: input.content, relatedId: customer.id, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
       return { id: String(created.id), status: 'draft' as const, created: true as const };
     },

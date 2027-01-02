@@ -18,6 +18,7 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 
 import type { InventoryActorContext, InventoryScope } from '../locations/location.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 export type { InventoryActorContext, InventoryScope } from '../locations/location.types.js';
 
@@ -202,4 +203,5 @@ export const EXPIRY_ALERTS_SYSTEM_ACTOR = 'sistema:alertas-validade';
  * Quem corrige o lote. FIX-F5-O3 (M4): `visibleLocationIds` = depósitos que a pessoa enxerga (`null` = todos, o dono). O lote
  * com saldo só em depósitos fora dessa lista some (404 igual ao inexistente).
  */
-export type LotActorContext = InventoryActorContext & { visibleLocationIds?: readonly string[] | null };
+/** `reachesParty`: alcance sobre o fornecedor escolhido agora (`partyReach`); sem ele, chamada interna. */
+export type LotActorContext = InventoryActorContext & { visibleLocationIds?: readonly string[] | null; reachesParty?: PartyReach | undefined };

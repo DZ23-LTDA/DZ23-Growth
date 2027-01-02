@@ -37,7 +37,7 @@ import type { FiscalScope } from '../issuance/fiscal-document.types.js';
  * O que a nota usa do cadastro do cliente. Os campos opcionais (inscrição municipal, e-mail e o endereço completo) são a
  * identificação que o emissor exige no destinatário (`origin-identification.ts`).
  */
-export type OriginParty = Pick<Party, 'id' | 'kind' | 'name' | 'document' | 'stateRegistration' | 'taxpayerIndicator'>
+export type OriginParty = Partial<Pick<Party, 'ownerId' | 'roles'>> & Pick<Party, 'id' | 'kind' | 'name' | 'document' | 'stateRegistration' | 'taxpayerIndicator'>
   & Partial<Pick<Party, 'municipalRegistration' | 'email' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason'>> & {
     addresses: Array<Pick<PartyAddress, 'kind' | 'state' | 'cityIbge'> & Partial<Pick<PartyAddress, 'street' | 'number' | 'complement' | 'district'
       | 'postalCode' | 'city' | 'country' | 'countryBacen'>> & {
@@ -93,6 +93,7 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         id: parties.id, kind: parties.kind, name: parties.name, documentKind: parties.documentKind, documentValue: parties.documentValue,
         stateRegistration: parties.stateRegistration, taxpayerIndicator: parties.taxpayerIndicator, municipalRegistration: parties.municipalRegistration,
         email: parties.email, foreignTaxId: parties.foreignTaxId, foreignTaxIdAbsenceReason: parties.foreignTaxIdAbsenceReason,
+        ownerId: parties.ownerId, roles: parties.roles,
       }).from(parties)
         .where(and(eq(parties.tenantId, scope.tenantId), eq(parties.companyId, scope.companyId), eq(parties.id, id), isNull(parties.deletedAt),
           isNull(parties.anonymizedAt)));
@@ -114,7 +115,7 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         // mudou" sem nada ter mudado. FIX-O19 (T6, R-F4-41): principal → cobrança → entrega, depois posição, `created_at` e id.
         .orderBy(partyAddressFiscalRank(partyAddresses.kind), asc(partyAddresses.position), asc(partyAddresses.createdAt), asc(partyAddresses.id));
       return {
-        id: row.id, kind: row.kind, name: row.name,
+        id: row.id, kind: row.kind, name: row.name, ownerId: row.ownerId, roles: row.roles,
         ...(row.documentKind && row.documentValue ? { document: { kind: row.documentKind, value: row.documentValue } } : {}),
         ...(row.stateRegistration ? { stateRegistration: row.stateRegistration } : {}),
         ...(row.municipalRegistration ? { municipalRegistration: row.municipalRegistration } : {}),

@@ -165,13 +165,13 @@ describe('F2-H3: pedidos do titular (POST/GET /api/privacy/subject-requests)', (
     expect(auditOf(fixture, 'privacy.subject.request')).toHaveLength(1);
   });
 
-  it('F2-FIX9: repetir a chave de outra pessoa sem ver o titular → 403 (o replay não devolve o pedido sem reautorizar)', async () => {
+  it('F2-FIX9: repetir a chave de outra pessoa sem ver o titular → 404 (o replay não devolve o pedido sem reautorizar)', async () => {
     const fixture = await buildFixture();
     const idempotencyKey = key();
     expect((await openRequest(fixture, { idempotencyKey, details: 'cliente pediu por telefone' })).statusCode).toBe(201);
     // contador-1 registra pedidos de privacidade, mas não vê clientes.
     const replay = await openRequest(fixture, { idempotencyKey }, 'contador-1');
-    expect(replay.statusCode).toBe(403);
+    expect(replay.statusCode).toBe(404);
     expect(replay.body).not.toContain('cliente pediu por telefone');
   });
 
@@ -239,6 +239,46 @@ describe('F2-H3: pedidos do titular (POST/GET /api/privacy/subject-requests)', (
     expect(body(await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: REQUESTS })).data.total).toBe(2);
   });
 
+  it('"só os seus" em privacy_requests: decidir só vale para o pedido que a pessoa registrou; o de outra pessoa responde como inexistente', async () => {
+    const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create', 'approve'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });
+    const theirs = body(await openRequest(fixture, { type: 'acesso', partyId: undefined })).data;
+    const mine = body(await openRequest(fixture, { type: 'acesso', partyId: undefined }, 'vendedor-1')).data;
+    const ghost = '00000000-0000-4000-8000-0000000000ff';
+    const ask = async (id: string, suffix: string, method: 'GET' | 'POST', payload?: Record<string, unknown>) => {
+      const response = await sendAs(fixture.app, 'vendedor-1', { method, url: `${REQUESTS}/${id}/${suffix}`, ...(payload ? { payload } : {}) });
+      return `${response.statusCode} ${errorCode(response.body)}`;
+    };
+    for (const [suffix, method, payload] of [
+      ['complete', 'POST', { response: 'Dados enviados.' }], ['refuse', 'POST', { reason: 'Não se aplica.' }], ['doubts', 'GET', undefined],
+      [`doubts/${ghost}`, 'POST', { decision: 'manter' }], ['legal-decision', 'POST', { reason: 'Seguir com o apagamento.', holdIds: [ghost] }],
+    ] as const) {
+      expect(await ask(theirs.id, suffix, method, payload), suffix).toBe('404 PRIVACY_REQUEST_NOT_FOUND');
+      expect(await ask(ghost, suffix, method, payload), suffix).toBe('404 PRIVACY_REQUEST_NOT_FOUND');
+    }
+    expect((await sendAs(fixture.app, 'vendedor-1', { method: 'POST', url: `${REQUESTS}/${mine.id}/complete`, payload: { response: 'Dados enviados.' } })).statusCode).toBe(200);
+    expect(fixture.store.memory.requests.find((row) => row.request.id === theirs.id)?.request.status).toBe('aberto');
+  });
+
+  it('"só os seus" em privacy_requests: apagar a pessoa só vale com o pedido que quem apaga registrou', async () => {
+    const grants = [
+      { resource: 'privacy_requests' as const, actions: ['view', 'create', 'approve'] as const, ownOnly: true },
+      ...(['customers', 'suppliers'] as const).map((resource) => ({ resource, actions: ['view', 'edit', 'delete'] as const, ownOnly: false })),
+    ].map((grant) => ({ ...grant, actions: [...grant.actions] }));
+    const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });
+    const theirs = body(await openRequest(fixture)).data;
+    const erase = async (requestId: string) => {
+      const response = await sendAs(fixture.app, 'vendedor-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId, confirm: true } });
+      return `${response.statusCode} ${errorCode(response.body)}`;
+    };
+    expect(await erase(theirs.id)).toBe('404 PRIVACY_REQUEST_NOT_FOUND');
+    expect(await erase(randomUUID())).toBe('404 PRIVACY_REQUEST_NOT_FOUND');
+    expect(auditOf(fixture, 'privacy.subject.anonymize')).toHaveLength(0);
+    const mine = body(await openRequest(fixture, {}, 'vendedor-1')).data;
+    expect(await erase(mine.id)).toMatch(/^200 /u);
+  });
+
   it('concluir e recusar exigem privacy_requests.approve; fechado não reabre (409)', async () => {
     const fixture = await buildFixture();
     const request = body(await openRequest(fixture, { type: 'acesso' })).data;
@@ -276,10 +316,10 @@ describe('F2-H3: exportação (GET /api/parties/:id/personal-data)', () => {
     expect(JSON.stringify(events)).not.toMatch(/Maria|Rua das Flores|52998224725/u);
   });
 
-  it('atendente (sem approve) e quem aprova mas não vê clientes: 403; inexistente: 404', async () => {
+  it('atendente (sem approve) e quem aprova mas não vê clientes: 404; inexistente: 404', async () => {
     const fixture = await buildFixture();
     expect((await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `/api/parties/${fixture.maria.id}/personal-data` })).statusCode).toBe(403);
-    expect((await sendAs(fixture.app, 'contador-1', { method: 'GET', url: `/api/parties/${fixture.maria.id}/personal-data` })).statusCode).toBe(403);
+    expect((await sendAs(fixture.app, 'contador-1', { method: 'GET', url: `/api/parties/${fixture.maria.id}/personal-data` })).statusCode).toBe(404);
     expect((await sendAs(fixture.app, 'admin-1', { method: 'GET', url: '/api/parties/00000000-0000-4000-8000-000000000000/personal-data' })).statusCode).toBe(404);
   });
 });
@@ -466,6 +506,7 @@ describe('R-SEG-19: apagamento à espera de um processo', () => {
     const request = body(await openRequest(fixture)).data;
     const hold = body(await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'outro' } })).data;
     await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    // O contador do cenário aprova pedidos mas não vê a pessoa: para ele, ela não existe.
     for (const actor of ['atendente-1', 'vendedor-1', 'contador-1']) {
       const answers = [
         await sendAs(fixture.app, actor, { method: 'GET', url: holds(fixture.maria.id) }),
@@ -473,8 +514,13 @@ describe('R-SEG-19: apagamento à espera de um processo', () => {
         await sendAs(fixture.app, actor, { method: 'POST', url: `/api/privacy/legal-holds/${hold.id}/release` }),
         await sendAs(fixture.app, actor, { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason: 'O advogado liberou o apagamento', holdIds: [hold.id] } }),
       ];
-      expect(answers.map((answer) => answer.statusCode), actor).toEqual([403, 403, 403, 403]);
+      expect(answers.map((answer) => answer.statusCode), actor).toEqual(Array(4).fill(actor === 'contador-1' ? 404 : 403));
     }
+    const answer = async (id: string) => {
+      const response = await sendAs(fixture.app, 'contador-1', { method: 'POST', url: `/api/privacy/legal-holds/${id}/release` });
+      return [response.statusCode, errorCode(response.body), JSON.parse(response.body).error.message];
+    };
+    expect(await answer(hold.id), 'igual a um processo inexistente').toEqual(await answer(randomUUID()));
     expect(body(await sendAs(fixture.app, 'dono-1', { method: 'GET', url: REQUESTS })).data.items).toMatchObject([{ id: request.id, legalHold: { reasons: ['outro'] } }]);
   });
 });

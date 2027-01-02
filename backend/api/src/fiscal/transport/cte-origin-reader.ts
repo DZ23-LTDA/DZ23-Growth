@@ -12,19 +12,23 @@
  */
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { UUID_PATTERN } from '../issuance/reference.js';
+import { assertOriginReach } from '../origins/sale-origin.reader.js';
 import { PostgresTransportServiceRepository } from './transport-service.repository.js';
 
 import type { FiscalOriginKind, FiscalOriginReader, FiscalOriginSnapshot } from '../issuance/fiscal-document.types.js';
 import type { CteOriginPayload } from './cte-document.builder.js';
 import type { TransportServiceRepository } from './transport-service.repository.js';
 
+const notFound = () => new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND', 'A prestação de transporte não foi encontrada nesta empresa. Confira a lista de prestações.');
+
 export function createCteOriginReader<Tx>(repository: TransportServiceRepository<Tx>): FiscalOriginReader {
   return {
-    async read(tx, scope, origin): Promise<FiscalOriginSnapshot> {
+    async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
       if (origin.kind !== 'prestacao_transporte') throw new FiscalIssuanceError('FISCAL_ORIGIN_KIND_NOT_AVAILABLE', undefined, { originKind: origin.kind });
-      if (typeof origin.id !== 'string' || !UUID_PATTERN.test(origin.id)) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
+      if (typeof origin.id !== 'string' || !UUID_PATTERN.test(origin.id)) throw notFound();
       const row = await repository.findById(tx as Tx, scope, origin.id.toLowerCase());
-      if (!row) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND', 'A prestação de transporte não foi encontrada nesta empresa. Confira a lista de prestações.');
+      if (!row) throw notFound();
+      assertOriginReach(actor, row.ownerId, notFound);
       const ids = [...new Set([...row.parties.map((party) => party.partyId), ...row.deliveries.map((delivery) => delivery.recipientPartyId)])];
       const snapshots = await repository.partySnapshots(tx as Tx, scope, ids);
       if (snapshots.length !== ids.length) {

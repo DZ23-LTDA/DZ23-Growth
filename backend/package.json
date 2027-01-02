@@ -40,6 +40,7 @@
     "env:validate:examples": "node dist/scripts/validate-env-examples.js",
     "security:secrets": "node dist/scripts/check-secrets.js",
     "security:rotation": "node dist/scripts/secret-rotation-ledger-check.js",
+    "privacidade:mapa": "tsx scripts/mapa-dados-pessoais.ts",
     "security:rotation-env": "node dist/scripts/secret-rotation-check.js",
     "security:rotation-plan": "node dist/scripts/secret-rotation-plan.js",
     "security:rotation:import-provider-receipt": "node dist/scripts/secret-rotation-provider-receipt.js",
@@ -129,11 +130,11 @@
     "@types/pg": "^8.20.0",
     "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.1",
-    "@vitest/coverage-v8": "^4.1.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.8.0",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.65.0",
-    "vitest": "^4.1.9"
+    "vitest": "^4.1.12"
   }
 }

@@ -28,6 +28,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { fiscalIssueQuota } from './public-fiscal-focus.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -368,6 +369,7 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
       actorKind: 'pessoa',
       requestId: request.id,
       ownOnly: await ownOnlyFor(request, action),
+      reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction as Parameters<typeof hook>[1]);

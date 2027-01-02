@@ -15,6 +15,7 @@ import { dcePreviewHash, maskedDceDocument, resolveDce } from './dce-resolver.js
 import { assertDceDeclaration, validateDce } from './dce-rules.js';
 import { DCE_CREDENTIAL_STEPS, DCE_EMITTER_ROLES, DCE_NOTICE, DceError } from './dce.types.js';
 
+import type { PartyReach } from '../../parties/party-reach.js';
 import type { DceBackend, DceListQuery, DceScope } from './dce-data.js';
 import type { DceRoleCapabilities } from './dce-capabilities.js';
 import type { DceDeclaration, DceDeclarationInput, DceEmitterRole, DceIssue } from './dce.types.js';
@@ -33,6 +34,8 @@ export interface DceActorContext extends DceScope {
   actorKind: 'pessoa' | 'sistema';
   requestId?: string;
   ownOnly: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: sistema, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach | undefined;
   /** Trilha na MESMA transação da mudança. */
   audit(event: DceAuditEventInput, tx: unknown): Promise<void>;
 }
@@ -124,7 +127,7 @@ export class DceDeclarationService<Tx = unknown> {
     const scope = this.scopeOf(ctx);
     return this.deps.backend.transaction(scope, async (tx) => {
       const id = this.ids();
-      const resolved = await resolveDce(this.deps.backend, tx, scope, { ...input, id });
+      const resolved = await resolveDce(this.deps.backend, tx, scope, { ...input, id }, ctx.reachesParty);
       assertDceDeclaration(resolved);
       const at = this.deps.clock.now().toISOString();
       const declaration: DceDeclaration = { ...input, id, totalCents: dceTotalCents(input.items), createdBy: ctx.actorId, createdAt: at, updatedAt: at };
@@ -145,7 +148,8 @@ export class DceDeclarationService<Tx = unknown> {
       const current = await this.deps.backend.declarations.find(tx, scope, id, ctx.ownOnly ? ctx.actorId : undefined);
       if (!current) throw new DceError('DCE_DECLARATION_NOT_FOUND');
       if (await this.deps.backend.declarations.isLocked(tx, scope, current.id)) throw new DceError('DCE_DECLARATION_LOCKED');
-      const resolved = await resolveDce(this.deps.backend, tx, scope, { ...input, id: current.id });
+      const resolved = await resolveDce(this.deps.backend, tx, scope, { ...input, id: current.id },
+        (party) => party.id === current.recipientPartyId || party.id === current.senderPartyId || ctx.reachesParty?.(party) !== false);
       assertDceDeclaration(resolved);
       const totalCents = dceTotalCents(input.items);
       const updated = await this.deps.backend.declarations.replace(tx, scope, current.id, input, totalCents, ctx.actorId, this.deps.clock.now().toISOString());

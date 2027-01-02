@@ -11,8 +11,10 @@ import {
 } from '../../banking/reconciliation/index.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { successResponse } from '../../core/responses.js';
+import { partyReach } from '../../parties/party-reach.js';
 import { CashFlowService } from '../../finance/cash-flow/cash-flow.service.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import { FinanceLedgerError } from '../../finance/ledger/ledger.types.js';
 import {
   batchBody,
   confirmBody,
@@ -267,6 +269,12 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
     return rule;
   };
 
+  /** A pessoa existe nesta empresa e está ao alcance de quem pede. */
+  const partyReached = async (tx: unknown, context: ReconciliationApiContext, partyId: string): Promise<boolean> => {
+    const party = await titles.parties.find(tx, context.scope, partyId);
+    return party !== null && partyReach(context.actorId, context.access, context.scope)(party);
+  };
+
   /** Categoria ativa do tipo da direção, centro ativo no escopo do perfil, pessoa desta empresa. */
   const assertRuleRefs = async (tx: unknown, context: ReconciliationApiContext, refs: {
     direction: FinanceDirection; categoryId?: string | undefined; costCenterId?: string | null | undefined; partyId?: string | null | undefined;
@@ -283,9 +291,7 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
       if (!centers.some((center) => lower(center.id) === lower(refs.costCenterId!) && center.active)) throw invalid('Centro de custo: escolha um centro ativo desta empresa.');
       if (!costCenterVisible(context.access, refs.costCenterId)) throw new ReconciliationApiError('FINANCE_SCOPE_DENIED');
     }
-    if (refs.partyId !== undefined && refs.partyId !== null && !(await titles.parties.find(tx, context.scope, refs.partyId))) {
-      throw invalid('Pessoa: não encontrada nesta empresa.');
-    }
+    if (refs.partyId !== undefined && refs.partyId !== null && !(await partyReached(tx, context, refs.partyId))) throw invalid('Pessoa: não encontrada nesta empresa.');
   };
 
   const created = (reply: FastifyReply, request: FastifyRequest, view: ReconciliationView) =>
@@ -363,7 +369,11 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
 
     createTitle: async (request: FastifyRequest, reply: FastifyReply) => {
       const body = createTitleBody.parse(request.body ?? {});
-      return created(reply, request, await reconcile(request, (service, tx, actor, scope) => service.createTitleAndReconcile(tx, actor, scope, exact(body))));
+      const context = await write(request);
+      return created(reply, request, await titles.transaction(context.scope, async (tx) => {
+        if (body.partyId && !(await partyReached(tx, context, body.partyId))) throw new FinanceLedgerError('FINANCE_REF_NOT_FOUND');
+        return serviceFor(context).createTitleAndReconcile(tx, actorOf(context), context.scope, exact(body));
+      }));
     },
 
     transfer: async (request: FastifyRequest, reply: FastifyReply) => {
@@ -472,7 +482,9 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
         if (body.costCenterId !== undefined) patch.costCenterId = body.costCenterId === null ? null : lower(body.costCenterId);
         if (body.action !== undefined) patch.action = body.action;
         assertRange(patch.amountMinCents !== undefined ? patch.amountMinCents : before.amountMinCents, patch.amountMaxCents !== undefined ? patch.amountMaxCents : before.amountMaxCents);
-        await assertRuleRefs(tx, context, { direction: before.direction, categoryId: body.categoryId, costCenterId: body.costCenterId, partyId: body.partyId });
+        await assertRuleRefs(tx, context, { direction: before.direction, categoryId: body.categoryId, costCenterId: body.costCenterId,
+          // A pessoa que a regra já tem segue valendo.
+          partyId: body.partyId?.toLowerCase() === before.partyId?.toLowerCase() ? undefined : body.partyId });
         const after = await titles.savepoint(tx, (inner) => backend.store.updateRule(inner, context.scope, before.id, patch));
         if (!after) throw new ReconciliationError('RECONCILIATION_RULE_NOT_FOUND');
         await context.audit({ action: 'reconciliation.rule_updated', resource: 'fin_reconciliation_rules', recordId: before.id, summary: `Regra de conciliação alterada: "${after.matchText}"`,

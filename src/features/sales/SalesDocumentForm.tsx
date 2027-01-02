@@ -18,7 +18,7 @@ import { DraftDayChoice } from "@/features/drafts/DraftDayChoice";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
 import { useDraftDay, type DraftDayField } from "@/features/drafts/useDraftDay";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
-import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper, makeIdempotencyKey } from "@/lib/idempotency";
 
 import { PAYMENT_METHODS, type PaymentMethod, type SalesDocument } from "../../../backend/shared/src/sales";
@@ -170,6 +170,11 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   }, [seedValues]);
   useSeedDays(day, seedValues, ["issueDate", "firstDueDate"], { enabled: !editingDoc });
   useSeedDays(day, seedStartDate, ["startDate"], { enabled: !editingDoc });
+  // Contrato usa a data de início; orçamento e venda usam a data do documento.
+  // Parcelado também depende do 1º vencimento, que nasce com o mesmo dia.
+  const waitingDay = !editingDoc && (values.kind === "recorrente"
+    ? awaitingDay(day, values.recurrence.startDate)
+    : awaitingDay(day, values.issueDate) || (values.paymentMode === "parcelado" && awaitingDay(day, values.firstDueDate)));
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -799,12 +804,12 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
           </p>
           <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Cancelar</Button>
           {!editingDoc ? (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ andNew: true, send: false })}>Salvar e criar outro</Button>
+            <Button type="button" variant="outline" disabled={busy || waitingDay} onClick={() => void submit({ andNew: true, send: false })}>Salvar e criar outro</Button>
           ) : null}
           {kind === "orcamento" && !editingDoc ? (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ andNew: false, send: true })}>Salvar e enviar</Button>
+            <Button type="button" variant="outline" disabled={busy || waitingDay} onClick={() => void submit({ andNew: false, send: true })}>Salvar e enviar</Button>
           ) : null}
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" disabled={busy || waitingDay}>
             {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
             {editingDoc ? "Salvar alterações" : "Salvar"}
           </Button>

@@ -1,4 +1,4 @@
-import { canViewAllOf, requireAccess, requireAnyAccess } from '../../access-control/require-access.js';
+import { canViewAllOf, requireAccess, requireAnyAccess, requireCompanyWideAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, auditHook } from '../../audit-trail/audit-writer.js';
 import { successResponse } from '../../core/responses.js';
 import { PricingApiError, toPricingHttpError } from '../../pricing/pricing-api.service.js';
@@ -18,9 +18,12 @@ import {
   updatePriceListBodySchema,
   updateSalespersonBodySchema,
 } from './pricing.schemas.js';
+import { reachWithOwnRecord } from '../../parties/own-record-party.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessTarget } from '../../access-control/access-policy.js';
+import type { DatabaseService } from '../../database/index.js';
 import type { AuditSink } from '../../audit-trail/audit-trail.service.js';
 import type { PricingApiService, PricingContext, SalesSettingsCommand } from '../../pricing/pricing-api.service.js';
 import type { PricingScope } from '../../pricing/pricing.repository.js';
@@ -54,6 +57,8 @@ export type PricingRouteDependencies = {
   isActiveMember: (request: FastifyRequest, userId: string) => Promise<boolean>;
   /** Hoje da EMPRESA (AAAA-MM-DD) para o preço unitário sem `on`. */
   today: (scope: PricingScope) => Promise<string>;
+  /** Banco para o passo que continua um registro da pessoa (`reachWithOwnRecord`); ausente no app em memória. */
+  database?: Pick<DatabaseService, 'withTenantCompanyScope'>;
 };
 
 type Session = { scope: PricingScope; actorId: string };
@@ -78,7 +83,7 @@ export const pricingAccessFirst = {
   },
   writeRules: () => async (request: FastifyRequest) => {
     sessionOf(request, 'workspace:data:write');
-    await requireAccess(request, { resource: 'commissions', action: 'approve' });
+    await requireCompanyWideAccess(request, { resource: 'commissions', action: 'approve' }); // regra é da empresa, sem dono
   },
   /** R-F6-73: as regras que o formulário de venda e o PDF usam: vendas (ver). */
   readSalesRules: () => async (request: FastifyRequest) => {
@@ -264,7 +269,11 @@ export async function handleDeleteCommissionRule(request: FastifyRequest, reply:
 export async function handleUnitPrice(request: FastifyRequest, dependencies: PricingRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:read');
   const query = unitPriceQuerySchema.parse(request.query ?? {});
-  const result = await dependencies.service.unitPrice(session.scope, { ...exact(query), on: query.on ?? await dependencies.today(session.scope) });
+  // O item novo de um orçamento ou pedido da pessoa usa a tabela do cliente que já está nele.
+  const reaches = query.partyId === undefined ? undefined : await reachWithOwnRecord(dependencies.database,
+    partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
+    { from: 'venda_em_aberto', scope: session.scope, actorId: session.actorId, partyId: query.partyId });
+  const result = await dependencies.service.unitPrice(session.scope, { ...exact(query), on: query.on ?? await dependencies.today(session.scope) }, reaches);
   return successResponse(result, request.id);
 }
 

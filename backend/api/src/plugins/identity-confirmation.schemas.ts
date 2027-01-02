@@ -98,7 +98,11 @@ export const passkeySchemas = {
   registrationVerify: {
     tags, security, summary: 'Confere e cadastra a chave de acesso',
     body: body(['name', 'response'], { name: text(80), response: webauthnResponse }),
-    response: { 200: success(passkeyItem), ...securedErrors },
+    description: 'Quem ainda não tem códigos de recuperação recebe 10 em `recoveryCodes`, mostrados só nesta resposta.',
+    response: {
+      200: success({ ...passkeyItem, properties: { ...passkeyItem.properties, recoveryCodes: { type: 'array', items: { type: 'string' } } } }),
+      ...securedErrors,
+    },
   },
   loginOptions: {
     tags, summary: 'Começa a entrada com chave de acesso', description: 'A mesma resposta para qualquer e-mail, com a lista de chaves sempre vazia: o aparelho acha a própria chave. O e-mail não é procurado. A chave que o aparelho não acha sozinho usa `password-first`.',
@@ -154,10 +158,11 @@ export const passkeySchemas = {
     tags, security, summary: 'Lista as chaves de acesso da pessoa',
     response: { 200: success({
       type: 'object',
-      required: ['passkeys', 'emailProven'],
+      required: ['passkeys', 'emailProven', 'canSendEmail'],
       properties: {
         passkeys: { type: 'array', items: passkeyItem },
         emailProven: { type: 'boolean', description: 'O e-mail da própria pessoa já foi comprovado. Informativo: sem isso, o cadastro é recusado (AUTH_EMAIL_PROOF_REQUIRED).' },
+        canSendEmail: { type: 'boolean', description: 'false: o link que comprova o e-mail não sairia agora.' },
       },
     }), ...securedErrors },
   },
@@ -195,7 +200,16 @@ export const passkeySchemas = {
   reviewFinish: {
     tags, summary: 'Termina a revisão: remove as chaves que a pessoa não reativou',
     body: body(['ticket'], { ticket }),
-    response: { 200: success({ type: 'object', required: ['removed'], properties: { removed: { type: 'integer', minimum: 0 } } }), ...publicErrors, ...reviewErrors },
+    response: {
+      200: success({
+        type: 'object', required: ['removed', 'kept'],
+        properties: {
+          removed: { type: 'integer', minimum: 0 },
+          kept: { type: 'integer', minimum: 0, description: 'Continuam suspensas: são a última proteção de quem precisa dela, e só saem depois de outra prova.' },
+        },
+      }),
+      ...publicErrors, ...reviewErrors,
+    },
   },
 };
 

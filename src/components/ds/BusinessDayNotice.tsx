@@ -1,3 +1,6 @@
+import { onlineManager } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+
 import { Button } from "@/components/ui/button";
 import type { BusinessDay } from "@/hooks/useBusinessDay";
 
@@ -6,7 +9,11 @@ import type { BusinessDay } from "@/hooks/useBusinessDay";
  * carrega ou com erro a tela não sugere dia nenhum (nada de Brasília por chute) e a pessoa escolhe a data.
  */
 export function BusinessDayNotice({ day, className = "" }: { day: Pick<BusinessDay, "state" | "retry">; className?: string }) {
+  const online = useSyncExternalStore((listener) => onlineManager.subscribe(listener), () => onlineManager.isOnline());
   if (day.state === "ready") return null;
+  if (day.state === "loading" && !online) {
+    return <p role="status" className={`text-xs font-medium text-foreground ${className}`.trim()}>Sem internet: não dá para saber o dia de hoje. Escolha a data para continuar ou espere a conexão voltar.</p>;
+  }
   if (day.state === "loading") {
     return <p role="status" className={`text-xs text-muted-foreground ${className}`.trim()}>Lendo o fuso horário da empresa para sugerir o dia de hoje. Se preferir, escolha a data agora.</p>;
   }

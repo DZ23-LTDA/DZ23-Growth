@@ -18,7 +18,8 @@ import {
 } from '../api/src/fiscal/origins/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.js';
-import { POS_SYSTEM_ACTOR, posConsumerPartyId, posMirrorSaleId } from '../api/src/pos/pos-sales.bridge.js';
+import { posConsumerPartyId } from '../api/src/pos/pos-consumer.js';
+import { POS_SYSTEM_ACTOR, posMirrorSaleId } from '../api/src/pos/pos-sales.bridge.js';
 import { postgresSaleFiscalView } from '../api/src/sales/sales-fiscal-view.js';
 import { DrizzleSalesRepository } from '../api/src/sales/sales.repository.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';

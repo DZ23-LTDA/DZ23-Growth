@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { decideAccess } from '../access-control/access-policy.js';
-import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { conversationErasePorts } from '../composition/index.js';
 import { successResponse } from '../core/responses.js';
@@ -20,7 +20,7 @@ import {
   privacyErrors,
   withoutHoldDetails,
 } from '../privacy/subject-requests/index.js';
-import { decidePartyView } from '../routes/parties/party-access.js';
+import { decidePartyView, assertPartyDecision } from '../routes/parties/party-access.js';
 import { workerAuditRequest } from '../scheduler/operations-worker.runtime.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -139,10 +139,10 @@ async function effectiveAccess(request: FastifyRequest): Promise<EffectiveAccess
   return service.forRequest(request);
 }
 
-/** Quem pede vê a pessoa (pelos papéis e pelo dono); senão 403. */
+/** Quem pede vê a pessoa (pelos papéis e pelo dono); senão, o 404 da pessoa inexistente. */
 function enforcePartyView(actorId: string, access: EffectiveAccess, party: PrivacyParty): void {
-  const view = decidePartyView(actorId, access, { roles: party.roles, ownerId: party.ownerId });
-  if (!view.allowed) throw new AccessDeniedError(view.code, accessDeniedMessage(view.code, view.target));
+  const subject = { roles: party.roles, ownerId: party.ownerId };
+  assertPartyDecision(actorId, access, subject, decidePartyView(actorId, access, subject), privacyErrors.partyNotFound);
 }
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {
@@ -327,6 +327,15 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
     };
   }
 
+  /** "Só os seus": decidir vale para o pedido que a própria pessoa registrou; o de outra responde como inexistente. */
+  async function requireReachableRequest(request: FastifyRequest, context: PrivacyContext, id: string): Promise<void> {
+    const target = { resource: 'privacy_requests', action: 'approve' } as const;
+    const access = await effectiveAccess(request);
+    if (decideAccess(context.actorId, access, { ...target, record: { ownerId: `${context.actorId}:outra-pessoa` } }).allowed) return;
+    const found = await service.get(context.scope, id);
+    if (!found || !decideAccess(context.actorId, access, { ...target, record: { ownerId: found.createdBy } }).allowed) throw privacyErrors.requestNotFound();
+  }
+
   /** Por qual processo o pedido espera: só para quem decide os pedidos. */
   async function viewFor(request: FastifyRequest): Promise<<T extends Pick<SubjectRequest, 'legalHold'>>(item: T) => T> {
     return decideAccess(requireAuthentication(request).id, await effectiveAccess(request), { resource: 'privacy_requests', action: 'approve' }).allowed ? (item) => item : withoutHoldDetails;
@@ -380,6 +389,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
         const context = await contextFor(request, 'workspace:data:write');
         const { id } = idParamsSchema.parse(request.params);
         const body = bodySchema.parse(request.body) as { response?: string; reason?: string };
+        await requireReachableRequest(request, context, id);
         const closed = await service.close(context, id, status, (body.response ?? body.reason)!);
         return successResponse(closed, request.id);
       });
@@ -399,6 +409,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       const context = await contextFor(request, 'workspace:data:write');
       const { id } = idParamsSchema.parse(request.params);
       const body = anonymizeBodySchema.parse(request.body);
+      await requireReachableRequest(request, context, body.requestId);
       const result = await service.anonymize(context, id, { requestId: body.requestId, ...(body.confirm !== undefined ? { confirm: body.confirm } : {}) });
       return successResponse(result, request.id);
     });
@@ -416,7 +427,9 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
     async (request: FastifyRequest) => {
       companyQuerySchema.parse(queryObject(request));
       const context = await contextFor(request, 'workspace:data:read');
-      return successResponse({ items: await doubts?.list(context, idParamsSchema.parse(request.params).id) ?? [] }, request.id);
+      const { id } = idParamsSchema.parse(request.params);
+      await requireReachableRequest(request, context, id);
+      return successResponse({ items: await doubts?.list(context, id) ?? [] }, request.id);
     });
 
   app.post('/api/privacy/subject-requests/:id/doubts/:doubtId', { schema: decideEraseDoubtRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
@@ -425,6 +438,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       const context = await contextFor(request, 'workspace:data:write');
       const { id, doubtId } = doubtParamsSchema.parse(request.params);
       const { decision, phone } = doubtBodySchema.parse(request.body);
+      await requireReachableRequest(request, context, id);
       if (!doubts) throw privacyErrors.doubtNotFound();
       return successResponse(await doubts.decide(context, id, doubtId, { decision, ...(phone ? { phone } : {}) }), request.id);
     });
@@ -451,6 +465,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       companyQuerySchema.parse(queryObject(request));
       const context = await contextFor(request, 'workspace:data:write');
       const { id } = idParamsSchema.parse(request.params);
+      await requireReachableRequest(request, context, id);
       return successResponse(await service.decideSuspended(context, id, legalDecisionBodySchema.parse(request.body)), request.id);
     });
 }

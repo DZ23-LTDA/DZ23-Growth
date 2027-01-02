@@ -1,3 +1,5 @@
+import { hiddenRecordReason, recordHiddenRecordReason } from '../access-control/record-access.js';
+import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { errorResponse } from '../core/responses.js';
 import { normalizeError } from '../core/errors.js';
 
@@ -60,6 +62,9 @@ export async function registerErrorHandlerPlugin(app: FastifyInstance): Promise<
     const normalized = normalizeError(error);
 
     logHandledRequestError(request.log, normalized, error);
+    // Sem esperar: a demora da resposta é a mesma de um registro inexistente.
+    const hiddenReason = hiddenRecordReason(error);
+    if (hiddenReason) void recordHiddenRecordReason(request, auditSinkOf(app), hiddenReason);
 
     for (const [name, value] of Object.entries(normalized.headers ?? {})) {
       reply.header(name, value);

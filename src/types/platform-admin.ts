@@ -54,12 +54,14 @@ export interface PlatformSecondFactorRequest {
   name: string;
   email: string;
   phone: string;
-  /** null: o servidor não conseguiu consultar as empresas agora. */
-  companies: string[] | null;
+  /** null: o servidor não conseguiu consultar as empresas agora. Ausente na lista do dono, que só mostra a própria equipe. */
+  companies?: string[] | null;
   emailVerified: boolean;
   /** O que a pessoa provou ao pedir: só a senha (login), a conta Google ou o link do e-mail. */
   origin: "login" | "google" | "password_reset";
   createdAt: string;
+  /** Depois desta hora a própria pessoa conclui: ela provou o e-mail e a senha atual. */
+  waitUntil?: string;
 }
 
 export type SecondFactorIdentityCheck = "phone_call" | "video_call" | "in_person";
@@ -251,6 +253,8 @@ export interface PlatformSystemHealth {
   disk: { totalBytes: number; usedBytes: number; usedPercent: number; status: "available" | "unavailable" };
   process: { uptimeSeconds: number; residentMemoryBytes: number; heapUsedBytes: number; cpuPercent: number };
   containers: { status: "unavailable"; reason: string };
+  /** `error`: a verificação em duas etapas já é exigida e a API não consegue mandar e-mail. */
+  email?: { status: "ok" | "error" | "not_configured" | "unknown"; reasonCode: "EMAIL_PROVIDER_NOT_CONFIGURED" | "EMAIL_SENDER_NOT_ALLOWED" | null };
   providerEgress: {
     status: "healthy" | "degraded" | "unavailable";
     checkedAt: string;

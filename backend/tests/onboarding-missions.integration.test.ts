@@ -8,7 +8,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { provisionCompanyAccessPresets } from '../api/src/access-control/access.repository.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/setup.repository.js';
-import { posConsumerPartyId } from '../api/src/pos/pos-sales.bridge.js';
+import { posConsumerPartyId } from '../api/src/pos/pos-consumer.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
 import { OwnerMissionsService } from './helpers/owner-missions.js';
 import { validEnv } from './helpers/env.js';

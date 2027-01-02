@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Fingerprint } from "lucide-react";
+import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,7 @@ import { PASSKEY_UNSUPPORTED, passkeyErrorMessage, passkeySupported, serverCodeO
 
 /**
  * Logo depois de redefinir a senha: as chaves de acesso estão suspensas. A pessoa reativa, com o próprio aparelho, só as que
- * reconhece; ao concluir, as outras são removidas. Quem sai antes encontra as mesmas chaves, suspensas, em Segurança.
+ * reconhece; as outras não voltam a funcionar: o servidor as remove ou, para quem precisa de proteção, mantém suspensas. Quem sai antes encontra as mesmas chaves, suspensas, em Segurança.
  */
 export function PasskeyReviewPanel({ review, onDone }: { review: PasskeyReview; onDone: () => void }) {
   const [items, setItems] = useState(review.passkeys);
@@ -47,14 +48,15 @@ export function PasskeyReviewPanel({ review, onDone }: { review: PasskeyReview; 
   }, "Não foi possível reativar a chave de acesso. Tente de novo.");
 
   const finish = () => run(async () => {
-    await PasskeyApiClient.reviewFinish(review.ticket);
+    const { kept } = await PasskeyApiClient.reviewFinish(review.ticket);
+    if (kept > 0) toast.info("Suas chaves continuam suspensas. Para entrar, reative uma com o aparelho dela ou use um código de recuperação.");
     onDone();
   }, "Não foi possível concluir a revisão. Tente de novo.");
 
   return (
     <div className="mt-3 space-y-4">
       <p ref={introRef} tabIndex={-1} className="text-sm outline-none">
-        Senha redefinida. Por segurança, suas chaves de acesso foram suspensas. Reative só as que você reconhece: o navegador vai pedir o aparelho de cada uma. As outras serão removidas.
+        Senha redefinida. Por segurança, suas chaves de acesso foram suspensas. Reative só as que você reconhece: o navegador vai pedir o aparelho de cada uma. As outras não voltam a funcionar.
       </p>
       <ul aria-label="Chaves de acesso suspensas" className="divide-y rounded-md border">
         {items.map((item) => (
@@ -77,7 +79,7 @@ export function PasskeyReviewPanel({ review, onDone }: { review: PasskeyReview; 
       {notice ? <Alert variant="destructive"><AlertDescription>{notice}</AlertDescription></Alert> : null}
       {expired ? null : (
         <Button type="button" className="w-full" disabled={busy} onClick={() => void finish()}>
-          {left === 0 ? "Concluir" : left === 1 ? "Concluir e remover a chave que sobrou" : `Concluir e remover as ${left} que sobraram`}
+          {left === 0 ? "Concluir" : left === 1 ? "Concluir sem a chave que sobrou" : `Concluir sem as ${left} que sobraram`}
         </Button>
       )}
       <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={onDone}>

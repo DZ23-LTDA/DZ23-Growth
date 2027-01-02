@@ -638,7 +638,8 @@ export class SaleV2Service<Tx = unknown> {
   private async assertClient(tx: Tx, ctx: SaleV2ActorContext, clientId: string | undefined | null): Promise<void> {
     const client = normalizedClientId(clientId);
     if (client === null) return;
-    if (!UUID.test(client) || !(await this.backend.repository.partyExists(tx, ctx.scope, client))) {
+    const party = UUID.test(client) ? await this.backend.repository.findParty(tx, ctx.scope, client) : null;
+    if (party === null || ctx.reachesParty?.(party) === false) {
       throw new SaleV2Error('POS_SALE_INVALID', POS_SALE_CLIENT_NOT_FOUND_MESSAGE, { field: 'clientId' });
     }
   }

@@ -1,6 +1,6 @@
 # Inventário dos checks REAIS de CI do DZ23 (Plano Mestre V3.1 §18.20 e §18.25).
 #
-# Fonte: .github/workflows/ci.yml (único workflow do repositório; HEAD 89ae438c) e os check-runs reais do
+# Fonte: .github/workflows/ci.yml (HEAD 89ae438c; o outro workflow, aviso-dependencias.yml, é semanal e não barra nada) e os check-runs reais do
 # commit d7e8c035 em DZ23-LTDA/DZ23-Growth (CI 48162080789, verde), lidos por
 # `gh api repos/DZ23-LTDA/DZ23-Growth/commits/d7e8c035/check-runs` em 09/12/2026.
 # `check_name` = nome exato que o GitHub mostra (é o que a proteção de branch usa).
@@ -67,8 +67,9 @@ checks:
   - job_id: postgres-isolation-matrix
     check_name: "PostgreSQL tenant isolation matrix"
     required: true
-    steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "vitest: tests/f6-isolamento-inquilino.integration.test.ts"]
-    note: "R-F6-51: matriz de acesso e isolamento dos relatórios (8 a 13 min), fora do job das integrações para não estourar o tempo dele."
+    steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "vitest: tests/f6-isolamento-inquilino.integration.test.ts",
+            "vitest: seg-etiqueta-e-resposta-pronta, seg-mapa-de-dados, seg-origem-do-aceite, seg-rotas-com-registro (*.integration.test.ts)"]
+    note: "R-F6-51: matriz dos relatórios (8 a 13 min) e teste por rota com identificador (cerca de 10 min), fora do job das integrações para não estourar o tempo dele."
 
   - job_id: postgres-report-plans
     check_name: "PostgreSQL report plans with volume"
@@ -114,6 +115,12 @@ checks:
     check_name: "public-smoke"
     required: false
     reason: "Bate em produção; só roda com vars.DZ23_PUBLIC_SMOKE_ENABLED == 'true' (ci.yml:232-248). Hoje: skipped."
+
+scheduled_workflows:
+  - file: .github/workflows/aviso-dependencias.yml
+    check_names: ["Aviso de dependências (raiz)", "Aviso de dependências (backend)"]
+    required: false
+    reason: "Toda segunda-feira e a pedido: falha alta ou crítica em qualquer pacote, inclusive de desenvolvimento. Não roda em push nem em pedido de junção, então não barra publicação."
 
 external_checks:
   - check_name: "Supabase Preview"

@@ -14,6 +14,8 @@ import { sql } from 'drizzle-orm';
 
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 
+import type { PartyRole } from '../parties/parties.types.js';
+import type { ReachableParty } from '../parties/party-reach.js';
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { AppointmentScope, AppointmentStatus, AppointmentType, WorkingInterval } from './appointment.types.js';
@@ -110,7 +112,7 @@ export interface AppointmentRepository<Tx> {
   insertRequest(tx: Tx, scope: AppointmentScope, row: AppointmentRequestRow): Promise<void>;
   /** Pessoa ativa da empresa (vínculo ativo, ou dono/administrador ativo do inquilino) — a mesma regra das OS (FIX-F5-O1). */
   professionalIsMember(tx: Tx, scope: AppointmentScope, memberId: string): Promise<boolean>;
-  customerExists(tx: Tx, scope: AppointmentScope, partyId: string): Promise<boolean>;
+  findCustomer(tx: Tx, scope: AppointmentScope, partyId: string): Promise<ReachableParty | null>;
   businessUnitExists(tx: Tx, scope: AppointmentScope, unitId: string): Promise<boolean>;
   /** OS da empresa; com `ownerId`, só a OS em que a pessoa é o técnico OU o vendedor (o "só os seus" da E1). */
   serviceOrderVisible(tx: Tx, scope: AppointmentScope, orderId: string, ownerId: string | null): Promise<boolean>;
@@ -274,9 +276,11 @@ export class PostgresAppointmentRepository implements AppointmentRepository<Data
       ORDER BY 1`)).length > 0;
   }
 
-  async customerExists(tx: DatabaseTransaction, scope: AppointmentScope, partyId: string): Promise<boolean> {    if (!UUID.test(partyId)) return false;
-    return (await rows(tx, sql`
-      SELECT 1 AS found FROM public.parties AS p WHERE ${scoped('p', scope)} AND p.id = ${partyId}::uuid AND p.deleted_at IS NULL`)).length === 1;
+  async findCustomer(tx: DatabaseTransaction, scope: AppointmentScope, partyId: string): Promise<ReachableParty | null> {
+    if (!UUID.test(partyId)) return null;
+    const [party] = await rows(tx, sql`
+      SELECT p.id::text AS id, p.owner_id AS "ownerId", p.roles FROM public.parties AS p WHERE ${scoped('p', scope)} AND p.id = ${partyId}::uuid AND p.deleted_at IS NULL`);
+    return party ? { id: String(party.id), ownerId: String(party.ownerId), roles: party.roles as PartyRole[] } : null;
   }
 
   async businessUnitExists(tx: DatabaseTransaction, scope: AppointmentScope, unitId: string): Promise<boolean> {

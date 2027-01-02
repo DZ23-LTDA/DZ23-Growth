@@ -537,11 +537,11 @@ describe('F4-D4: auditoria, linha do tempo e "só os seus"', () => {
     expect((await env.service.list(env.actor('contador-1'), {})).total).toBe(2);
   });
 
-  it('emitir com "só os seus" para operação de outra pessoa é recusado (403 ACCESS_OWN_ONLY)', async () => {
+  it('emitir com "só os seus" para operação de outra pessoa é recusado (404, como inexistente)', async () => {
     const other = '44444444-4444-4444-8444-444444444443';
     const env = setup({ owners: { [other]: 'vendedor-2' } });
     const error = await failure(env.service.issue(env.actor('vendedor-1', true), issueInput(env, { originId: other })));
-    expect((error as { code?: string; statusCode?: number })).toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    expect((error as { code?: string; statusCode?: number })).toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(env.backend.memory.documents()).toHaveLength(0);
   });
 

@@ -121,6 +121,8 @@ export class DrizzleSessionPersistenceClient implements SessionPersistenceClient
           refreshTokenHash: issued.refreshTokenHash,
           refreshTokenVersion: issued.refreshTokenVersion,
           rotatedAt: issued.rotatedAt ? new Date(issued.rotatedAt) : now,
+          // A troca de empresa não prova nada de novo nem perde o que a sessão já provou.
+          secondFactorAt: revokedRows[0].secondFactorAt,
           updatedAt: now,
         })
         .where(eq(authSessions.id, created.id))

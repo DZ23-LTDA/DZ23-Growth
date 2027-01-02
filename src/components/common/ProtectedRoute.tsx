@@ -1,10 +1,15 @@
+import { lazy, Suspense } from "react";
 import { Navigate, useLocation } from "react-router";
 import { RefreshCcw, ServerCrash } from "lucide-react";
 import { StateShell } from "@/components/common/states/StateShell";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/useAuth";
 import { useAuthStore } from "@/stores/authStore";
+import { blockedStatus } from "@/lib/http/secondFactorBlock";
 import { requiresTenantOnboarding } from "@/services/auth/onboarding-policy";
+
+const SecondFactorGate = lazy(() => import("@/components/auth/SecondFactorGate").then((module) => ({ default: module.SecondFactorGate })));
+const RecoveryInProgress = lazy(() => import("@/components/auth/RecoveryInProgress").then((module) => ({ default: module.RecoveryInProgress })));
 
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, loading, serverUnavailable } = useAuth();
@@ -12,6 +17,8 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const savedSession = useAuthStore((s) => Boolean(s.sessionId));
   const onboardingRequired = useAuthStore((s) => s.onboardingRequired);
   const backendRole = useAuthStore((s) => s.user?.backendRole);
+  const secondFactorBlock = useAuthStore((s) => blockedStatus(s.secondFactor));
+  const recovering = useAuthStore((s) => Boolean(s.secondFactor?.recovery));
   const location = useLocation();
   const authenticated = isAuthenticated || hasPersistedSession;
   if (loading && !authenticated) return null;
@@ -37,8 +44,9 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
     const redirect = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/auth/login?redirect=${redirect}`} replace />;
   }
+  if (secondFactorBlock) return <Suspense fallback={null}><SecondFactorGate status={secondFactorBlock} /></Suspense>;
   if (requiresTenantOnboarding({ onboardingRequired, backendRole }) && location.pathname !== "/onboarding") {
     return <Navigate to="/onboarding" replace />;
   }
-  return <>{children}</>;
+  return <>{recovering ? <Suspense fallback={null}><RecoveryInProgress /></Suspense> : null}{children}</>;
 }

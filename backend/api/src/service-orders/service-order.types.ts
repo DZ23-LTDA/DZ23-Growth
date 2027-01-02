@@ -5,6 +5,7 @@
  * Peças (reserva/consumo no estoque), agenda e cobrança NÃO são desta tarefa (E2, E3, E4): ficam só as portas
  * (`lockForUpdate`, `transitionInTransaction`) e os campos (`locationId` do item, estado `faturada`).
  */
+import type { PartyReach } from '../parties/party-reach.js';
 import type { AuditEvent } from '../audit-trail/audit-trail.service.js';
 
 export const SERVICE_ORDER_STATUSES = ['aberta', 'agendada', 'em_execucao', 'aguardando_aceite', 'concluida', 'faturada', 'cancelada'] as const;
@@ -60,6 +61,8 @@ export interface ServiceOrderContext extends ServiceOrderScope {
   requestId: string;
   ownOnly: boolean;
   unitIds: readonly string[] | null;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
   audit(event: AuditEvent, transaction?: unknown): Promise<void>;
 }
 

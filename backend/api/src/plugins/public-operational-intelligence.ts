@@ -41,5 +41,5 @@ export async function registerPublicOperationalIntelligenceRoutes(app: FastifyIn
  */
 async function visibilityFor(request: FastifyRequest) {
   const access = await request.server.access.forRequest(request);
-  return operationalVisibilityFor(request.actor?.id ?? '', access);
+  return operationalVisibilityFor(request.actor?.id ?? '', access, request.authContext?.businessUnitIds);
 }

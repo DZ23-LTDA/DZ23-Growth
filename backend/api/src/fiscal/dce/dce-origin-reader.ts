@@ -7,6 +7,7 @@
  */
 
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
+import { assertOriginReach } from '../origins/sale-origin.reader.js';
 import { resolveDce } from './dce-resolver.js';
 
 import type { FiscalOriginKind, FiscalOriginReader, FiscalOriginSnapshot } from '../issuance/fiscal-document.types.js';
@@ -14,14 +15,17 @@ import type { DceBackend } from './dce-data.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+const notFound = () => new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND', 'A declaração de conteúdo não foi encontrada nesta empresa. Confira a lista de declarações.');
+
 export function createDceOriginReader<Tx>(options: { backend: Pick<DceBackend<Tx>, 'declarations' | 'parties' | 'establishments' | 'municipalities'> }): FiscalOriginReader {
   const { backend } = options;
   return {
-    async read(tx, scope, origin, _actor): Promise<FiscalOriginSnapshot> {
+    async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
       if (origin.kind !== 'declaracao_conteudo') throw new FiscalIssuanceError('FISCAL_ORIGIN_KIND_NOT_AVAILABLE', undefined, { originKind: origin.kind });
-      if (!UUID.test(origin.id)) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND', 'A declaração de conteúdo não foi encontrada nesta empresa. Confira a lista de declarações.');
+      if (!UUID.test(origin.id)) throw notFound();
       const declaration = await backend.declarations.find(tx as Tx, scope, origin.id.toLowerCase());
-      if (!declaration) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND', 'A declaração de conteúdo não foi encontrada nesta empresa. Confira a lista de declarações.');
+      if (!declaration) throw notFound();
+      assertOriginReach(actor, declaration.createdBy, notFound);
       const resolved = await resolveDce(backend, tx as Tx, scope, declaration);
       return {
         kind: 'declaracao_conteudo',

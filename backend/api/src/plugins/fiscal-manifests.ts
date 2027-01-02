@@ -24,6 +24,7 @@ import {
 import { transportEmitterChoice } from '../fiscal/transport/carrier-settings.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -278,6 +279,7 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
   };
   const manifestCtx = async (request: FastifyRequest, session: Session, action: AccessAction): Promise<ManifestActorContext> => ({
     ...session.scope, actorId: session.actorId, ownOnly: await ownOnlyFor(request, action), audit: writer(request),
+    reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
   });
   const fiscalCtx = async (request: FastifyRequest, session: Session, action: AccessAction): Promise<FiscalActorContext> => ({
     ...session.scope, actorId: session.actorId, actorKind: 'pessoa', requestId: request.id, ownOnly: await ownOnlyFor(request, action), audit: writer(request),

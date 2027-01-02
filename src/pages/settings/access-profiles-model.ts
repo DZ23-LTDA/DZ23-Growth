@@ -1,6 +1,7 @@
 import {
   ACCESS_ACTIONS,
   ACCESS_RESOURCES,
+  supportsOwnOnly,
   type AccessAction,
   type AccessGrant,
   type AccessResource,
@@ -93,6 +94,21 @@ export const ACTION_LABELS: Readonly<Record<AccessAction, string>> = {
 /** Ordem de exibição da matriz: a do servidor. */
 export const MATRIX_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES;
 export const MATRIX_ACTIONS: readonly AccessAction[] = ACCESS_ACTIONS;
+
+/** DEC-83: dito na tela para o dono da empresa não supor o contrário. */
+export const UNIT_REACH_NOTE =
+  "Quem é de uma unidade vê a empresa inteira em vendas, oportunidades, contratos, pessoas, financeiro, notas e documentos. A unidade separa estoque, caixa, agenda, ordens de serviço, compras, tarefas e relatórios.";
+
+/** Por que a caixa "só os próprios" não aparece nestas áreas. */
+export const COMPANY_WIDE_NOTE =
+  "Em algumas áreas não há \"só os próprios\", porque o que está nelas é da empresa, e não de uma pessoa: contas bancárias, conciliação, lotes, estoque e configurações, por exemplo.";
+
+/** Áreas do perfil em que a marca antiga "só os próprios" não vale mais: ficam fechadas até alguém escolher. */
+export function closedByOwnOnly(grants: readonly AccessGrant[]): AccessResource[] {
+  return grants.filter((grant) => grant.ownOnly && grant.actions.length > 0 && !supportsOwnOnly(grant.resource)).map((grant) => grant.resource);
+}
+
+export const areaNames = (resources: readonly AccessResource[]): string => resources.map((resource) => RESOURCE_LABELS[resource]).join(", ");
 
 /** Perfil em edição. `id` nulo = perfil novo (ou cópia). */
 export interface ProfileDraft {
@@ -193,6 +209,14 @@ export function toggleOwnOnly(draft: ProfileDraft, resource: AccessResource, che
   return { ...draft, grants: { ...draft.grants, [resource]: { ...current, ownOnly: checked } } };
 }
 
+/** Resolve a marca antiga: `all` libera a empresa inteira na área; `none` tira a área do perfil. Só quem administra escolhe. */
+export function resolveClosedArea(draft: ProfileDraft, resource: AccessResource, choice: "all" | "none"): ProfileDraft {
+  if (choice === "all") return toggleOwnOnly(draft, resource, false);
+  const grants = { ...draft.grants };
+  delete grants[resource];
+  return { ...draft, grants };
+}
+
 /** Corpo de `POST/PUT /api/access/profiles`, na ordem do servidor. */
 export function toInput(draft: ProfileDraft): AccessProfileInput {
   const grants: AccessGrant[] = [];
@@ -234,7 +258,7 @@ export function previewVisibleScreens(draft: ProfileDraft, names: ScopeNames = {
   }
   for (const resource of MATRIX_RESOURCES) {
     const grant = draft.grants[resource];
-    if (grant?.ownOnly && grant.actions.length > 0) {
+    if (grant?.ownOnly && grant.actions.length > 0 && supportsOwnOnly(resource)) {
       notes.push(`Em ${RESOURCE_LABELS[resource]}, só os registros que a própria pessoa criou.`);
     }
   }
@@ -255,6 +279,10 @@ export interface ExplainedError {
 }
 
 const KNOWN_ERRORS: Readonly<Record<string, ExplainedError>> = {
+  ACCESS_OWN_ONLY_UNSUPPORTED: {
+    reason: "Uma das áreas escolhidas é da empresa inteira e não aceita \"só os próprios registros\".",
+    next: "Veja o aviso no alto do perfil: em cada área listada, libere a empresa inteira ou tire o acesso, e salve de novo.",
+  },
   PROFILE_NAME_TAKEN: {
     reason: "Já existe um perfil com este nome nesta empresa.",
     next: "Escolha outro nome e salve de novo.",

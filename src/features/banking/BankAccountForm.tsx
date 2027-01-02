@@ -7,7 +7,9 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
+import { awaitingDay, type BusinessDay } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { bankingErrorInfo, type BankAccount, type BankAccountCreateBody, type BankAccountPatchBody } from "./api";
@@ -29,6 +31,8 @@ export interface BankAccountFormProps {
   account: BankAccount | null;
   /** "Hoje" da empresa (AAAA-MM-DD): data de abertura padrão da conta nova. */
   today: string;
+  /** Dia da empresa ainda sem resposta: com a data vazia, salvar espera por ele. */
+  day?: BusinessDay | undefined;
   onSaved?: (account: BankAccount) => void;
 }
 
@@ -100,7 +104,7 @@ function toBody(values: Values, openingBalanceCents: number, original: BankAccou
  * número, saldo inicial e data de abertura. A abertura não passa do primeiro lançamento: o servidor
  * recusa (`BANK_ACCOUNT_OPENING_AFTER_ENTRIES`) e a tela diz até que dia dá.
  */
-export function BankAccountForm({ open, onOpenChange, account, today, onSaved }: BankAccountFormProps) {
+export function BankAccountForm({ open, onOpenChange, account, today, day, onSaved }: BankAccountFormProps) {
   const baseId = useId().replace(/:/gu, "");
   const ids = {
     name: `${baseId}-nome`, kind: `${baseId}-tipo`, bank: `${baseId}-banco`, branch: `${baseId}-agencia`, number: `${baseId}-numero`,
@@ -195,6 +199,7 @@ export function BankAccountForm({ open, onOpenChange, account, today, onSaved }:
 
   const bankData = kindHasBankData(values.kind);
   const title = account ? "Editar conta" : "Nova conta";
+  const waitingDay = day !== undefined && awaitingDay(day, values.openingDate);
 
   return (
     <>
@@ -206,7 +211,7 @@ export function BankAccountForm({ open, onOpenChange, account, today, onSaved }:
         footer={(
           <>
             <Button type="button" variant="outline" disabled={busy} onClick={requestClose}>Cancelar</Button>
-            <Button type="submit" form={`${baseId}-form`} disabled={busy}>
+            <Button type="submit" form={`${baseId}-form`} disabled={busy || waitingDay}>
               {busy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
               Salvar conta
             </Button>
@@ -301,6 +306,7 @@ export function BankAccountForm({ open, onOpenChange, account, today, onSaved }:
             />
             <Label htmlFor={ids.main}>Conta principal</Label>
           </div>
+          {day ? <BusinessDayNotice day={day} /> : null}
         </form>
       </SidePanel>
       <DiscardChangesDialog

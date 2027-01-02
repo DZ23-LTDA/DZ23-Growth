@@ -1,0 +1,58 @@
+name: Aviso de dependências
+
+# Aviso semanal de falha alta ou crítica em qualquer pacote, inclusive nas ferramentas de desenvolvimento. O CI confere só os pacotes de
+# produção: um aviso publicado depois não pode deixar o CI vermelho sem mudança de código. Aqui a execução reprovada é o próprio aviso,
+# e ela não barra publicação: não roda em push nem em pedido de junção. Lê só os lockfiles, sem instalar nem executar pacote.
+on:
+  schedule:
+    # Segunda-feira, 8h17 em Brasília.
+    - cron: "17 11 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aviso-dependencias
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  aviso:
+    name: Aviso de dependências (${{ matrix.nome }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nome: raiz, pasta: . }
+          - { nome: backend, pasta: backend }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Audit every dependency (high and critical)
+        working-directory: ${{ matrix.pasta }}
+        run: |
+          for attempt in 1 2 3; do
+            set +e
+            audit_output="$(npm audit --package-lock-only --audit-level=high 2>&1)"
+            audit_status=$?
+            set -e
+            printf '%s\n' "$audit_output"
+            if [ "$audit_status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eiq 'audit endpoint returned an error|npm warn audit (400|408|429|5[0-9]{2})|ECONNRESET|ETIMEDOUT' <<<"$audit_output"; then
+              exit "$audit_status"
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit "$audit_status"
+            fi
+            sleep "$((attempt * 10))"
+          done

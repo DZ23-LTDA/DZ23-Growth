@@ -4,8 +4,8 @@ import { Button } from "@/components/ui/button";
 import { accessKeyOffer } from "@/services/auth/access-key-offer";
 import { AuthApiClient } from "@/services/auth/auth-api-client";
 
-/** Antes da chave de acesso é preciso comprovar o e-mail: o caminho é o link de redefinição de senha. */
-export function EmailProofNotice({ email }: { email: string }) {
+/** Antes da chave de acesso é preciso comprovar o e-mail: o caminho é o link de redefinição de senha. `canSend` falso: o servidor não envia e-mail. */
+export function EmailProofNotice({ email, canSend = true }: { email: string; canSend?: boolean }) {
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
   const [failed, setFailed] = useState(false);
 
@@ -20,6 +20,15 @@ export function EmailProofNotice({ email }: { email: string }) {
       setFailed(true);
       setState("idle");
     }
+  }
+
+  if (!canSend) {
+    return (
+      <div className="space-y-2 rounded-md border p-3 text-sm">
+        <p>Antes de criar a chave de acesso, falta confirmar que este e-mail é seu.</p>
+        <p className="text-muted-foreground">O envio de e-mail não está funcionando agora, então o link não sairia. Continue usando o sistema e tente outro dia.</p>
+      </div>
+    );
   }
 
   return (

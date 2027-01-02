@@ -19,6 +19,7 @@ import {
 } from '../fiscal/fleet/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessResource } from '../access-control/access.types.js';
@@ -186,10 +187,11 @@ export async function registerFiscalFleetRoutes(app: FastifyInstance, dependenci
   const drivers = new DriverService({ backend, clock });
   const sink = dependencies.audit ?? auditSinkOf(app);
 
-  const ctx = (request: FastifyRequest, session: Session): FleetActorContext => {
+  const ctx = async (request: FastifyRequest, session: Session): Promise<FleetActorContext> => {
     const hook = auditHook(request, sink);
     return {
       ...session.scope, actorId: session.actorId,
+      reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction as Parameters<typeof hook>[1]);
@@ -201,7 +203,7 @@ export async function registerFiscalFleetRoutes(app: FastifyInstance, dependenci
   app.post('/api/fiscal/v2/fleet/vehicles', { schema: schemas.vehicleCreate, preValidation: writeFirst }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { idempotencyKey, ...body } = vehicleCreate.parse(request.body);
-    const result = await vehicles.create(ctx(request, session), { ...(withoutUndefined(body) as VehicleInput), idempotencyKey });
+    const result = await vehicles.create(await ctx(request, session), { ...(withoutUndefined(body) as VehicleInput), idempotencyKey });
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ vehicle: result.vehicle }, request.id));
   });
 
@@ -219,13 +221,13 @@ export async function registerFiscalFleetRoutes(app: FastifyInstance, dependenci
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     const { idempotencyKey, ...patch } = vehiclePatch.parse(request.body);
-    return successResponse({ vehicle: await vehicles.update(ctx(request, session), id, withoutUndefined(patch) as VehiclePatch & { expectedRowVersion: number }, idempotencyKey) }, request.id);
+    return successResponse({ vehicle: await vehicles.update(await ctx(request, session), id, withoutUndefined(patch) as VehiclePatch & { expectedRowVersion: number }, idempotencyKey) }, request.id);
   });
 
   app.post('/api/fiscal/v2/fleet/drivers', { schema: schemas.driverCreate, preValidation: writeFirst }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const body = driverCreate.parse(request.body);
-    const result = await drivers.create(ctx(request, session), body);
+    const result = await drivers.create(await ctx(request, session), body);
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ driver: result.driver }, request.id));
   });
 
@@ -243,6 +245,6 @@ export async function registerFiscalFleetRoutes(app: FastifyInstance, dependenci
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     const { idempotencyKey, ...patch } = driverPatch.parse(request.body);
-    return successResponse({ driver: await drivers.update(ctx(request, session), id, withoutUndefined(patch) as DriverPatch & { expectedRowVersion: number }, idempotencyKey) }, request.id);
+    return successResponse({ driver: await drivers.update(await ctx(request, session), id, withoutUndefined(patch) as DriverPatch & { expectedRowVersion: number }, idempotencyKey) }, request.id);
   });
 }

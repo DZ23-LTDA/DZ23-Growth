@@ -128,11 +128,11 @@ async function setup(repository: AgentToolRepository = new InMemoryAgentToolRepo
 }
 
 describe('F1-FIX18 item 1: cancelar decide com o registro (serviço)', () => {
-  it('vendedor "só os seus" não cancela o desconto pendente do negócio do colega (403, segue pendente)', async () => {
+  it('vendedor "só os seus" não cancela o desconto pendente do negócio do colega (404, segue pendente)', async () => {
     const { service, discount, statusOf, colleagueDeal } = await setup();
     const pending = await discount(colleagueDeal, 'vendedor-2', sellerApprover);
     expect(pending.status).toBe('pending_approval');
-    await expect(service.cancel(scope, pending.id, 'vendedor-1', 'cancel-1', sellerApprover)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.cancel(scope, pending.id, 'vendedor-1', 'cancel-1', sellerApprover)).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await statusOf(pending.id)).toBe('pending_approval');
   });
 
@@ -173,12 +173,12 @@ describe('F1-FIX18 item 1: troca de dono entre a aprovação e a execução', ()
     return { inner, hooks, repository };
   }
 
-  it('a conferência do run nega (403), o desconto não é aplicado, a operação fica denied e a negação vai para a trilha', async () => {
+  it('a conferência do run nega (404), o desconto não é aplicado, a operação fica denied e a negação vai para a trilha', async () => {
     const { inner, hooks, repository } = hookedRepository();
     const { service, records, discount, discountOf, statusOf, ownDeal } = await setup(repository);
     const pending = await discount(ownDeal, 'vendedor-1', sellerApprover);
     hooks.onApproved = () => { const row = records.rows.find((item) => item.id === ownDeal); if (row) row.ownerId = 'vendedor-2'; };
-    await expect(service.approve(scope, pending.id, 'vendedor-1', 'approve-1', sellerApprover)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.approve(scope, pending.id, 'vendedor-1', 'approve-1', sellerApprover)).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await discountOf(ownDeal)).toBe(0);
     expect(await statusOf(pending.id)).toBe('denied');
     expect(inner.audits.filter((event) => event.operationId === pending.id).map((event) => [event.action, event.outcome, event.errorCode ?? null]))
@@ -220,15 +220,15 @@ describe('F1-FIX18 itens 1 e 2: pelas rotas', () => {
     return { ...base, app: context.app };
   }
 
-  it('POST cancel: a rota repassa o perfil; "só os seus" recebe 403 no do colega e cancela o próprio', async () => {
+  it('POST cancel: a rota repassa o perfil; "só os seus" recebe 404 no do colega e cancela o próprio', async () => {
     const { app, service, discount, statusOf, ownDeal, colleagueDeal } = await routeSetup();
     const cancelSpy = vi.spyOn(service, 'cancel');
     const colleague = await discount(colleagueDeal, 'vendedor-2', salesManager);
     const own = await discount(ownDeal, 'vendedor-1', sellerApprover);
 
     const denied = await sendAs(app, 'vendedor-1', { method: 'POST', url: `/api/agent-tool-operations/${colleague.id}/cancel` });
-    expect(denied.statusCode, denied.body).toBe(403);
-    expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(denied.statusCode, denied.body).toBe(404);
+    expect(denied.json().error.code).toMatch(/_NOT_FOUND$/u);
     expect(await statusOf(colleague.id)).toBe('pending_approval');
     expect(cancelSpy).toHaveBeenCalledWith(expect.objectContaining(scope), colleague.id, 'vendedor-1', expect.any(String), sellerApprover);
 

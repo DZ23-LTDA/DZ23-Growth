@@ -74,7 +74,9 @@ import {
   isSendInFlight,
   nextRecheckDelayMs,
 } from './state-machine.js';
+import { hiddenRecord } from '../../access-control/record-access.js';
 
+import type { PartyReach } from '../../parties/party-reach.js';
 import type { FiscalDocumentRepository, FiscalIssuanceBackend } from './fiscal-document.repository.js';
 import type {
   CanonicalFiscalStatus,
@@ -395,7 +397,9 @@ export class FiscalIssuanceService<Tx = unknown> {
     if ('replay' in previous) return this.replayOrConflict(ctx, previous.replay, requestHash);
     const row = previous.row;
     if (!isRetryableFiscalStatus(row.status)) throw new FiscalIssuanceError('FISCAL_RETRY_NOT_ALLOWED', undefined, { status: row.status });
-    return this.reserveAndSend(ctx, {
+    // A pessoa da nota já gravada segue valendo; só uma pessoa nova é conferida.
+    const reachesParty: PartyReach = (party) => party.id === row.recipientPartyId || ctx.reachesParty?.(party) !== false;
+    return this.reserveAndSend({ ...ctx, reachesParty }, {
       origin: { kind: row.origin.kind, id: row.origin.id, ...(input.manual ? { manual: input.manual } : {}) }, type: row.type,
       establishmentId: row.establishmentId, previewHash: input.previewHash, keyHash, requestHash, standingApprovalId: row.standingApprovalId, retryOf: row,
     });
@@ -432,7 +436,7 @@ export class FiscalIssuanceService<Tx = unknown> {
         const replay = await this.repository.findByIdempotencyKey(tx, scope, plan.keyHash);
         if (replay) return { replay };
         // A origem de novo, na transação (a venda volta a ter a trava compartilhada; a devolução trava a original e confere o saldo).
-        const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId });
+        const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId, ownOnly: ctx.ownOnly, reachesParty: ctx.reachesParty });
         const { purpose, key, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
         // A decisão do preparo só vale para a MESMA operação e a MESMA última tentativa: mudou no meio, nada é gravado.
         if (!isDeepStrictEqual(origin, prepared.origin)) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
@@ -566,14 +570,14 @@ export class FiscalIssuanceService<Tx = unknown> {
    */
   private async prepareIssue(ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan): Promise<PreparedIssue> {
     const read = await this.deps.backend.transaction(scope, async (tx) => {
-      const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId });
+      const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId, ownOnly: ctx.ownOnly, reachesParty: ctx.reachesParty });
       const { purpose, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
       const sealed = latest && this.deps.requestVault && this.resendCandidate(latest, plan.previewHash) !== null
         ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
       return { origin, purpose, latest, sealed };
     });
     // FIX-O15 (item 5): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido FORA de transação. FIX-O21 (V3): depois
-    // da leitura da origem e do "só os seus" — quem não é o dono recebe o 403 sem nenhuma chamada ao emissor.
+    // da leitura da origem e do "só os seus" — quem não é o dono recebe a recusa sem nenhuma chamada ao emissor.
     const preflight: FiscalComposePreflight | undefined = this.deps.composer.preflight
       ? await this.deps.composer.preflight(scope, { type: plan.type, establishmentId: plan.establishmentId }) : undefined;
     const knownAt = this.now();
@@ -608,7 +612,7 @@ export class FiscalIssuanceService<Tx = unknown> {
   /** "Só os seus", nota viva da origem e tentativa substituída — no preparo e de novo na transação da emissão. */
   private async checkOrigin(tx: Tx, ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan, origin: FiscalOriginSnapshot) {
     if (ctx.ownOnly && origin.ownerUserId !== ctx.actorId) {
-      throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'fiscal', action: 'create' }));
+      throw hiddenRecord(new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND'), { code: 'ACCESS_OWN_ONLY', resource: 'fiscal', action: 'create' });
     }
     const purpose = purposeForOrigin(origin.kind);
     const key = { originKind: origin.kind, originId: origin.id, type: plan.type, purpose };

@@ -25,6 +25,17 @@ compartilhados.
 | Ops evidence | `npm run ops:evidence` | Public endpoints, status page, containers, runtime gates, logs agregados e backup passam. | Build mismatch, container ausente, runtime gate falha, backup sem checksum/gzip OK. |
 | Secrets versionados | `npm run security:secrets` | Nenhum segredo versionado detectado. | Qualquer segredo/versioned secret encontrado. |
 
+### E-mail: dois processos, a mesma configuracao
+
+A API decide se ha como mandar e-mail; o processo `password-reset-outbox` entrega. Os dois precisam de `RESEND_API_KEY`, `SMTP_FROM` e `EMAIL_SENDER_DOMAIN` iguais, antes
+de ligar o envio real: o primeiro e-mail aceito pelo provedor passa a exigir a verificacao em duas etapas, sem volta.
+
+| Conferir | Passa quando | Bloqueia quando |
+| --- | --- | --- |
+| Registro da API ao iniciar | nao ha `second_factor_api_without_email` | o erro aparece: falta configuracao **na API** (`reasonCode` diz qual; o valor nunca sai) |
+| Administracao master, Saude do sistema | nao ha o aviso "A API nao consegue mandar e-mail" | o aviso aparece |
+| Registro do processo que entrega | nao ha `second_factor_keys_without_notice` | ha chave de integracao 7 dias alem do prazo e ninguem recebeu o aviso; ela para 30 dias depois do prazo |
+
 ## Evidencia Por Servico
 
 | Servico | Evidencia minima | Observacao |

@@ -2,6 +2,7 @@ export { authTemporarilyUnavailableError, PublicAuthError, type PublicAuthErrorC
 export {
   issueStepUpAccess,
   passkeyOriginOf,
+  publicTotpError,
   requestAuditMetadata,
   requestDevice,
   requireIdentityConfirmation,
@@ -28,6 +29,7 @@ export {
   handleStepUpPassword,
   handleStepUpStatus,
   lastSignInMethod,
+  markEnrolledSession,
   handlePublicAuthRegister,
   handlePublicAuthMe,
   handlePublicAuthLogout,
@@ -55,6 +57,7 @@ export {
   handlePublicAuthTotpSetup,
   handlePublicAuthTotpConfirm,
   handlePublicAuthTotpDisable,
+  handleCancelOwnSecondFactorRequest,
   handlePublicSecondFactorRequest,
   withLoginAvailable,
   type PublicAuthTotpRequiredResult,

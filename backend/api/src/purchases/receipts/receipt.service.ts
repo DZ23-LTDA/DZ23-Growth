@@ -21,6 +21,7 @@ import {
   assertReceiptTotals, checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
 } from './receipt-math.js';
 import { PurchaseReceiptError } from './receipt.errors.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -316,7 +317,9 @@ export class PurchaseReceiptService<Tx = unknown> {
         };
       }
       const supplier = (await this.backend.purchases.references.suppliers(tx, ctx.scope, [shape.supplierPartyId])).get(shape.supplierPartyId);
-      if (!supplier || !supplier.isSupplier || !supplier.active) throw new PurchaseReceiptError('PURCHASE_RECEIPT_SUPPLIER_INVALID');
+      // Com pedido, o fornecedor já foi escolhido nele; sem pedido, segue o alcance de quem recebe.
+      if (!supplier || !supplier.isSupplier || !supplier.active
+        || (shape.purchaseOrderId === null && !partyReach(ctx.actorId, ctx.access, ctx.scope)(supplier))) throw new PurchaseReceiptError('PURCHASE_RECEIPT_SUPPLIER_INVALID');
       const location = await this.backend.purchases.references.location(tx, ctx.scope, shape.locationId);
       if (!location || !location.active || !this.unitAllowed(ctx, location.businessUnitId)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_LOCATION_INVALID');
       const at = this.now().toISOString();

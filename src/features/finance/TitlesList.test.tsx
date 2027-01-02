@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { expectNoAxeViolations } from "@/test/axe";
 import { apiMock, routeApi, setViewport } from "@/test/parties";
+import { esperarReactOcioso } from "@/test/reactOcioso";
 import type { FakeAccessOptions } from "@/test/access";
 
 import { TitlesList } from "./TitlesList";
@@ -222,12 +223,15 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     setViewport(390);
     renderList();
     await screen.findByText("Mensalidade de novembro");
+    // A busca espera 300 ms para valer: esse tempo passa antes do axe, dentro do act.
+    await esperarReactOcioso(document.body, { silencioMs: 350 });
     await expectNoAxeViolations(document.body);
   });
 
   it("acessibilidade (axe) da lista", async () => {
     renderList();
     await screen.findByText("Mensalidade de novembro");
+    await esperarReactOcioso(document.body, { silencioMs: 350 });
     await expectNoAxeViolations(document.body);
   });
 });

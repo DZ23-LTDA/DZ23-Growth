@@ -11,6 +11,7 @@
  */
 import { ctribnacOf, recipientFromParty } from './origin-mapping.js';
 import { partyIdentification } from './origin-identification.js';
+import { originNotFound } from './sale-origin.reader.js';
 
 import type { FiscalOriginReader, FiscalOriginSnapshot } from '../issuance/fiscal-document.types.js';
 import type { ManualFiscalItem, ManualFiscalPayment } from '../issuance/manual-origin.js';
@@ -38,6 +39,8 @@ export function withManualIdentification(base: FiscalOriginReader, sources: Pick
       const payload = snapshot.payload as { items: ManualFiscalItem[]; notes: string | null; payments?: ManualFiscalPayment[] };
       // F4-FIX-O8 (item 9): a pessoa é lida na data do fato da nota manual (nome do país vigente nela).
       const party = snapshot.recipientPartyId ? await sources.party(tx, scope, snapshot.recipientPartyId, snapshot.factDate) : null;
+      // Pedido de uma pessoa: o destinatário escolhido precisa existir e estar ao alcance dela; a recusa é a mesma nos dois casos.
+      if (snapshot.recipientPartyId && actor.reachesParty && !(party && actor.reachesParty(party))) throw originNotFound('A pessoa do destinatário');
       const itens: IdentificationParts['itens'] = [];
       const nationalTaxCodes: ManualIdentificationPayload['nationalTaxCodes'] = [];
       for (const item of payload.items) {

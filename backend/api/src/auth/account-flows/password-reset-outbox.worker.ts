@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { and, eq, sql } from 'drizzle-orm';
 
-import { authPasswordResetRequestOutbox } from './password-reset-outbox.schema.js';
+import { authPasswordResetRequestOutbox, EMAIL_PROOF_EVENT } from './password-reset-outbox.schema.js';
 
 import type { DatabaseClient } from '../../database/connection/client.js';
 import type { AuthPasswordResetRequestOutboxRow } from './password-reset-outbox.schema.js';
@@ -14,10 +14,12 @@ export type OutboxDeliveryOutcome =
   | { status: 'failed'; reasonCode: string; retryable: boolean };
 
 /** `event` e `device` vazios: o aviso sai com o texto geral. */
-export type SecurityNoticeDelivery = { to: string; at: Date; event?: string; device?: string };
+export type SecurityNoticeDelivery = { to: string; at: Date; event?: string; device?: string; dueAt?: Date };
+/** `emailProof`: o dono da empresa pediu, para a pessoa comprovar o e-mail. */
+export type ResetLinkDelivery = { to: string; token: string; emailProof?: true };
 
 export interface OutboxEmailDispatcher {
-  dispatch(input: { to: string; token: string }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
+  dispatch(input: ResetLinkDelivery): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
   /** Aviso de mudança nos dados de acesso (`delivery_kind = 'security_notice'`); sem ele, a linha é ignorada. */
   dispatchSecurityNotice?(input: SecurityNoticeDelivery): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
 }
@@ -186,6 +188,7 @@ export class PasswordResetOutboxWorker {
         at: new Date(row.createdAt),
         ...(row.noticeEvent ? { event: row.noticeEvent } : {}),
         ...(row.noticeDevice ? { device: row.noticeDevice } : {}),
+        ...(row.noticeDueAt ? { dueAt: new Date(row.noticeDueAt) } : {}),
       }));
     }
 
@@ -211,7 +214,9 @@ export class PasswordResetOutboxWorker {
       return { status: 'failed', reasonCode: issued.reasonCode, retryable: true };
     }
 
-    return deliveryOutcome(await this.email.dispatch({ to: row.recipientEmail, token: issued.token }));
+    return deliveryOutcome(await this.email.dispatch({
+      to: row.recipientEmail, token: issued.token, ...(row.noticeEvent === EMAIL_PROOF_EVENT ? { emailProof: true } : {}),
+    }));
   }
 
   private async markSent(row: AuthPasswordResetRequestOutboxRow, now: Date): Promise<boolean> {
@@ -408,5 +413,6 @@ function toOutboxRow(raw: Record<string, unknown>): AuthPasswordResetRequestOutb
     otpChallengeId: (raw.otp_challenge_id ?? null) as string | null,
     noticeEvent: (raw.notice_event ?? null) as string | null,
     noticeDevice: (raw.notice_device ?? null) as string | null,
+    noticeDueAt: (raw.notice_due_at ?? null) as Date | null,
   };
 }

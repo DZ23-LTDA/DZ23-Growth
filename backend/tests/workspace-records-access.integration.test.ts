@@ -309,8 +309,8 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.taskFin]);
     expect(response.body.data.total).toBe(1);
     const orphan = await call('financeiro', 'GET', `/api/tasks/${records.task}`);
-    expect(orphan.status).toBe(403);
-    expect(orphan.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(orphan.status).toBe(404);
+    expect(orphan.body.error?.code).toMatch(/_NOT_FOUND$/u);
   });
 
   it('PATCH que passa a tarefa para outro dono → 403 e nada muda no banco', async () => {
@@ -346,7 +346,9 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     expect(denied.body.error?.code).toBe('ACCESS_ACTION_DENIED');
     const stored = await admin.query<{ data: { enabled: boolean } }>('SELECT data FROM workspace_records WHERE id = $1', [records.moduleCalendar]);
     expect(stored.rows[0]!.data.enabled).toBe(false);
-    expect((await call('vendedor', 'GET', `/api/modules/${records.moduleCalendar}`)).status).toBe(403);
+    const hidden = await call('vendedor', 'GET', `/api/modules/${records.moduleCalendar}`);
+    expect(hidden.status).toBe(404);
+    expect(hidden.body.error?.code).toMatch(/_NOT_FOUND$/u);
     // O dono vê os registros completos da A (estado com configurações e layout), nada da B.
     const owner = await call('dono', 'GET', '/api/modules');
     expect(owner.status).toBe(200);

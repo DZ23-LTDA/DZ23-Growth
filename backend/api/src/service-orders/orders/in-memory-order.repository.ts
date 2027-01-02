@@ -8,6 +8,7 @@ import { InMemoryBusinessTimeZones } from '../../companies/business-time-zone.js
 import { normalizeDecimal } from './order.repository.js';
 import { SERVICE_ORDER_STATUSES } from '../service-order.types.js';
 
+import type { ReachableParty } from '../../parties/party-reach.js';
 import type {
   AcceptanceRow,
   AnswerRow,
@@ -129,8 +130,8 @@ export class InMemoryServiceOrderRepository implements ServiceOrderRepository<In
     return issued;
   }
 
-  async customerExists(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, partyId: string): Promise<boolean> {
-    return this.state.references[`parte:${scopeKey(scope)}:${partyId}`] === true;
+  async findCustomer(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, partyId: string): Promise<ReachableParty | null> {
+    return this.state.references[`parte:${scopeKey(scope)}:${partyId}`] === true ? { id: partyId } : null;
   }
 
   async businessUnitExists(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, unitId: string): Promise<boolean> {

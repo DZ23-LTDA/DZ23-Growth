@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
-import { decideAccess } from '../access-control/access-policy.js';
-import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { ChargeError, ChargesService, DrizzleChargesRepository, CHARGE_STATUSES } from '../payments/charges/index.js';
@@ -11,6 +10,7 @@ import { ledgerProviderFeeReader } from '../payments/webhooks/provider-fee.js';
 import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { hiddenRecord, assertRecordAccess } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -204,15 +204,15 @@ export function chargeVisibility(actorId: string, access: EffectiveAccess): Char
 
 function authorizer(actorId: string, access: EffectiveAccess): ChargeContext['authorize'] {
   return (installment, action) => {
+    const notFound = () => new ChargeError(action === 'create' ? 'FINANCE_INSTALLMENT_NOT_FOUND' : 'CHARGE_NOT_FOUND');
     if (access.isOwner !== true) {
       const centers = scopeList(access.scopes?.costCenterIds);
       const accounts = scopeList(access.scopes?.bankAccountIds);
       const centersOk = centers === 'all' || (installment.costCenterIds.length > 0 && installment.costCenterIds.every((id) => id !== null && centers.includes(id)));
       const accountOk = accounts === 'all' || installment.expectedBankAccountId === null || accounts.includes(installment.expectedBankAccountId);
-      if (!centersOk || !accountOk) throw new ChargeError(action === 'create' ? 'FINANCE_INSTALLMENT_NOT_FOUND' : 'CHARGE_NOT_FOUND');
+      if (!centersOk || !accountOk) throw hiddenRecord(notFound(), { code: 'ACCESS_SCOPE_DENIED', resource: 'charges', action });
     }
-    const decision = decideAccess(actorId, access, { resource: 'charges', action, record: { ownerId: installment.ownerId } });
-    if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'charges', action }));
+    assertRecordAccess(actorId, access, { resource: 'charges', action, record: { ownerId: installment.ownerId } }, notFound);
   };
 }
 

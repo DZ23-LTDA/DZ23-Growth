@@ -83,20 +83,20 @@ describe('F3-E1: rotas das cobranças', () => {
     expect(repository.all()).toHaveLength(0);
   });
 
-  it('vendedor gera cobrança da própria venda e NÃO da do colega (403 ACCESS_OWN_ONLY, nada criado); não cancela', async () => {
+  it('vendedor gera cobrança da própria venda e NÃO da do colega (404, como inexistente, nada criado); não cancela', async () => {
     const { call, repository } = await fixture();
     const own = await call('vendedor', 'POST', create(PARCELA_DO_VENDEDOR, 'cobranca-0001').url, create(PARCELA_DO_VENDEDOR, 'cobranca-0001').body);
     expect(own.status).toBe(201);
     const other = await call('vendedor', 'POST', create(PARCELA_DO_COLEGA, 'cobranca-0002').url, create(PARCELA_DO_COLEGA, 'cobranca-0002').body);
-    expect(other.status).toBe(403);
-    expect(other.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(other.status).toBe(404);
+    expect(other.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(repository.all().map((charge) => charge.installmentId)).toEqual([PARCELA_DO_VENDEDOR]);
     const cancel = await call('vendedor', 'POST', `/api/finance/charges/${own.body.data.charge.id}/cancel`, { reason: 'teste' });
     expect(cancel.status).toBe(403);
     // A lista do vendedor traz só as cobranças das parcelas dele; o colega não vê a dele.
     expect((await call('vendedor', 'GET', '/api/finance/charges')).body.data.items).toHaveLength(1);
     expect((await call('colega', 'GET', '/api/finance/charges')).body.data.items).toHaveLength(0);
-    expect((await call('colega', 'GET', `/api/finance/charges/${own.body.data.charge.id}`)).status).toBe(403);
+    expect((await call('colega', 'GET', `/api/finance/charges/${own.body.data.charge.id}`)).status).toBe(404);
   });
 
   it('perfil vazio → 403 antes do corpo; sem sessão → 401; contador vê mas não gera', async () => {

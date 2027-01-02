@@ -43,6 +43,7 @@ import type {
   TransportServicePatch,
   TransportServiceRow,
 } from './transport-service.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const IBGE = /^[0-9]{7}$/u;
@@ -310,6 +311,8 @@ export interface TransportActorContext extends TransportScope {
   actorId: string;
   /** "Só os seus" em `fiscal` (a rota decide; o serviço falha fechado). */
   ownOnly: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach | undefined;
   audit(event: TransportAuditEvent, tx: unknown): Promise<void>;
 }
 
@@ -374,9 +377,9 @@ export class TransportServiceService<Tx = unknown> {
     return { ...rest, status: locked ? 'faturada' : row.status };
   }
 
-  private async assertReferences(tx: Tx, scope: TransportScope, input: { establishmentId: string; parties: Array<{ partyId: string }> }): Promise<void> {
+  private async assertReferences(tx: Tx, scope: TransportScope, input: { establishmentId: string; parties: Array<{ partyId: string }> }, reaches?: PartyReach): Promise<void> {
     if (!(await this.repository.establishmentExists(tx, scope, input.establishmentId))) throw new TransportServiceError('FISCAL_TRANSPORT_ESTABLISHMENT_NOT_FOUND');
-    const missing = await this.repository.missingParties(tx, scope, [...new Set(input.parties.map((party) => party.partyId))]);
+    const missing = await this.repository.missingParties(tx, scope, [...new Set(input.parties.map((party) => party.partyId))], reaches);
     if (missing.length > 0) throw new TransportServiceError('FISCAL_TRANSPORT_PARTY_NOT_FOUND', undefined, { partyIds: missing });
   }
 
@@ -395,7 +398,7 @@ export class TransportServiceService<Tx = unknown> {
         if (ctx.ownOnly && existing.ownerId !== ctx.actorId) throw new TransportServiceError('FISCAL_TRANSPORT_SERVICE_NOT_FOUND');
         return { service: await this.view(tx, scope, existing), replayed: true };
       }
-      await this.assertReferences(tx, scope, normalized);
+      await this.assertReferences(tx, scope, normalized, ctx.reachesParty);
       const at = this.deps.clock.now().toISOString();
       const row: TransportServiceRow = {
         ...normalized,
@@ -454,7 +457,7 @@ export class TransportServiceService<Tx = unknown> {
       if (await this.repository.hasLiveFiscalDocument(tx, scope, current.id)) throw new TransportServiceError('FISCAL_ORIGIN_LOCKED');
       if (expectedRowVersion !== current.rowVersion) throw new TransportServiceError('FISCAL_TRANSPORT_CONCURRENT_UPDATE');
       assertValid(merged);
-      await this.assertReferences(tx, scope, normalized);
+      await this.assertReferences(tx, scope, normalized, (party) => current.parties.some((kept) => kept.partyId === party.id) || ctx.reachesParty?.(party) !== false);
       const next: TransportServiceRow = {
         ...current, ...normalized, rowVersion: current.rowVersion + 1, updatedAt: this.deps.clock.now().toISOString(),
         lastUpdateKeyHash: keyHash, lastUpdateRequestHash: requestHash,
