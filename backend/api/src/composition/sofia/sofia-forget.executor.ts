@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 
-import { forgetMessageMemory, MEMORY_MODULES, messageOfMemoryId } from '../../ai/sofia/memory/forget-record-memory.js';
+import { eraseInEveryModule, forgetMessageMemory, MEMORY_MODULES, messageOfMemoryId } from '../../ai/sofia/memory/forget-record-memory.js';
 import { TENANT_WIDE_MEMORY } from '../../ai/memory/index.js';
 import { AssetError } from '../../assets/index.js';
 import { withoutLock } from '../../database/index.js';
@@ -62,7 +62,7 @@ export function conversationErasePorts(app: EraseBackends): ConversationErasePor
     async forgetMemory({ scope, messageIds, customerId, whileLocked }) {
       if (!app.aiMemory.getConfig().enabled) return false;
       await forgetMessageMemory(app.aiMemory, scope.tenantId, messageIds, undefined, whileLocked);
-      if (customerId !== undefined) for (const module of MEMORY_MODULES) await whileLocked(() => app.aiMemory.deleteWhere(module, { ...scope, metadata: { customerId } }));
+      if (customerId !== undefined) await eraseInEveryModule([(module) => app.aiMemory.deleteWhere(module, { ...scope, metadata: { customerId } })], whileLocked);
       return true;
     },
     async removeFile({ scope, assetId, actorId, requestId, whileLocked }) {

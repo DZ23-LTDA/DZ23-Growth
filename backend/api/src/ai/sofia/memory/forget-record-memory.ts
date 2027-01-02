@@ -21,6 +21,19 @@ export function messageOfMemoryId(id: string): string | null {
   return /^sofia:[a-z_]+:(.+):(?:in|out|learning)$/u.exec(id)?.[1] ?? null;
 }
 
+/**
+ * Uma etapa por vez, cada uma em todos os módulos ao mesmo tempo, com a trava confirmada uma vez antes e uma depois da etapa. Com erro em um
+ * módulo, espera os demais: quem chama solta a trava quando isto termina. O erro aparece no fim.
+ */
+export async function eraseInEveryModule(steps: ReadonlyArray<(module: string) => Promise<unknown>>, whileLocked: WhileLocked): Promise<void> {
+  let failed: PromiseRejectedResult | undefined;
+  for (const step of steps) {
+    const results = await whileLocked(() => Promise.allSettled(MEMORY_MODULES.map(step)));
+    failed ??= results.find((result) => result.status === 'rejected');
+  }
+  if (failed) throw failed.reason;
+}
+
 /** Apaga o que a Sofia guardou destas mensagens, em qualquer módulo, inclusive os itens antigos sem etiqueta de empresa. */
 export async function forgetMessageMemory(
   memory: QdrantMemoryService, tenantId: string, messageIds: readonly string[], providers: readonly string[] = CHANNEL_PROVIDERS,
@@ -28,12 +41,9 @@ export async function forgetMessageMemory(
 ): Promise<void> {
   if (!memory.getConfig().enabled) return;
   const ids = messageIds.flatMap((id) => providers.flatMap((provider) => (['in', 'out', 'learning'] as const).map((part) => conversationMemoryId(provider, id, part))));
-  // Um módulo não espera o outro; em cada um, um lote por vez. Com erro em um, espera os demais: quem chama solta a trava quando isto termina.
-  const results = await Promise.allSettled(MEMORY_MODULES.map(async (module) => {
-    for (let start = 0; start < ids.length; start += DELETE_BATCH) await whileLocked(() => memory.deleteDocuments(tenantId, module, ids.slice(start, start + DELETE_BATCH)));
-  }));
-  const failed = results.find((result) => result.status === 'rejected');
-  if (failed) throw failed.reason;
+  const steps: Array<(module: string) => Promise<unknown>> = [];
+  for (let start = 0; start < ids.length; start += DELETE_BATCH) steps.push((module) => memory.deleteDocuments(tenantId, module, ids.slice(start, start + DELETE_BATCH)));
+  await eraseInEveryModule(steps, whileLocked);
 }
 
 /**

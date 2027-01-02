@@ -146,6 +146,19 @@ describe('quem apaga num terceiro', () => {
     expect([...apagando].sort()).toEqual([...MEMORY_MODULES].sort());
   });
 
+  it('memória: a trava é confirmada uma vez por etapa, e não uma vez por módulo', async () => {
+    const consultas = vi.fn(async () => ({ rows: [] }));
+    const porModulo = new Map<string, number>();
+    const contar = async (module: string) => { porModulo.set(module, (porModulo.get(module) ?? 0) + 1); };
+    const memory = { getConfig: () => ({ enabled: true }), deleteDocuments: async (_tenant: string, module: string) => contar(module), deleteWhere: async (module: string) => { await contar(module); return 1; } };
+    const ports = conversationErasePorts({ aiMemory: memory, assets: {} } as unknown as FastifyInstance);
+    const messageIds = Array.from({ length: 500 }, (_, index) => `m${index}`);
+    await whileHeld({ query: consultas } as unknown as PoolClient, (whileLocked) => ports.forgetMemory({ scope, messageIds, customerId: 'p', whileLocked }));
+    // Todos os módulos, todas as etapas: as seis de mensagens e a da pessoa.
+    expect([...porModulo].sort()).toEqual([...MEMORY_MODULES].sort().map((module) => [module, 7]));
+    expect(consultas).toHaveBeenCalledTimes(7 * 2);
+  });
+
   it('a rota que apaga arquivo ou documento entrega a confirmação a quem apaga', () => {
     for (const [path, erase] of [['public-assets', 'eraseAssetUnlessHeld'], ['public-documents', 'eraseDocumentUnlessHeld']] as const) {
       const code = readFileSync(new URL(`../api/src/plugins/${path}.ts`, import.meta.url), 'utf8');
