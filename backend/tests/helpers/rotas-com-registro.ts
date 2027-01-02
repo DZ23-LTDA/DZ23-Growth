@@ -229,7 +229,6 @@ const NOT_THAT_MODEL = 'a nota da semente não é desse modelo: 404 ou recusa pa
 const NOT_MIRRORED = 'venda do caixa ainda sem par nas Vendas: o mesmo aviso para a inexistente; o dono da venda é conferido em /api/sales/:saleId/fiscal-documents';
 const CONFIRM_FIRST = 'pede a confirmação de identidade antes de ler o registro';
 const STALE_LIST = 'confere a prévia da lista: sem a prévia certa, a mesma recusa de lista velha para todos; quem completa é provado em vendas-sem-baixa e f6-vendas-devolucoes';
-const NOT_HELD = 'o pedido da semente não está guardado: 404 para todos; o guardado, e o 404 de quem só vê os seus, são provados em r27-devolucao-guardada';
 const NO_PROVIDER = 'sem provedor ligado, para antes de ler o registro';
 
 /** Rotas em que nem o dono da empresa, com a semente mínima, tira resposta diferente do inexistente, e por quê. */
@@ -246,10 +245,6 @@ export const BLIND_PROBE: Readonly<Record<string, string>> = {
   'POST /api/sales/pending-stock-outputs/:saleId/complete': STALE_LIST,
   'POST /api/sales/pending-stock-returns/:returnId/sales/:saleId/complete': STALE_LIST,
   'POST /api/finance/payment-notices/:chargeId/retry': 'a cobrança da semente não tem aviso parado: 404 para todos; o aviso que existe é provado em payment-webhooks-endpoint',
-  'GET /api/fiscal/profile/:establishmentId/release': 'estabelecimento da semente sem perfil fiscal: a mesma resposta "falta o perfil" do inexistente',
-  'POST /api/fiscal/v2/returns/:id/preview': NOT_HELD,
-  'POST /api/fiscal/v2/returns/:id/issue': NOT_HELD,
-  'POST /api/fiscal/v2/returns/:id/cancel': NOT_HELD,
   'GET /api/fiscal/documents/:id': OLD_FISCAL,
   'GET /api/fiscal/documents/:id/artifacts/:kind': OLD_FISCAL,
   'POST /api/fiscal/documents/:id/refresh': OLD_FISCAL,
