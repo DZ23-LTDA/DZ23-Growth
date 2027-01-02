@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AccessAction, AccessResource, EffectiveAccess } from "../../../backend/shared/src/access-control";
 import { ApiError } from "@/lib/http/ApiError";
+import { lockDrafts, pendingDraftWrites } from "@/features/drafts/draft-storage";
+import { storedDrafts } from "@/features/drafts/draft-test-utils";
 import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, setViewport } from "@/test/parties";
 import type { TeamMember } from "@/stores/teamStore";
@@ -23,6 +25,7 @@ const teamList = vi.hoisted(() => vi.fn());
 vi.mock("@/services/team.service", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/services/team.service")>()), TeamApiClient: { list: teamList } }));
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
+vi.mock("@/features/drafts/draft-key-client", async () => ({ fetchDraftKey: (await import("@/features/drafts/draft-test-utils")).serverDraftKey }));
 const accessState = vi.hoisted(() => ({ access: null as EffectiveAccess | null }));
 vi.mock("@/features/access/useAccess", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/features/access/useAccess")>();
@@ -108,11 +111,16 @@ describe("ScheduleForm — criar e editar um envio agendado (REQ-F6-018)", () =>
     const user = userEvent.setup();
     await user.type(await field("Nome do envio"), "Rascunho SINTETICO");
     await user.selectOptions(screen.getByLabelText("Relatório"), "dre_gerencial");
-    await waitFor(() => expect(Object.values({ ...window.localStorage, ...window.sessionStorage }).join("")).toContain("dre_gerencial"), { timeout: 5_000 });
     first.unmount();
+    // No navegador, só cifrado; recarregar a página tira da memória o que estava aberto.
+    await vi.waitFor(() => expect(pendingDraftWrites()).toBe(0));
+    expect(storedDrafts()).toHaveLength(1);
+    expect(storedDrafts()[0]![1]).not.toContain("dre_gerencial");
+    lockDrafts();
     listReportLibrary.mockResolvedValue([{ key: "vendas", title: "Vendas por canal", module: "crm" }]);
     mount();
-    const report = await screen.findByLabelText("Relatório");
+    await waitFor(() => expect(screen.getByLabelText("Nome do envio")).toHaveValue("Rascunho SINTETICO"));
+    const report = screen.getByLabelText("Relatório");
     await waitFor(() => expect(report).toHaveDisplayValue("Escolha um relatório"));
     expect(screen.getByRole("button", { name: "Salvar envio" })).toBeDisabled();
     await user.selectOptions(report, "vendas");

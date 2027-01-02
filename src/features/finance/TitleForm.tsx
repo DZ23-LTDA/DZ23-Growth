@@ -119,7 +119,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
   // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
   const dirtyRef = useRef(form.isDirty);
   dirtyRef.current = form.isDirty;
-  const { clearOnSave: rebaseDraft } = form;
+  const { rebase: rebaseDraft } = form;
   const seedValues = useCallback<Dispatch<SetStateAction<TitleFormValues>>>((action) => {
     const clean = !dirtyRef.current;
     setValues(action);
@@ -134,12 +134,12 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
     if (editing || settingsSeeded.current || !settings.data) return;
     settingsSeeded.current = true;
     const { defaultFineBp, defaultInterestMonthlyBp } = settings.data;
-    setValues((current) => ({
+    seedValues((current) => ({
       ...current,
       fine: current.fine === bpToInput(200) ? bpToInput(defaultFineBp) : current.fine,
       interest: current.interest === bpToInput(100) ? bpToInput(defaultInterestMonthlyBp) : current.interest,
     }));
-  }, [editing, settings.data, setValues]);
+  }, [editing, settings.data, seedValues]);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | null>(null);

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantContext } from "@/contexts/tenant-context";
@@ -161,6 +162,73 @@ describe("SEG-13 rascunho no navegador", () => {
     const form = useDraftForm({ formKey: FORM, initial: { partyName: "", notes: "" } });
     return <><DraftRestoredNotice form={form} /><input aria-label="Cliente" value={form.values.partyName} onChange={(event) => form.setValues((v) => ({ ...v, partyName: event.target.value }))} /></>;
   }
+
+  it("sair da tela com a gravação em andamento e voltar logo: o que foi digitado está lá, e a última versão termina de gravar", async () => {
+    await enterDrafts(ana);
+    for (const name of ["Maria", "Maria Cliente", "Maria Cliente SINTETICA"]) {
+      const view = render(<TenantContext.Provider value={context}><Sale /></TenantContext.Provider>);
+      fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: name } });
+      view.unmount();
+      expect(pendingDraftWrites()).toBe(1);
+      const back = render(<TenantContext.Provider value={context}><Sale /></TenantContext.Provider>);
+      expect(screen.getByLabelText("Cliente")).toHaveValue(name);
+      back.unmount();
+    }
+    await settled();
+    lockDrafts();
+    await enterDrafts(ana);
+    expect(loadDraft(ana, FORM)?.values).toMatchObject({ partyName: "Maria Cliente SINTETICA" });
+  });
+
+  it("a aba que sai da frente ou fecha grava na hora, cifrado, sem esperar o 1 s; ao recarregar, volta", async () => {
+    await enterDrafts(ana);
+    const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const view = render(<TenantContext.Provider value={context}><Sale /></TenantContext.Provider>);
+    for (const [name, leave] of [
+      ["Maria", () => { visible.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); }],
+      ["Maria Cliente", () => window.dispatchEvent(new Event("pagehide"))],
+    ] as const) {
+      fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: name } });
+      expect(pendingDraftWrites()).toBe(0);
+      leave();
+      expect(pendingDraftWrites()).toBe(1);
+      await settled();
+      expect(raw()).not.toContain("Maria");
+    }
+    lockDrafts();
+    await enterDrafts(ana);
+    expect(loadDraft(ana, FORM)?.values).toMatchObject({ partyName: "Maria Cliente" });
+    view.unmount();
+  });
+
+  function DatedSale({ today }: { today: string }) {
+    const form = useDraftForm({ formKey: FORM, initial: { partyName: "", date: "" } });
+    const { setValues, rebase } = form;
+    useEffect(() => {
+      if (!today) return;
+      setValues((v) => ({ ...v, date: v.date || today }));
+      rebase();
+    }, [today, setValues, rebase]);
+    return <><DraftRestoredNotice form={form} /><input aria-label="Cliente" value={form.values.partyName} readOnly /><input aria-label="Data" value={form.values.date} readOnly /></>;
+  }
+
+  it("a tela que se preenche sozinha (o dia de hoje) antes de a chave chegar não apaga o rascunho guardado nem perde o dia", async () => {
+    let deliver!: () => void;
+    vi.mocked(fetchDraftKey).mockImplementation((scope) => new Promise((resolve) => { deliver = () => resolve(serverDraftKey(scope)); }));
+    const fresh = render(<TenantContext.Provider value={context}><DatedSale today="2027-01-02" /></TenantContext.Provider>);
+    act(() => deliver());
+    await act(() => openDrafts(ana, fetchDraftKey));
+    expect(screen.getByLabelText("Data")).toHaveValue("2027-01-02");
+    fresh.unmount();
+
+    await typed();
+    lockDrafts();
+    render(<TenantContext.Provider value={context}><DatedSale today="2027-01-02" /></TenantContext.Provider>);
+    expect(storedDrafts()).toHaveLength(1);
+    act(() => deliver());
+    await waitFor(() => expect(screen.getByLabelText("Cliente")).toHaveValue(venda.partyName));
+    expect(screen.getByText("Recuperamos o que você estava preenchendo")).toBeInTheDocument();
+  });
 
   it("formulário que abre antes de a chave chegar recupera o rascunho quando ela chega; se a pessoa já digita, fica o que ela digita", async () => {
     await typed();
