@@ -20,6 +20,8 @@ export interface IssueFromOriginButtonProps {
   label: string;
   /** Outros modelos que a pessoa pode escolher na prévia. */
   allowedTypes?: IssueDocumentType[];
+  /** Abre a prévia no primeiro modelo que o servidor indica para os itens (ele sabe se o cliente foi identificado). */
+  usualFromServer?: boolean;
   /** `itemId` da linha → nome do item, só quando a prévia do servidor não trouxer a descrição. */
   itemLabels?: Record<string, string>;
   /** `false` (venda cancelada, por exemplo): só mostra as notas já ligadas. */
@@ -45,7 +47,7 @@ type Target = { type: IssueDocumentType; allowedTypes?: IssueDocumentType[] };
  * cada um; a tela oferece a emissão SÓ do grupo ainda sem nota, nos modelos daquele grupo (uma nota viva por grupo — o
  * servidor recusa a segunda para os mesmos itens). Sem os grupos do servidor, vale o de antes: com nota viva, sem botão.
  */
-export function IssueFromOriginButton({ origin, type, label, allowedTypes, itemLabels, issuable = true, blockedReason, heading, onIssued }: IssueFromOriginButtonProps) {
+export function IssueFromOriginButton({ origin, type, label, allowedTypes, usualFromServer = false, itemLabels, issuable = true, blockedReason, heading, onIssued }: IssueFromOriginButtonProps) {
   const { can } = useAccess();
   const canView = can("fiscal", "view");
   const canCreate = can("fiscal", "create");
@@ -66,7 +68,7 @@ export function IssueFromOriginButton({ origin, type, label, allowedTypes, itemL
   const groupTarget = (group: OriginGroup): Target => {
     const choices = group.types.filter((choice) => !allowedTypes || allowedTypes.includes(choice));
     const types = choices.length > 0 ? choices : group.types;
-    return { type: types.includes(type) ? type : types[0]!, ...(types.length > 1 ? { allowedTypes: types } : {}) };
+    return { type: !usualFromServer && types.includes(type) ? type : types[0]!, ...(types.length > 1 ? { allowedTypes: types } : {}) };
   };
   // Com os grupos do servidor: um botão por grupo sem nota viva. Sem eles: um botão só, enquanto não houver nota viva.
   const buttons: Array<{ key: string; label: string; pending: string | null; target: Target }> = groups.length > 0

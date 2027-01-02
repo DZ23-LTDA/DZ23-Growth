@@ -10,6 +10,7 @@ import type {
   ContractPaymentMethod,
   ContractStatus,
 } from './contracts.types.js';
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 
 /**
  * F2-D1: tabelas da migração 20261202000800_f2_contratos_recorrentes.sql. RLS por empresa
@@ -51,6 +52,8 @@ export const salesContracts = pgTable('sales_contracts', {
   financeCategoryId: text('finance_category_id'),
   costCenterId: text('cost_center_id'),
   bankAccountId: text('bank_account_id'),
+  /** R27-A3 (migração 20261228000100): o valor combinado já tem CBS e IBS? */
+  priceTaxMode: text('price_tax_mode').$type<PriceTaxMode>().notNull().default('inclui'),
   terms: jsonb('terms'),
   notes: text('notes'),
   billingsGenerated: integer('billings_generated').notNull().default(0),

@@ -119,6 +119,8 @@ export const posSaleItems = pgTable('pos_sale_items', {
   discount: reais('discount').notNull().default(writableEither),
   unitPriceCents: cents('unit_price_cents').notNull().default(writableEither),
   discountCents: cents('discount_cents').notNull().default(writableEither),
+  /** Composição do kit na hora da venda; nula no que não é kit e na venda anterior à coluna. */
+  kitComponents: jsonb('kit_components').$type<Array<{ productId: string; factor4: number }>>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('idx_pos_sale_items_sale_id').on(table.saleId),

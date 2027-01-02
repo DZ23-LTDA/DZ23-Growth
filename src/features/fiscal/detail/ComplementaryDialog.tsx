@@ -9,9 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
-import { toCents } from "../../../../backend/shared/src/money";
 import { STATUS_PRESENTATION } from "../status-presentation";
-import { brl, dateBr } from "../format";
+import { brl, centsFromText, dateBr } from "../format";
 import { CertificateRemovalNext } from "../CertificateRemovalNext";
 import { fiscalDocumentPath } from "../paths";
 
@@ -34,18 +33,6 @@ export interface ComplementaryDialogProps {
 
 const REASON_MIN = 5;
 const REASON_MAX = 500;
-/** Reais com vírgula ou ponto e até 2 casas ("50", "50,00", "1.234,56"). */
-const MONEY = /^\d{1,3}(\.\d{3})*(,\d{1,2})?$|^\d+([.,]\d{1,2})?$/u;
-
-function amountCentsOf(text: string): number | null {
-  const value = text.trim();
-  if (value === "" || !MONEY.test(value)) return null;
-  try {
-    return toCents(value);
-  } catch {
-    return null;
-  }
-}
 
 /**
  * F4-E4 — nota complementar: só o valor que FALTOU num item da nota original (a complementar só aumenta; para reduzir,
@@ -73,7 +60,7 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
   const [itemId, setItemId] = useState("");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
-  const cents = amountCentsOf(amount);
+  const cents = centsFromText(amount);
   const trimmed = reason.trim();
   const input = useMemo<ComplementaryInput | null>(() => (itemId !== "" && cents !== null && cents > 0 && trimmed.length >= REASON_MIN && trimmed.length <= REASON_MAX
     ? { kind: "valor", itemId, amountCents: cents, reason: trimmed } : null), [itemId, cents, trimmed]);
@@ -103,6 +90,18 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
     );
   }
 
+  if (problem?.heldTaskId) {
+    return (
+      <>
+        <div role="status" aria-label="Complemento guardado" className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+          <p>{problem.message}</p>
+          <Link to="/tasks" onClick={onClose} className="font-medium underline underline-offset-4">Abrir Tarefas</Link>
+        </div>
+        <DialogFooter><Button type="button" onClick={onClose}>Fechar</Button></DialogFooter>
+      </>
+    );
+  }
+
   if (result) {
     const authorized = result.document.status === "autorizada";
     return (
@@ -117,7 +116,7 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
   }
 
   const current = preview.data && !preview.isError && JSON.stringify(debounced) === JSON.stringify(input) ? preview.data : null;
-  const canConfirm = current !== null && current.capability.available && !issue.isPending && !preview.isFetching;
+  const canConfirm = current !== null && (current.capability.available || current.blocked === true) && !issue.isPending && !preview.isFetching;
   const notIncrease = cents !== null && cents <= 0;
   const amountWrong = amount.trim() !== "" && cents === null;
   const previewProblem = preview.isError ? detailErrorInfo(preview.error) : null;
@@ -175,6 +174,11 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
             {!current.capability.available ? (
               <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3">{current.capability.reason ?? "O emissor desta empresa não faz nota complementar neste modelo."}</p>
             ) : null}
+            {current.preview.warnings.length > 0 ? (
+              <ul aria-label="Avisos" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
+                {current.preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+              </ul>
+            ) : null}
             {current.consequences.length > 0 ? (
               <ul aria-label="Consequências da complementar" className="list-disc space-y-1 pl-5">
                 {current.consequences.map((line) => <li key={line}>{line}</li>)}
@@ -195,7 +199,7 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
         <Button type="button" disabled={!canConfirm} aria-busy={issue.isPending} onClick={() => current && void confirm(current)}>
           {issue.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-          Confirmar complementar
+          {current?.blocked ? "Guardar e avisar o contador" : "Confirmar complementar"}
         </Button>
       </DialogFooter>
     </>

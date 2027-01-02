@@ -210,6 +210,54 @@ describe('DEC-64 routes: POST /api/users/invitations and PATCH /api/users/:id/me
   });
 });
 
+// PEND-331: o papel Contador dá o perfil que registra a decisão fiscal da empresa.
+describe('PEND-331: só o dono dá ou tira o papel Contador pela equipe', () => {
+  const data = {
+    tenantMemberships: [...membershipFallbackData.tenantMemberships!, tenant('ex-owner', 'accountant')],
+    companyMemberships: [...membershipFallbackData.companyMemberships!, company('ex-owner', 'accountant')],
+  } as InMemoryMembershipRepositoryData;
+
+  it('administrador: convite, troca e reconvite recusados; bloquear a pessoa continua com ele; devolver o acesso é com o dono', async () => {
+    const context = await app(data);
+    try {
+      const headers = { authorization: `Bearer ${await token('admin-a', 'manager')}` };
+      const patch = (id: string, payload: object) => context.app.inject({ method: 'PATCH', url: `/api/users/${id}/membership`, headers, payload });
+      const post = (payload: object) => context.app.inject({ method: 'POST', url: '/api/users/invitations', headers, payload });
+      for (const response of [await post(invite('accountant')), await patch('operator-1', { role: 'accountant' }), await patch('ex-owner', { role: 'operator' }),
+        await post(invite('operator', 'ex-owner@dz23.com.br'))]) {
+        expect([response.statusCode, response.json().code], response.body).toEqual([403, 'USER_ACCOUNTANT_OWNER_REQUIRED']);
+      }
+      const read = async (id: string) => (await context.app.inject({ method: 'GET', url: `/api/users/${id}`, headers })).json().data;
+      expect(await read('ex-owner')).toMatchObject({ membershipRole: 'accountant', membershipStatus: 'active' });
+      expect(await read('operator-1')).toMatchObject({ membershipRole: 'operator' });
+      expect((await patch('ex-owner', { status: 'disabled' })).statusCode).toBe(200);
+      for (const response of [await patch('ex-owner', { status: 'active' }), await patch('ex-owner', { status: 'active', role: 'accountant' }), await patch('ex-owner', { status: 'invited' }), await post(invite('operator', 'ex-owner@dz23.com.br'))]) {
+        expect([response.statusCode, response.json().code], response.body).toEqual([403, 'USER_ACCOUNTANT_OWNER_REQUIRED']);
+      }
+      expect(await read('ex-owner')).toMatchObject({ membershipRole: 'accountant', membershipStatus: 'disabled' });
+      const owner = { authorization: `Bearer ${await token('owner-1', 'tenant_owner')}` };
+      expect((await context.app.inject({ method: 'PATCH', url: '/api/users/ex-owner/membership', headers: owner, payload: { status: 'active' } })).statusCode).toBe(200);
+      expect(await read('ex-owner'), 'quem já tem não perde').toMatchObject({ membershipRole: 'accountant', membershipStatus: 'active' });
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('dono: convida, dá e tira', async () => {
+    const context = await app(data);
+    try {
+      const headers = { authorization: `Bearer ${await token('owner-1', 'tenant_owner')}` };
+      expect((await context.app.inject({ method: 'POST', url: '/api/users/invitations', headers, payload: invite('accountant') })).statusCode).toBe(200);
+      for (const [id, role] of [['operator-1', 'accountant'], ['ex-owner', 'operator']] as const) {
+        const response = await context.app.inject({ method: 'PATCH', url: `/api/users/${id}/membership`, headers, payload: { role } });
+        expect([response.statusCode, response.json().data?.membershipRole], response.body).toEqual([200, role]);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe('F0-G2 itens 4 e 5: último administrador', () => {
   const suspendedTenant = (actorId: string, role: string) => ({ ...tenant(actorId, role), status: 'suspended' });
 

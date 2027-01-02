@@ -10,6 +10,7 @@ import { otherEnvironments, totalsEnvironment } from './environment-totals.js';
 import { reformTaxesOf } from './reform-taxes.js';
 import { isLiveFiscalStatus, isPendingFiscalStatus } from './state-machine.js';
 
+import type { AuthorityDivergence, AuthorityDivergenceRecord } from './authority-values.js';
 import type {
   FiscalDocumentCounters,
   FiscalDocumentStatusGroup,
@@ -60,6 +61,8 @@ type State = {
   refunds: Array<FiscalQuotaRefund & FiscalScope & { lastErrorCode: string | null; createdBy: string; updatedAt: string; updatedBy: string | null }>;
   /** F4-FIX-O7 (item 1): nSeqEvento do emissor por evento (a coluna `provider_sequence`); fora da linha do tempo. */
   providerSequences: Map<string, number | null>;
+  /** F4-102: diferenças do valor da autoridade (a tabela `fiscal_authority_divergences`). */
+  divergences: Array<AuthorityDivergenceRecord & FiscalScope & { documentId: string }>;
 };
 
 const sameScope = (row: FiscalScope, scope: FiscalScope) => row.tenantId === scope.tenantId && row.companyId === scope.companyId;
@@ -270,6 +273,30 @@ export class InMemoryFiscalDocumentRepository implements FiscalDocumentRepositor
     return clone(view);
   }
 
+  async recordAuthorityDivergences(_tx: unknown, scope: FiscalScope, documentId: string, divergences: readonly AuthorityDivergence[], at: Date): Promise<AuthorityDivergence[]> {
+    const added = divergences.filter((item) => !this.divergencesOf(scope, documentId).some((stored) => stored.field === item.field));
+    this.state.divergences.push(...added.map((item) => ({
+      ...item, tenantId: scope.tenantId, companyId: scope.companyId, documentId, detectedAt: at.toISOString(), reviewedAt: null, reviewedBy: null,
+    })));
+    return added;
+  }
+
+  async listAuthorityDivergences(_tx: unknown, scope: FiscalScope, documentId: string): Promise<AuthorityDivergenceRecord[]> {
+    return this.divergencesOf(scope, documentId).map(({ field, dz23Cents, authorityCents, detectedAt, reviewedAt, reviewedBy }) => ({
+      field, dz23Cents, authorityCents, detectedAt, reviewedAt, reviewedBy,
+    })).sort((a, b) => (a.field < b.field ? -1 : 1));
+  }
+
+  async reviewAuthorityDivergences(_tx: unknown, scope: FiscalScope, documentId: string, review: { by: string; at: Date }): Promise<number> {
+    const open = this.divergencesOf(scope, documentId).filter((item) => item.reviewedAt === null);
+    for (const item of open) Object.assign(item, { reviewedAt: review.at.toISOString(), reviewedBy: review.by });
+    return open.length;
+  }
+
+  private divergencesOf(scope: FiscalScope, documentId: string) {
+    return this.state.divergences.filter((item) => item.documentId === documentId && sameScope(item, scope));
+  }
+
   async listEvents(_tx: unknown, scope: FiscalScope, documentId: string): Promise<FiscalDocumentEvent[]> {
     return this.state.events
       .filter((event) => event.documentId === documentId && sameScope(event as FiscalDocumentEvent & FiscalScope, scope))
@@ -363,12 +390,12 @@ export type InMemoryFiscalIssuanceBackend = FiscalIssuanceBackend<unknown> & {
 
 /** calculations: o snapshot do cálculo (C1) de onde sai o IBS/CBS destacado da lista; sem ele, nada destacado. */
 export function inMemoryFiscalIssuanceBackend(options: { calculations?: InMemoryCalculationReader } = {}): InMemoryFiscalIssuanceBackend {
-  const state: State = { documents: new Map(), events: [], calls: [], sequence: 0, parties: new Map(), calculations: options.calculations ?? null, requests: new Map(), refunds: [], providerSequences: new Map() };
+  const state: State = { documents: new Map(), events: [], calls: [], sequence: 0, parties: new Map(), calculations: options.calculations ?? null, requests: new Map(), refunds: [], providerSequences: new Map(), divergences: [] };
   const repository = new InMemoryFiscalDocumentRepository(state);
   return {
     repository,
     transaction: async (_scope, work) => {
-      const snapshot = { documents: clone(state.documents), events: clone(state.events), calls: clone(state.calls), sequence: state.sequence, requests: clone(state.requests), refunds: clone(state.refunds), providerSequences: new Map(state.providerSequences) };
+      const snapshot = { documents: clone(state.documents), events: clone(state.events), calls: clone(state.calls), sequence: state.sequence, requests: clone(state.requests), refunds: clone(state.refunds), providerSequences: new Map(state.providerSequences), divergences: clone(state.divergences) };
       try {
         return await work(undefined);
       } catch (error) {
@@ -379,6 +406,7 @@ export function inMemoryFiscalIssuanceBackend(options: { calculations?: InMemory
         state.requests = snapshot.requests;
         state.refunds = snapshot.refunds;
         state.providerSequences = snapshot.providerSequences;
+        state.divergences = snapshot.divergences;
         throw error;
       }
     },

@@ -194,7 +194,7 @@ describe("ItemSimulator — simulador por item da Reforma (F4-I6)", () => {
     expect(within(rule).queryByRole("option", { name: "Venda de mercadoria" })).toBeNull();
     await user.type(screen.getByLabelText("Descrição do item"), "Consultoria");
     await user.type(screen.getByLabelText("NBS"), "115090000");
-    await user.type(screen.getByLabelText("Item da LC 116"), "1701");
+    await user.type(screen.getByLabelText("Item da LC 116"), "17.01");
     await user.type(screen.getByLabelText("cClassTrib"), "000001");
     await user.type(screen.getByLabelText("Valor unitário (R$)"), "1.000,00");
     await user.selectOptions(screen.getByLabelText("UF do destinatário"), "SP");

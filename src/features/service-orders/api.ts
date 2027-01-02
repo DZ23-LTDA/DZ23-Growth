@@ -267,6 +267,13 @@ export interface BillingPreview {
   lines: BillingLine[];
   /** Total faturado (o da venda), calculado no servidor. */
   totalCents: number;
+  /** R27: preço e o que soma por fora; só quando a nota tem valor diferente do preço, ou não vai sair. */
+  agreedCents?: number;
+  taxesOnTopCents?: number;
+  /** R27: por que a nota não vai sair pelo DZ23; o `readinessHash` volta no faturar como ciência. */
+  fiscalBlock?: { readinessHash: string; reasons: Array<{ code: string; model: string | null; message: string; nextStep: string }> } | null;
+  /** R27: o servidor ainda não fechou o total com os impostos da nota. */
+  totalPending?: true;
   /** Total da OS; difere do faturado quando peça voltou ao estoque depois da conclusão. */
   serviceOrderTotalCents?: number;
   paymentTerms: { installments: number; intervalDays: number; method: PaymentMethod; firstDueDate: string | null };
@@ -562,7 +569,7 @@ export async function getProductUnit(productId: string): Promise<string | null> 
 
 export async function billServiceOrder(
   id: string,
-  input: { previewHash: string; idempotencyKey: string; paymentTerms?: PaymentTerms; fiscalOperationRuleId?: string },
+  input: { previewHash: string; idempotencyKey: string; paymentTerms?: PaymentTerms; fiscalOperationRuleId?: string; acknowledgeFiscalBlock?: { readinessHash: string } },
 ): Promise<BillResult> {
   return unwrap<BillResult>(await api.post(`${base(id)}/billing`, input, { idempotencyKey: input.idempotencyKey, ...QUIET }));
 }

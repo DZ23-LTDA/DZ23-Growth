@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SalesDocument } from "../../../backend/shared/src/sales";
-import { formFromDocument, toSalesPatchBody } from "./sales-document-edit";
+import { changedSalesPatch, formFromDocument, salesDifferences, toSalesPatchBody } from "./sales-document-edit";
 import { computeFormTotals } from "./sales-form.schema";
 import { documentActions } from "./sales-status";
 
@@ -60,6 +60,23 @@ describe("edição com o mesmo formulário (F2-G5)", () => {
     }), "Maria");
     expect(manual.customInstallments).toBe(true);
     expect(manual.installments.map((line) => line.amount)).toEqual(["20,00", "10,00"]);
+  });
+
+  it("R27: com imposto por fora, o formulário trabalha com o preço combinado: abrir e salvar sem mexer não muda parcela", () => {
+    const withTaxes = doc({
+      discount: { type: "valor", value: 0 }, freightCents: 0,
+      items: [{ id: "l1", itemId: "item-arroz", description: "Mesa", quantity: "1", unitPriceCents: 100_000, lineTotalCents: 100_000, allocatedDiscountCents: 0 }],
+      totals: { itemsCents: 100_000, discountCents: 0, freightCents: 0, otherCostsCents: 0, taxesOnTopCents: 8_610, totalCents: 108_610 },
+      installments: [
+        { number: 1, dueDate: "2027-02-04", amountCents: 27_153, method: "pix" },
+        { number: 2, dueDate: "2027-03-04", amountCents: 81_457, method: "pix" },
+      ],
+    });
+    const opened = formFromDocument(withTaxes, "Maria");
+    expect(opened.installments.map((line) => line.amount)).toEqual(["250,00", "750,00"]);
+    expect(changedSalesPatch(opened, computeFormTotals(opened), opened, { isQuote: true })).toEqual({ notes: null });
+    const typed = { ...opened, notes: "nova" };
+    expect(salesDifferences(withTaxes, "Maria", typed, computeFormTotals(typed), toSalesPatchBody(typed, computeFormTotals(typed), { isQuote: true })).map((row) => row.label)).toEqual(["Observações"]);
   });
 
   it("PATCH limpa com null o que a pessoa apagou e nunca manda tipo nem chave de idempotência", () => {

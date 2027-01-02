@@ -67,8 +67,11 @@ export const RECORDS: Readonly<Record<string, RecordSource>> = {
   '/api/finance/documents/:id': table('fin_documents', { children: { attachmentId: { table: 'fin_document_attachments', parent: 'document_id' } } }),
   '/api/finance/dre-layouts/:id': table('fin_dre_layouts'),
   '/api/finance/installments/:id': table('fin_installments'),
+  '/api/finance/late-facts/:id': table('fin_late_facts'),
   '/api/finance/parties/:id': table('parties'),
   '/api/finance/payment-batches/:id': table('fin_payment_batches'),
+  '/api/finance/payment-notices/:chargeId': table('fin_charges'),
+  '/api/finance/refund-notices/:noticeId': table('fin_refund_notices'),
   '/api/finance/pix-mandates/:id': table('fin_pix_mandates'),
   '/api/finance/reconciliation-rules/:id': table('fin_reconciliation_rules'),
   '/api/finance/reconciliations/:id': table('fin_reconciliations'),
@@ -95,6 +98,8 @@ export const RECORDS: Readonly<Record<string, RecordSource>> = {
   '/api/fiscal/v2/manifests/:id': table('fiscal_manifests'),
   '/api/fiscal/v2/received/:id': table('fiscal_received_documents', { children: { fileId: { table: 'fiscal_document_files', parent: 'received_id' } } }),
   '/api/fiscal/v2/received/settings/:establishmentId': establishment,
+  '/api/fiscal/v2/returns/:id': table('fiscal_return_requests'),
+  '/api/fiscal/v2/sale-note-marks/:id': table('fiscal_sale_note_marks'),
   '/api/fiscal/v2/telecom/product-profiles/:productId': table('catalog_items'),
   '/api/fiscal/v2/telecom/subscribers/:contractId': table('sales_contracts'),
   '/api/fiscal/v2/transport-services/:id': table('transport_services'),
@@ -153,6 +158,8 @@ export const RECORDS: Readonly<Record<string, RecordSource>> = {
   '/api/sales/:saleId': table('sales_documents', { values: () => ({ kind: 'venda', status: 'confirmada' }) }),
   '/api/sales/contracts/:id': table('sales_contracts', { children: { adjId: { table: 'sales_contract_adjustments', parent: 'contract_id' } } }),
   '/api/sales/documents/:id': table('sales_documents'),
+  '/api/sales/pending-stock-outputs/:saleId': table('sales_documents', { values: () => ({ kind: 'venda', status: 'confirmada' }) }),
+  '/api/sales/pending-stock-returns/:returnId': table('fiscal_return_requests'),
   '/api/salespeople/:id': table('salespeople'),
   '/api/service-orders/:id': table('service_orders', {
     children: { attachmentId: { table: 'service_order_attachments', parent: 'service_order_id' }, entryId: { table: 'service_order_labor_entries', parent: 'service_order_id' } },
@@ -221,6 +228,8 @@ const NO_ITEMS = 'lista do que pende do registro, vazia na semente: a do inexist
 const NOT_THAT_MODEL = 'a nota da semente não é desse modelo: 404 ou recusa para todos';
 const NOT_MIRRORED = 'venda do caixa ainda sem par nas Vendas: o mesmo aviso para a inexistente; o dono da venda é conferido em /api/sales/:saleId/fiscal-documents';
 const CONFIRM_FIRST = 'pede a confirmação de identidade antes de ler o registro';
+const STALE_LIST = 'confere a prévia da lista: sem a prévia certa, a mesma recusa de lista velha para todos; quem completa é provado em vendas-sem-baixa e f6-vendas-devolucoes';
+const NOT_HELD = 'o pedido da semente não está guardado: 404 para todos; o guardado, e o 404 de quem só vê os seus, são provados em r27-devolucao-guardada';
 const NO_PROVIDER = 'sem provedor ligado, para antes de ler o registro';
 
 /** Rotas em que nem o dono da empresa, com a semente mínima, tira resposta diferente do inexistente, e por quê. */
@@ -234,6 +243,13 @@ export const BLIND_PROBE: Readonly<Record<string, string>> = {
   'PATCH /api/purchases/:id': MOVED,
   'DELETE /api/calendar/:id': MOVED,
   'DELETE /api/purchases/:id': MOVED,
+  'POST /api/sales/pending-stock-outputs/:saleId/complete': STALE_LIST,
+  'POST /api/sales/pending-stock-returns/:returnId/sales/:saleId/complete': STALE_LIST,
+  'POST /api/finance/payment-notices/:chargeId/retry': 'a cobrança da semente não tem aviso parado: 404 para todos; o aviso que existe é provado em payment-webhooks-endpoint',
+  'GET /api/fiscal/profile/:establishmentId/release': 'estabelecimento da semente sem perfil fiscal: a mesma resposta "falta o perfil" do inexistente',
+  'POST /api/fiscal/v2/returns/:id/preview': NOT_HELD,
+  'POST /api/fiscal/v2/returns/:id/issue': NOT_HELD,
+  'POST /api/fiscal/v2/returns/:id/cancel': NOT_HELD,
   'GET /api/fiscal/documents/:id': OLD_FISCAL,
   'GET /api/fiscal/documents/:id/artifacts/:kind': OLD_FISCAL,
   'POST /api/fiscal/documents/:id/refresh': OLD_FISCAL,
@@ -287,6 +303,8 @@ export const FIRST_BODY: Readonly<Record<string, unknown>> = {
   'POST /api/finance/reconciliations/:id/undo': { reason: 'Motivo sintético do teste' },
   'POST /api/finance/payment-batches/:id/items/:line/resolve': { outcome: 'nao_pago', reason: 'Motivo sintético do teste' },
   'POST /api/service-orders/:id/transition': { to: 'agendada' },
+  'POST /api/sales/contracts/:id/waiting-charge/due-date': { competence: '2027-02', dueDate: '2027-02-15' },
+  'POST /api/sales/contracts/:id/hand-charge': { competence: '2027-02', charge: { kind: 'venda', id: '44444444-4444-4444-8444-444444444444' }, thisMonth: false },
   'POST /api/appointments/:id/status': { status: 'confirmado' },
   'POST /api/parties/:id/anonymize': { confirm: true },
   'POST /api/agents/:agentId/tools/:toolName/execute': { payload: { title: 'Tarefa sintética' } },
@@ -306,6 +324,7 @@ export const FIRST_BODY: Readonly<Record<string, unknown>> = {
 export const FIRST_QUERY: Readonly<Record<string, string>> = {
   'GET /api/fiscal/v2/received/:id/manifestation/preview': '?kind=ciencia',
   'GET /api/reports/definitions/:id/export': '?format=csv',
+  'GET /api/fiscal/profile/:establishmentId/release': '?on=2027-02-15',
   'GET /api/appointments/professionals/:memberId/time-off': '?from=2027-02-01&to=2027-02-28',
 };
 

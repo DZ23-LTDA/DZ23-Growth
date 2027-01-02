@@ -47,10 +47,10 @@ export async function createCatalogProduct(
   const id = randomUUID();
   await adminCompanyScope(admin, scope);
   await admin.query(
-    `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, cost_price, owner_id, tracks_lots, tracks_expiry)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'dono', $9, $10)`,
+    `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, cost_price, owner_id, tracks_lots, tracks_expiry, kit_pricing)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'dono', $9, $10, $11)`,
     [id, scope.tenantId, scope.companyId, options.type ?? 'produto', `${options.name} SINTETICO`, `SKU-${id}`, options.salePrice ?? '10.00',
-      options.costPrice ?? null, options.tracksLots ?? false, options.tracksExpiry ?? false],
+      options.costPrice ?? null, options.tracksLots ?? false, options.tracksExpiry ?? false, options.type === 'kit' ? 'fixo' : null],
   );
   return id;
 }

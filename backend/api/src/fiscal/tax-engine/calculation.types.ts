@@ -13,13 +13,14 @@
  * (arquivos próprios dela); este módulo não conhece a Reforma.
  */
 
-import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE } from './calculation.repository.js';
+import { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE } from './calculation.repository.js';
 
+import type { FiscalEngineVersion } from './calculation.repository.js';
 import type { FiscalCodeType } from '../../../../shared/src/fiscal-codes.js';
 import type { FiscalProfileVersion, OperationRule } from '../profile/fiscal-profile.types.js';
 import type { ResolveOutcome, TaxDocumentType, TaxKind, TaxRuleQuery } from '../tax-rules/tax-rule.types.js';
 
-export { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE };
+export { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE };
 export type { TaxDocumentType };
 
 /* ------------------------------------------------------------------------------------------------
@@ -57,7 +58,78 @@ export interface TaxCalculationItemInput {
   unitCents: number;
   /** Desconto incondicional do item. */
   discountCents: number;
+  /**
+   * R27-JAN: devolução e complementar emitidas a partir da virada (só o servidor preenche). Objeto = a parte da nota original que esta nota
+   * leva; `null` = a original não traz base e alíquota (o cálculo recusa em vez de inventar); ausente = conta normal.
+   */
+  originalIbsCbs?: OriginalIbsCbs | null;
+  /**
+   * FIX-R27-JAN: devolução, em qualquer data (só o servidor preenche). `null` = a original tem ICMS que não dá para copiar; ausente = conta
+   * normal (outras finalidades e pedidos gravados antes desta versão).
+   */
+  originalTaxes?: OriginalTaxes | null;
+  /**
+   * R27-B6: preço combinado com CBS e IBS dentro (só o servidor preenche, a partir da composição do preço). As partes da linha já sem esses
+   * tributos valem no lugar de preço × quantidade, desconto e rateio do cabeçalho. Ausente = conta normal. Vale para todos os itens ou nenhum.
+   */
+  composedPrice?: ComposedItemPrice;
+  /**
+   * R27: devolução (só o servidor preenche). A parte do valor do produto da nota original que esta nota leva, no lugar de preço × quantidade:
+   * assim as devoluções em partes somam a original. Ausente = conta normal.
+   */
+  originalGrossCents?: number;
+  /** Só na devolução de linha que teve desconto: o desconto dela na nota original. O desta parte fica gravado no resultado. */
+  originalDiscountCents?: number;
+  /**
+   * R-R27-B6-05, só na devolução: a parte do IPI e do ICMS-ST da nota original que esta nota leva. Vale no lugar do valor recalculado quando a
+   * diferença é só de arredondamento: assim as devoluções em partes somam a original.
+   */
+  originalOnTop?: Partial<Record<'ipi' | 'icms_st', number>>;
 }
+
+export interface ComposedItemPrice {
+  productCents: number;
+  discountCents: number;
+  freightCents: number;
+  insuranceCents: number;
+  otherCents: number;
+  /** Tributos que recebem 1 centavo para a linha dar o preço combinado (NT 2025.002 aceita 1 centavo em cada um). */
+  adjusted: ReadonlyArray<'cbs' | 'ibs_uf' | 'ibs_mun'>;
+}
+
+/** ICMS (próprio, diferencial e fundo de pobreza) e, na devolução de venda, PIS e COFINS da nota original. Regras em `original-taxes.ts`. */
+export interface OriginalTaxes {
+  accessKey: string;
+  /** As linhas também dizem PIS e COFINS da original (nota emitida pelo DZ23). Sem isto, eles seguem a regra de hoje. */
+  pisCofins: boolean;
+  lines: OriginalTaxLine[];
+}
+
+export interface OriginalTaxLine {
+  taxKind: 'icms' | 'icms_difal' | 'fcp' | 'pis' | 'cofins';
+  baseCents: number;
+  ratePpm: number;
+  amountCents: number;
+  informative: boolean;
+  detail?: { baseReductionPpm?: number; interstateRatePpm?: number };
+}
+
+/** CBS e IBS copiados da nota original (LC 214/2025, arts. 12, § 7º, e 17; NT 2026.005, item 2.4). `lines` vazia: a original não tem. */
+export interface OriginalIbsCbs {
+  accessKey: string;
+  baseCents: number;
+  lines: Array<{
+    taxKind: 'cbs' | 'ibs_uf' | 'ibs_mun';
+    ratePpm: number;
+    nominalRatePpm?: number;
+    rateReductionPpm?: number;
+    amountCents: number;
+    informative: boolean;
+  }>;
+}
+
+/** Id de "regra" das linhas copiadas: `nota-original:<chave>`, versão 1. */
+export const ORIGINAL_NOTE_RULE_PREFIX = 'nota-original:';
 
 export interface TaxCalculationInput {
   documentType: TaxDocumentType;
@@ -135,16 +207,26 @@ export type TaxCalculationItemResult = {
   /** CFOP da operação (NF-e/NFC-e); `null` na NFS-e. */
   cfop: string | null;
   grossCents: number;
+  /** R27: desconto do item. Só na devolução, para a próxima parte saber o que já voltou. */
+  discountCents?: number;
   allocated: { freightCents: number; insuranceCents: number; otherCents: number; discountCents: number };
   taxes: ItemTaxLine[];
   warnings: string[];
+  /** R27: o que o cliente paga pelo item (NF-e: `vItem`), com CBS e IBS por fora. Só quando a nota tem cobrança. */
+  payableCents?: number;
 };
 
 export type TaxTotals = Record<TaxKind, { baseCents: number; amountCents: number }> & {
   productsCents: number;
+  /** Total da nota sem CBS e IBS (NF-e: `vNF`). */
   documentCents: number;
   withheldCents: number;
+  /** O que entra no caixa: o que o cliente paga menos o retido. */
   expectedNetCents: number;
+  /** R27: CBS e IBS cobrados por fora do preço. Só existe quando há cobrança: em 2026, no Simples da guia única e no MEI o campo não aparece. */
+  taxesOnTopCents?: number;
+  /** R27: o que o cliente paga (NF-e: `vNFTot`) = `documentCents` + `taxesOnTopCents`. Aparece junto com ele. */
+  payableCents?: number;
 };
 
 export interface TaxCalculationResult {
@@ -152,8 +234,10 @@ export interface TaxCalculationResult {
   totals: TaxTotals;
   rules: Array<{ id: string; version: number }>;
   warnings: string[];
-  engineVersion: typeof FISCAL_ENGINE_VERSION;
+  engineVersion: FiscalEngineVersion;
   roundingRule: typeof FISCAL_ROUNDING_RULE;
+  /** R27: PIS e COFINS extintos na data do fato (LC 214, art. 542). Ausente = existem, ou o regime não os destaca na nota. */
+  endedTaxes?: readonly ['pis', 'cofins'];
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -191,11 +275,15 @@ export interface ExtraItemTaxesResult {
   rules: Array<{ id: string; version: number }>;
   gaps: TaxGap[];
   warnings: string[];
+  /** R27: usou regra com efeito novo da Reforma (o cálculo passa a ser da versão v2 do motor). */
+  reformEffect?: boolean;
 }
 
 export interface TaxEngineDependencies {
   resolve: BoundTaxRuleResolve;
   codes: FiscalCodeLookup;
+  /** Data do fato da nota original (devolução e complementar). */
+  originalFactDate?: string | null;
   /** Ponto de extensão (C4: IBS/CBS/IS). Chamado item a item depois do regime atual. */
   extraItemTaxes?: ReadonlyArray<(context: ItemTaxContext, dependencies: Pick<TaxEngineDependencies, 'resolve' | 'codes'>) => Promise<ExtraItemTaxesResult>>;
 }

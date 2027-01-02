@@ -2,8 +2,9 @@ import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { postgresCompanyBlindCounts } from '../../inventory/counts/blind-counts.repository.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../../inventory/ledger/index.js';
 import { inMemoryPurchaseBackend, postgresPurchaseBackend } from '../purchases.backend.js';
-import { InMemoryReceiptCatalogReader, InMemoryReceiptRepository, PostgresReceiptCatalogReader, PostgresReceiptRepository } from './receipt.repository.js';
+import { InMemoryReceiptCatalogReader, InMemoryReceiptRepository, PostgresReceiptCatalogReader, PostgresReceiptRepository, readAcquisitionPolicies } from './receipt.repository.js';
 
+import type { AcquisitionCreditPolicy } from '../../../../shared/src/acquisition-credits.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { InMemoryStockLedgerRepository, LedgerSqlClient, StockLedgerPort } from '../../inventory/ledger/index.js';
 import type { InMemoryPurchaseBackend, PurchaseBackend } from '../purchases.backend.js';
@@ -30,6 +31,8 @@ export interface ReceiptBackend<Tx = unknown> {
   blindCounts: PurchaseBlindCountsReader<Tx>;
   /** FIX-F6-RISCO b: o fuso da empresa na mesma `tx` (o dia que decide se a CBS e o IBS são cobrados por fora). Sem ele, o padrão. */
   businessTimeZone?(tx: Tx, scope: PurchaseScope): Promise<string>;
+  /** O regime de cada estabelecimento ativo no dia (crédito de imposto do recebimento feito à mão). Sem ele, nada é abatido. */
+  acquisitionPolicies?(tx: Tx, scope: PurchaseScope, onDate: string): Promise<AcquisitionCreditPolicy[]>;
   transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
@@ -43,6 +46,7 @@ export function postgresReceiptBackend(database: DatabaseService, ledger?: Stock
     ledger: ledger ?? new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository()),
     blindCounts: (tx, scope) => postgresCompanyBlindCounts(tx, scope),
     businessTimeZone: (tx, scope) => readCompanyTimeZone(tx, scope),
+    acquisitionPolicies: (tx, scope, onDate) => readAcquisitionPolicies(tx, scope, onDate),
     transaction: (scope, work) => purchases.transaction(scope, work),
   };
 }

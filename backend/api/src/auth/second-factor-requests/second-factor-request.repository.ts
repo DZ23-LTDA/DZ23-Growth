@@ -26,6 +26,8 @@ export type SecondFactorRequest = {
   createdAt: string;
   /** Pedido feito com o link do e-mail e a senha atual: depois desta hora, a própria pessoa conclui. */
   waitUntil?: string;
+  /** Quando a conclusão automática foi impedida por quem não provou o segundo fator. */
+  contestedAt?: string;
 };
 /** O que a própria pessoa vê do pedido aberto na conta dela. */
 export type OwnSecondFactorRequest = {
@@ -49,6 +51,8 @@ export interface SecondFactorRequestRepository {
   cancelOpen(userId: string, before?: Date): Promise<boolean>;
   /** Sem a prova do segundo fator: o pedido em espera deixa de concluir sozinho e fica para quem decide. false: nenhum estava em espera. */
   contestWait(userId: string): Promise<boolean>;
+  /** A pessoa provou o segundo fator: a recusa "não é a pessoa da conta" deixa de pesar nos pedidos seguintes. */
+  trust(userId: string): Promise<void>;
   /** Só os que ainda valem, do mais antigo para o mais novo. */
   listOpen(platformActorId: string, page: { limit: number; offset: number }): Promise<SecondFactorRequest[]>;
   findOpen(platformActorId: string, id: string): Promise<SecondFactorRequest | undefined>;
@@ -88,18 +92,20 @@ const replacesOpen = (open: OpenProof, incoming: NewSecondFactorRequest) => !ope
 );
 
 type StoredRequest = SecondFactorRequest & {
-  status: 'open' | 'released' | 'refused' | 'cancelled' | 'recovered'; resolvedAt?: number; refusal?: SecondFactorRefusal; contested?: boolean;
+  status: 'open' | 'released' | 'refused' | 'cancelled' | 'recovered'; resolvedAt?: number; refusal?: SecondFactorRefusal; contested?: boolean; provenAfter?: boolean;
 };
 
 export class InMemorySecondFactorRequestRepository implements SecondFactorRequestRepository {
   private readonly requests: StoredRequest[] = [];
 
-  async open({ userId, origin, wait }: NewSecondFactorRequest): Promise<SecondFactorRequestOpening> {
+  async open({ userId, origin, wait: asked }: NewSecondFactorRequest): Promise<SecondFactorRequestOpening> {
     const input = { userId, origin };
     const now = Date.now();
     const own = this.requests.filter((request) => request.userId === input.userId);
+    const released = own.map((request) => request.status).lastIndexOf('released');
+    const wait = asked === true && !own.slice(released + 1).some((request) => request.refusal === 'not_recognized' && !request.provenAfter);
     const open = own.find((request) => isValid(request, now));
-    if (open && !replacesOpen({ origin: open.origin, wait: open.waitUntil !== undefined, contested: open.contested === true }, { ...input, wait: wait === true })) return 'already_open';
+    if (open && !replacesOpen({ origin: open.origin, wait: open.waitUntil !== undefined, contested: open.contested === true }, { ...input, wait })) return 'already_open';
     const refusals = own.flatMap(({ status, resolvedAt, origin, refusal }) => (
       status === 'refused' && refusal && (resolvedAt ?? 0) > now - RETRY_MS ? [{ origin, refusal }] : []
     ));
@@ -152,13 +158,20 @@ export class InMemorySecondFactorRequestRepository implements SecondFactorReques
     if (!open) return false;
     delete open.waitUntil;
     open.contested = true;
+    open.contestedAt = new Date().toISOString();
     return true;
+  }
+
+  async trust(userId: string): Promise<void> {
+    for (const request of this.requests) if (request.userId === userId && request.refusal === 'not_recognized') request.provenAfter = true;
   }
 
   async listOpen(_platformActorId: string, page: { limit: number; offset: number }): Promise<SecondFactorRequest[]> {
     const now = Date.now();
     return this.requests.filter((request) => isValid(request, now)).slice(page.offset, page.offset + page.limit)
-      .map(({ id, userId, origin, createdAt, waitUntil }) => ({ id, userId, origin, createdAt, ...(waitUntil ? { waitUntil } : {}) }));
+      .map(({ id, userId, origin, createdAt, waitUntil, contestedAt }) => ({
+        id, userId, origin, createdAt, ...(waitUntil ? { waitUntil } : {}), ...(contestedAt ? { contestedAt } : {}),
+      }));
   }
 
   async findOpen(platformActorId: string, id: string): Promise<SecondFactorRequest | undefined> {
@@ -183,8 +196,17 @@ function isValid(request: StoredRequest, now: number): boolean {
 export class PostgresSecondFactorRequestRepository implements SecondFactorRequestRepository {
   constructor(private readonly database: DatabaseService) {}
 
-  async open(input: NewSecondFactorRequest): Promise<SecondFactorRequestOpening> {
-    return this.database.withCredentialUserId(input.userId, async (transaction) => {
+  async open(asked: NewSecondFactorRequest): Promise<SecondFactorRequestOpening> {
+    return this.database.withCredentialUserId(asked.userId, async (transaction) => {
+      // Depois da recusa "não é a pessoa da conta", pedido novo espera quem decide, até a prova do segundo fator (`trust`) ou a liberação.
+      const distrusted = await transaction.execute(sql`
+        SELECT 1 FROM public.auth_second_factor_requests refused
+         WHERE refused.user_id = ${asked.userId}::uuid AND refused.status = 'refused' AND refused.refusal = 'not_recognized' AND refused.proven_after_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM public.auth_second_factor_requests released
+                            WHERE released.user_id = refused.user_id AND released.status = 'released' AND released.resolved_at > refused.resolved_at)
+         LIMIT 1
+      `);
+      const input = { ...asked, wait: asked.wait === true && distrusted.rows.length === 0 };
       const current = await transaction.execute(sql`
         SELECT origin, wait_until IS NOT NULL AS wait, contested_at IS NOT NULL AS contested FROM public.auth_second_factor_requests
          WHERE user_id = ${input.userId}::uuid AND status = 'open'
@@ -207,7 +229,7 @@ export class PostgresSecondFactorRequestRepository implements SecondFactorReques
       const opened = await transaction.execute(sql`
         INSERT INTO public.auth_second_factor_requests (id, user_id, origin, status, wait_until)
         VALUES (${randomUUID()}::uuid, ${input.userId}::uuid, ${input.origin}, 'open',
-          CASE WHEN ${input.wait === true} THEN now() + make_interval(hours => ${SECOND_FACTOR_RECOVERY_WAIT_HOURS}) END)
+          CASE WHEN ${input.wait} THEN now() + make_interval(hours => ${SECOND_FACTOR_RECOVERY_WAIT_HOURS}) END)
         ON CONFLICT (user_id) WHERE status = 'open' DO NOTHING
         RETURNING id
       `);
@@ -244,7 +266,7 @@ export class PostgresSecondFactorRequestRepository implements SecondFactorReques
 
   async listTeamOpen(ownerId: string): Promise<SecondFactorRequest[]> {
     const result = await this.database.getClient().execute(sql`
-      SELECT id::text AS id, user_id::text AS user_id, origin, created_at, wait_until FROM public.list_team_second_factor_requests(${ownerId})
+      SELECT id::text AS id, user_id::text AS user_id, origin, created_at, wait_until, contested_at FROM public.list_team_second_factor_requests(${ownerId})
     `);
     return (result.rows as Array<Record<string, unknown>>).map(fromRow);
   }
@@ -274,6 +296,10 @@ export class PostgresSecondFactorRequestRepository implements SecondFactorReques
     return (result.rows as Array<{ contested: boolean }>)[0]?.contested === true;
   }
 
+  async trust(userId: string): Promise<void> {
+    await this.database.getClient().execute(sql`SELECT public.second_factor_trust_requests(${userId}::uuid)`);
+  }
+
   async listOpen(platformActorId: string, page: { limit: number; offset: number }): Promise<SecondFactorRequest[]> {
     return this.selectOpen(platformActorId, page);
   }
@@ -284,7 +310,7 @@ export class PostgresSecondFactorRequestRepository implements SecondFactorReques
 
   private async selectOpen(platformActorId: string, page: { limit: number; offset: number }, id?: string): Promise<SecondFactorRequest[]> {
     const result = await this.database.withPlatformScope(platformActorId, (transaction) => transaction.execute(sql`
-      SELECT id::text AS id, user_id::text AS user_id, origin, created_at, wait_until
+      SELECT id::text AS id, user_id::text AS user_id, origin, created_at, wait_until, contested_at
         FROM public.auth_second_factor_requests
        WHERE status = 'open' AND (contested_at IS NOT NULL OR created_at > now() - make_interval(days => ${SECOND_FACTOR_REQUEST_VALID_DAYS}))
          AND (${id ?? null}::uuid IS NULL OR id = ${id ?? null}::uuid)
@@ -317,5 +343,6 @@ function fromRow(row: Record<string, unknown>): SecondFactorRequest {
     origin: row.origin as SecondFactorRequestOrigin,
     createdAt: new Date(String(row.created_at)).toISOString(),
     ...(row.wait_until ? { waitUntil: new Date(String(row.wait_until)).toISOString() } : {}),
+    ...(row.contested_at ? { contestedAt: new Date(String(row.contested_at)).toISOString() } : {}),
   };
 }

@@ -16,5 +16,7 @@ export const contractAdjustmentsRouteAccess: RouteAccessFragment = {
     'GET /api/sales/contracts/:id/adjustments': deny([['contracts', 'view']], OWN),
     'POST /api/sales/contracts/:id/adjustments/:adjId/reject': deny([['contracts', 'edit']], `${OWN} Só enquanto proposto.`),
     'POST /api/sales/contracts/:id/adjustments/:adjId/edit': deny([['contracts', 'edit']], `${OWN} Só enquanto proposto; percentBp de −9.999 a 10.000.`),
+    'POST /api/sales/contracts/:id/waiting-charge/due-date': deny([['contracts', 'edit']], `R-R27-B6-06: ${OWN} Só enquanto a cobrança espera o tipo de comprador.`),
+    'POST /api/sales/contracts/:id/hand-charge': deny([['contracts', 'edit']], `${OWN} Só a cobrança à mão que a tarefa do mês pergunta.`),
   },
 };

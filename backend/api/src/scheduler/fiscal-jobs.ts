@@ -9,6 +9,7 @@
  * própria (regra 6): rotina fiscal só consulta, captura ou alerta; a emissão automática (H2) só roda depois que o dono
  * a liga, com a autorização permanente gravada em cada nota.
  */
+import { buyersLookupFiscalJob } from '../fiscal/alerts/buyers-to-identify.job.js';
 import { fiscalArchivePendingJob } from '../fiscal/archive/archive-pending.job.js';
 import { certificateExpiryFiscalJob } from '../fiscal/certificates/certificate-expiry.job.js';
 import { fiscalBatchExportJob, fiscalDeliveryJob } from '../fiscal/delivery/delivery.job.js';
@@ -33,8 +34,9 @@ import type { FiscalJob } from './fiscal-worker.runtime.js';
 // F4-H2: `emissao-automatica` (a cada 2 min): emite SÓ onde o dono ligou, com a autorização permanente gravada em cada nota.
 // F4-H5: `corpo-envio-vencido` (uma vez por dia, de madrugada): apaga o corpo cifrado da 1ª transmissão guardado há mais de 30 dias (LGPD).
 // F4-H4: `conferencia-liquidacao` (a cada 10 min): recalcula o vínculo nota × liquidação pelo cursor `fiscal-liquidacao` (nunca grava no financeiro).
+// R27 (REV-B6, achado 5): `compradores-pela-natureza` (uma vez por dia, do mês da virada em diante) preenche pelo CNPJ quem é órgão público ou particular.
 export const FISCAL_JOBS: readonly FiscalJob[] = [
   fiscalRecheckJob, certificateExpiryFiscalJob, fiscalArchivePendingJob, receivedDistributionFiscalJob, manifestationDeadlinesFiscalJob,
   openManifestsFiscalJob, fiscalDeliveryJob, fiscalBatchExportJob, numberVoidRecheckFiscalJob, correctionLetterRecheckFiscalJob,
-  fiscalAutoIssueJob, settlementLinkFiscalJob, providerRequestRetentionFiscalJob,
+  fiscalAutoIssueJob, settlementLinkFiscalJob, providerRequestRetentionFiscalJob, buyersLookupFiscalJob,
 ];

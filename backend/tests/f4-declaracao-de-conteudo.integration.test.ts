@@ -15,7 +15,7 @@ import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { validEnv } from './helpers/env.js';
 import { DCE_RECIPIENT_CPF, DCE_SENDER_CPF } from './helpers/dce-fixtures.js';
-import { FakeFiscalProvider, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, fakeQuota, fakeResolver, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { DceActorContext } from '../api/src/fiscal/dce/dce-declaration.service.js';
@@ -99,7 +99,7 @@ describeWithDatabase('F4-M4: declaração de conteúdo (DC-e) no PostgreSQL', ()
       origins: createDceOriginReader({ backend }),
       composer: createDceFiscalDocumentComposer({ capabilities, environment: environmentFromResolver(resolver) }),
       calculations: new PostgresTaxCalculationRepository(),
-      providers: resolver, quota: fakeQuota(), clock,
+      providers: resolver, quota: fakeQuota(), clock: emissionClock,
     });
     const audits: Array<{ action: string; summary: string; after?: unknown }> = [];
     const actor = (actorId = 'operador-1', ownOnly = false): DceActorContext => ({

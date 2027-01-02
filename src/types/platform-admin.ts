@@ -62,6 +62,8 @@ export interface PlatformSecondFactorRequest {
   createdAt: string;
   /** Depois desta hora a própria pessoa conclui: ela provou o e-mail e a senha atual. */
   waitUntil?: string;
+  /** Quando alguém, sem provar o segundo fator, impediu que o pedido concluísse sozinho. */
+  contestedAt?: string;
 }
 
 export type SecondFactorIdentityCheck = "phone_call" | "video_call" | "in_person";
@@ -314,6 +316,12 @@ export interface PlatformUnreleasedPayments {
 }
 export type PlatformPaymentClosure = { outcome: "refunded" | "closed"; reason: string };
 
+/** Estornos avisados de cobranças que o DZ23 não conhece: os mais antigos e o total. */
+export interface PlatformUnknownRefunds {
+  items: Array<{ id: string; provider: string; providerChargeId: string; eventId: string; refundTotalCents: number | null; receivedAt: string }>;
+  total: number;
+}
+
 export interface PlatformOverview {
   /** Banco restaurado de uma cópia: só "liberado" pode atender. null: não deu para consultar. */
   databaseRecovery?: "restaurado" | "conferindo" | "liberado" | null;
@@ -323,6 +331,8 @@ export interface PlatformOverview {
   pendingBillingNotices?: Array<{ id: string; type: string; reason: string | null; receivedAt: string }> | null;
   /** Quantos pagamentos da assinatura estão sem acesso e sem desfecho; null: não foi possível consultar. */
   unreleasedPayments?: number | null;
+  /** Quantos estornos são de cobrança desconhecida e ninguém encerrou; null: não foi possível consultar. */
+  unknownRefunds?: number | null;
   /** Empresas com mais de uma assinatura cobrando na Stripe; null: não foi possível consultar. */
   duplicateSubscriptions?: Array<{ companyId: string; companyName: string | null; stripeSubscriptionIds: string[] }> | null;
   /** Empresas sem conferência de pagamento terminada há mais de 2 dias, e desde quando está a mais antiga. null: não deu para ver. */

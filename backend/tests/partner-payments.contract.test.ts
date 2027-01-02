@@ -299,6 +299,19 @@ describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
       expect(adapter().verifyWebhook(body, { 'asaas-access-token': WEBHOOK_TOKEN })).toEqual(expected);
     });
 
+    it.each([
+      [[{ status: 'DONE', value: 30 }, { status: 'DONE', value: 12.5 }, { status: 'PENDING', value: 5 }, { status: 'CANCELLED', value: 9 }], 4_250, true],
+      [[{ status: 'DONE', value: 30 }, { status: 'CANCELLED', value: 9 }], 3_000, false],
+      [[{ status: 'PENDING', value: 5 }], null, true],
+      [[{ status: 'DONE', value: 30 }, { status: 'AWAITING_CUSTOMER_EXTERNAL_AUTHORIZATION', value: 5 }], 3_000, true],
+      [[{ status: 'CANCELLED', value: 5 }], null, false],
+      [null, null, undefined],
+    ])('REQ-F3-020: estorno parcial %j → total já devolvido %j (só o concluído conta), ainda em processamento %j', (refunds, refundedTotalCents, refundPending) => {
+      const body = Buffer.from(JSON.stringify({ id: 'evt_p', event: 'PAYMENT_PARTIALLY_REFUNDED', dateCreated: '2026-12-02 10:00:00', payment: { object: 'payment', id: 'pay_x', value: 100, refunds } }));
+      expect(adapter().verifyWebhook(body, { 'asaas-access-token': WEBHOOK_TOKEN })).toEqual([{ eventId: 'evt_p', type: 'charge.refunded', providerChargeId: 'pay_x', occurredAt: '2026-12-02 10:00:00', refundedTotalCents,
+        ...(refundPending === undefined ? {} : { refundPending }) }]);
+    });
+
     it('corpo que não é JSON do contrato (token certo) → PAYMENT_PROVIDER_INVALID_RESPONSE', async () => {
       for (const raw of ['não é json', JSON.stringify({ event: 'PAYMENT_RECEIVED' }), JSON.stringify({ id: 'evt_1', event: 'PAYMENT_RECEIVED', payment: { id: 'pay_1', value: 'dez' } })]) {
         const error = await errorOf(() => adapter().verifyWebhook(Buffer.from(raw), { 'asaas-access-token': WEBHOOK_TOKEN }));

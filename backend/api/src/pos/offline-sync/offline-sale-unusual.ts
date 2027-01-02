@@ -50,6 +50,8 @@ export function unusualReasons(input: {
   window: { openedAt: string; closedAt: string | null } | null;
   habits: OfflineSaleHabits;
   withoutLicense: boolean;
+  /** A venda diz ser de antes de uma virada do imposto, sem prova do servidor: a nota sai com o dia em que ela chegou. */
+  movedByTurn: boolean;
 }): OfflineUnusualReason[] {
   const { habits, device, window } = input;
   const now = input.now.getTime();
@@ -68,6 +70,7 @@ export function unusualReasons(input: {
   if (!device || !device.active) reasons.push('aparelho_nao_liberado');
   else if (now - Date.parse(device.lastHeartbeatAt ?? device.createdAt) > UNUSUAL_IDLE_MS) reasons.push('aparelho_parado');
   if (input.withoutLicense) reasons.push('sem_assinatura');
+  if (input.movedByTurn) reasons.push('dia_da_virada');
   return reasons;
 }
 

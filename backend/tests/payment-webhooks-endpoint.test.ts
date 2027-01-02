@@ -110,8 +110,11 @@ describe('F3-E5: rotas públicas dos webhooks de pagamento', () => {
   it('registra as rotas do inventário', async () => {
     const { routes } = await buildFixture();
     expect(routes.sort()).toEqual([
+      'GET /api/finance/payment-notices/stopped',
       'GET /api/finance/unapplied-payments',
+      'POST /api/finance/payment-notices/:chargeId/retry',
       'POST /api/finance/pix/webhook',
+      'POST /api/finance/refund-notices/:noticeId/retry',
       'POST /api/finance/unapplied-payments/:id/resolve',
       'POST /api/webhooks/payments/:provider',
       'POST /api/webhooks/pix/:hookToken',
@@ -198,11 +201,12 @@ describe('F3-E5: pagamentos sem título (rotas internas)', () => {
     expect(list.json().data).toMatchObject({ total: 1, items: [{ id: pending.id, reason: 'titulo_pago', amountCents: 40_000, status: 'pendente' }] });
   });
 
-  it('dinheiro sem título não tem dono: "só os seus" não lista nem resolve', async () => {
+  it('dinheiro sem título e aviso parado são da empresa: "só os seus" não lista, não resolve nem tenta de novo', async () => {
     const { app, pending } = await withPending();
     vi.spyOn(app.access, 'forRequest').mockResolvedValue({ profileId: 'custom', profileName: 'Personalizado', isOwner: false, scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
       grants: [{ resource: 'finance_receivables', actions: ['view', 'edit', 'approve'], ownOnly: true }] });
-    for (const request of [{ method: 'GET' as const, url: '/api/finance/unapplied-payments' }, { method: 'POST' as const, url: `/api/finance/unapplied-payments/${pending.id}/resolve`, payload: { resolution: 'devolvido_ao_cliente' } }]) {
+    for (const request of [{ method: 'GET' as const, url: '/api/finance/unapplied-payments' }, { method: 'POST' as const, url: `/api/finance/unapplied-payments/${pending.id}/resolve`, payload: { resolution: 'devolvido_ao_cliente' } },
+      { method: 'GET' as const, url: '/api/finance/payment-notices/stopped' }, { method: 'POST' as const, url: '/api/finance/payment-notices/99999999-9999-4999-8999-999999999999/retry', payload: {} }]) {
       const response = await app.inject({ ...request, headers: { 'x-test-actor': 'financeiro' } });
       expect([response.statusCode, response.json().error.code]).toEqual([403, 'ACCESS_OWN_ONLY']);
     }
@@ -221,6 +225,55 @@ describe('F3-E5: pagamentos sem título (rotas internas)', () => {
     const again = await app.inject({ method: 'POST', url, headers: { 'x-test-actor': 'financeiro' }, payload: { resolution: 'devolvido_ao_cliente' } });
     expect(again.statusCode).toBe(409);
     expect(again.json().error.code).toBe('UNAPPLIED_PAYMENT_ALREADY_RESOLVED');
+  });
+
+  it('REQ-F3-020: avisos parados — só quem aprova recebimentos vê e manda tentar; corpo com campo → 400; de fora → 404; trilha com a pessoa', async () => {
+    const { app, h, auditStore } = await buildFixture();
+    const { installmentId, charge } = await chargeFixture(h);
+    await h.repository.scheduleRecheck(undefined, h.scopes.a, { chargeId: charge.id, provider: charge.provider, providerChargeId: charge.providerChargeId,
+      at: '2026-11-01T12:00:00.000Z', nextCheckAt: '2026-11-01T12:05:00.000Z', actorId: 'sistema:cobranca' });
+    await h.repository.updateRecheck(undefined, h.scopes.a, charge.id, { resolvedAt: '2026-12-02T12:00:00.000Z', resolution: 'prazo_esgotado', lastProviderStatus: 'sem_resposta', actorId: 'sistema:cobranca' });
+    const url = `/api/finance/payment-notices/${charge.id}/retry`;
+    const call = (method: 'GET' | 'POST', target: string, actor?: ActorKey, payload?: object) =>
+      app.inject({ method, url: target, ...(actor ? { headers: { 'x-test-actor': actor } } : {}), ...(payload ? { payload } : {}) });
+    expect((await call('GET', '/api/finance/payment-notices/stopped')).statusCode).toBe(401);
+    for (const actor of ['contador', 'vendedor'] as const) {
+      expect((await call('GET', '/api/finance/payment-notices/stopped', actor)).statusCode).toBe(403);
+      expect((await call('POST', url, actor, { valor: 1 })).statusCode).toBe(403);
+    }
+    expect((await call('GET', '/api/finance/payment-notices/stopped', 'financeiro')).json().data.items).toMatchObject([{ chargeId: charge.id, state: 'parado', reason: 'sem_resposta' }]);
+    expect((await call('POST', url, 'financeiro', { valor: 1 })).statusCode).toBe(400);
+    expect((await call('POST', '/api/finance/payment-notices/99999999-9999-4999-8999-999999999999/retry', 'financeiro', {})).statusCode).toBe(404);
+    const done = await call('POST', url, 'financeiro', {});
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json().data).toEqual({ state: 'pago', reason: null });
+    expect(await h.settlements(h.scopes.a, installmentId)).toHaveLength(1);
+    expect(auditStore.rows.filter((row) => row.action === 'charge.payment_recheck_retried')).toMatchObject([{ actorId: 'user-fin', recordId: charge.id }]);
+    expect((await call('GET', '/api/finance/payment-notices/stopped', 'financeiro')).json().data.items).toEqual([]);
+  });
+
+  it('REQ-F3-020: estorno avisado sem registro — na mesma lista; só quem aprova recebimentos manda registrar; de fora → 404; trilha com a pessoa', async () => {
+    const { app, h, auditStore } = await buildFixture();
+    const { charge } = await chargeFixture(h);
+    const noticeId = '77777777-7777-4777-8777-777777777777';
+    await h.repository.keepRefundNotice(undefined, h.scopes.a, { id: noticeId, chargeId: charge.id, provider: charge.provider, providerChargeId: charge.providerChargeId, eventId: 'evt_e',
+      payloadSha256: 'a'.repeat(64), refundTotalCents: 1_000, totalUnknown: false, feeRefundedCents: null, occurredAt: '2026-12-02T12:00:00.000Z', occurredOn: '2026-12-02',
+      receivedAt: '2026-12-02T12:00:00.000Z', nextAttemptAt: '2026-12-02T12:15:00.000Z', createdBy: 'sistema:cobranca' });
+    const url = `/api/finance/refund-notices/${noticeId}/retry`;
+    const call = (method: 'GET' | 'POST', target: string, actor?: ActorKey, payload?: object) =>
+      app.inject({ method, url: target, ...(actor ? { headers: { 'x-test-actor': actor } } : {}), ...(payload ? { payload } : {}) });
+    const listed = async () => (await call('GET', '/api/finance/payment-notices/stopped', 'financeiro')).json().data.refunds;
+    expect(await listed()).toMatchObject([{ id: noticeId, chargeId: charge.id, amountCents: 1_000, reason: 'falha' }]);
+    expect((await call('POST', url)).statusCode).toBe(401);
+    for (const actor of ['contador', 'vendedor'] as const) expect((await call('POST', url, actor, {})).statusCode).toBe(403);
+    expect((await call('POST', url, 'financeiro', { valor: 1 })).statusCode).toBe(400);
+    const early = await call('POST', url, 'financeiro', { checked: true });
+    expect([early.statusCode, early.json().error.code]).toEqual([409, 'REFUND_NOTICE_TOO_EARLY']);
+    expect((await call('POST', '/api/finance/refund-notices/99999999-9999-4999-8999-999999999999/retry', 'financeiro', {})).statusCode).toBe(404);
+    for (let round = 0; round < 2; round += 1) expect((await call('POST', url, 'financeiro', {})).json().data).toEqual({ state: 'registrado', reason: null });
+    expect(h.repository.allUnapplied()).toMatchObject([{ reason: 'estorno_no_provedor', amountCents: 1_000 }]);
+    expect(auditStore.rows.filter((row) => row.action === 'charge.refund_notice_retried')).toMatchObject([{ actorId: 'user-fin', recordId: charge.id }]);
+    expect(await listed()).toEqual([]);
   });
 
   it('ligar o aviso do Pix: contador → 403; financeiro → 200 sem devolver o token', async () => {

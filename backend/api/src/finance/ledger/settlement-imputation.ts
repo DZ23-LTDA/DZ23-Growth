@@ -59,12 +59,14 @@ export function ownCharges(principalCents: number, installment: { dueDate: strin
   const due = computeAmountDue({ openCents: principalCents, dueDate: installment.dueDate, payDate: paidOn,
     terms: { fineBp: terms.fineBp, interestMonthlyBp: terms.interestMonthlyBp, discountCents: 0, discountUntil: null, graceDays: 0 } });
   if (rule === MONEY_ROUNDING_RULE_VERSION) return { fineCents: due.fineCents, interestCents: due.interestCents };
-  // Regra antiga (half-away-v1): mesma conta do `computeAmountDue` (multa uma vez, juros simples / 30 dias), só o empate muda.
+  // Regra antiga (half-away-v1): multa uma vez e juros simples / 30 dias, com o empate e os dias daquela época (do vencimento escrito). O que a
+  // baixa antiga já pagou não é refeito pela regra de hoje.
   if (due.lateDays === 0) return { fineCents: 0, interestCents: 0 };
+  const lateDays = Math.round((Date.parse(paidOn) - Date.parse(installment.dueDate)) / 86_400_000);
   const base = BigInt(principalCents);
   return {
     fineCents: Number(divideByRule(base * BigInt(terms.fineBp), 10_000n, rule)),
-    interestCents: Number(divideByRule(base * BigInt(terms.interestMonthlyBp) * BigInt(due.lateDays), 300_000n, rule)),
+    interestCents: Number(divideByRule(base * BigInt(terms.interestMonthlyBp) * BigInt(lateDays), 300_000n, rule)),
   };
 }
 

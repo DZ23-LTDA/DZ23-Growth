@@ -15,6 +15,8 @@ import { ApiError } from "@/lib/http/ApiError";
 
 import { markConnection } from "./connection-state";
 
+import type { PaymentNotice } from "@/features/fiscal/PaymentNoticeStrip";
+
 /* ------------------------------------------------------------------------------------------------
  * Tipos (espelham as respostas do servidor)
  * ---------------------------------------------------------------------------------------------- */
@@ -264,6 +266,7 @@ export type OfflineConflict =
   | { kind: "catalogo_ausente"; productIds: string[] }
   | { kind: "relogio_divergente"; declaredSoldAt: string; businessSoldAt: string }
   | { kind: "cliente_removido" }
+  | { kind: "comprador_publico"; code: string; message: string; nextStep: string }
   /** SEG-13: aviso de venda fora do costume; o servidor só manda a quem aprova as vendas da empresa. */
   | { kind: "fora_do_normal"; reasons: string[] };
 
@@ -401,7 +404,18 @@ export function getClosingPreview(id: string): Promise<ClosingPreview> {
   return call<ClosingPreview>(() => api.get(`/api/pos/v2/shifts/${enc(id)}/closing-preview`, quiet));
 }
 
-export async function openShift(input: { idempotencyKey: string; terminalId: string; initialAmountCents: number; operator: string }): Promise<Shift> {
+export interface FiscalBlock {
+  readinessHash: string;
+  reasons: Array<{ code: string; model?: string | null; message: string; nextStep: string }>;
+}
+
+/** R27: a abertura recusada porque as notas do caixa não estão saindo traz os motivos e a chave da ciência. */
+export function shiftFiscalBlock(info: PosErrorInfo): FiscalBlock | null {
+  const { readinessHash, reasons } = info.details as Partial<FiscalBlock>;
+  return info.serverCode === "POS_SHIFT_FISCAL_NOT_READY" && typeof readinessHash === "string" ? { readinessHash, reasons: Array.isArray(reasons) ? reasons : [] } : null;
+}
+
+export async function openShift(input: { idempotencyKey: string; terminalId: string; initialAmountCents: number; operator: string; acknowledgeFiscalBlock?: { readinessHash: string } }): Promise<Shift> {
   return (await call<{ shift: Shift }>(() => api.post("/api/pos/v2/shifts", input, quiet))).shift;
 }
 
@@ -435,7 +449,7 @@ export async function acceptDivergence(shiftId: string, input: { idempotencyKey:
 
 /* Venda */
 
-export async function previewSale(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number }): Promise<SalePreview> {
+export async function previewSale(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number; clientId?: string }): Promise<SalePreview> {
   return (await call<{ preview: SalePreview }>(() => api.post("/api/pos/v2/sales/preview", input, quiet))).preview;
 }
 
@@ -502,8 +516,10 @@ export async function checkCardCharge(id: string): Promise<CardTransaction> {
 
 /* Configurações › Caixa (P-D7-c; contrato do Lote A) */
 
-export async function getPosSettings(): Promise<PosSettings> {
-  return (await call<{ settings: PosSettings }>(() => api.get("/api/pos/v2/settings", quiet))).settings;
+/** As configurações e, junto, o aviso do estado sobre cartão e Pix (vazio quando não há, ou quando o servidor não o conseguiu ler). */
+export async function getPosSettings(): Promise<PosSettings & { paymentNotices: PaymentNotice[] }> {
+  const data = await call<{ settings: PosSettings; paymentNotices?: PaymentNotice[] }>(() => api.get("/api/pos/v2/settings", quiet));
+  return { ...data.settings, paymentNotices: data.paymentNotices ?? [] };
 }
 
 export async function updatePosSettings(input: PosSettingsInput): Promise<{ settings: PosSettings; replayed: boolean }> {

@@ -22,6 +22,7 @@ vi.mock("@/services/hooks", () => ({
   ], isLoading: false }),
   useUpdateTask: () => ({ mutate: vi.fn(), mutateAsync: updateMutateAsync }),
   useDeleteTask: () => ({ mutate: vi.fn(), mutateAsync: deleteMutateAsync }),
+  useAnswerHandCharge: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useTaskBulkActions: () => ({ mutateAsync: bulkMutateAsync }),
 }));
 

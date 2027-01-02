@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { receiptBilledCents } from '../receipts/receipt-credits.js';
 import { centsOf, iso, queryRows, textOrNull } from '../purchase-db.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -77,6 +78,7 @@ export interface OpenManualReceipt {
   businessUnitId: string | null;
   createdBy: string;
   confirmedAt: string;
+  /** O valor da compra como digitado (custo do estoque mais o crédito de imposto abatido): é ele que se compara com a nota e com a conta. */
   totalCostCents: number;
   payableDocumentId: string | null;
 }
@@ -167,7 +169,9 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
     if (!UUID.test(noteId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return [];
     const rows = await queryRows(tx, sql`
       SELECT r.id::text AS id, r.supplier_party_id::text AS supplier_party_id, r.purchase_order_id::text AS purchase_order_id,
-             r.business_unit_id::text AS business_unit_id, r.created_by, r.confirmed_at, r.total_cost_cents::text AS total_cost_cents,
+             r.business_unit_id::text AS business_unit_id, r.created_by, r.confirmed_at,
+             (r.total_cost_cents + COALESCE((SELECT pg_catalog.sum(l.credit_icms_cents + l.credit_pis_cents + l.credit_cofins_cents) FROM public.purchase_receipt_lines AS l
+               WHERE l.tenant_id = r.tenant_id AND l.company_id = r.company_id AND l.receipt_id = r.id), 0))::text AS total_cost_cents,
              r.payable_document_id::text AS payable_document_id
         FROM public.fiscal_received_documents AS d
         JOIN public.parties AS p ON p.tenant_id = d.tenant_key AND p.company_id = d.company_key AND pg_catalog.upper(p.document_value) = pg_catalog.upper(d.issuer_cnpj)
@@ -358,7 +362,7 @@ export class InMemoryOpenManualReceiptStore implements OpenManualReceiptStore<un
       if (this.dismissals.has(`${scopeKey(scope)}\u0000${noteId}\u0000${receipt.id}`)) continue;
       if (((await this.sources.partyDocument(scope, receipt.supplierPartyId)) ?? '').toUpperCase() !== emitter) continue;
       result.push({ id: receipt.id, supplierPartyId: receipt.supplierPartyId, purchaseOrderId: receipt.purchaseOrderId, businessUnitId: receipt.businessUnitId,
-        createdBy: receipt.createdBy, confirmedAt: receipt.confirmedAt, totalCostCents: receipt.totalCostCents, payableDocumentId: receipt.payableDocumentId });
+        createdBy: receipt.createdBy, confirmedAt: receipt.confirmedAt, totalCostCents: receiptBilledCents(receipt), payableDocumentId: receipt.payableDocumentId });
     }
     return result.sort((left, right) => left.confirmedAt.localeCompare(right.confirmedAt) || left.id.localeCompare(right.id));
   }

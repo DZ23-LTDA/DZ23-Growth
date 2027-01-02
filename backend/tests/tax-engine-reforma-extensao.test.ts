@@ -84,35 +84,38 @@ describe('F4-C4: Reforma no motor da C3 (ponto de extensão)', () => {
     expect(Object.keys(result.lines[0]!).sort()).toEqual(['amountCents', 'baseCents', 'cst', 'informative', 'ratePpm', 'ruleId', 'ruleVersion', 'taxKind', 'withheld']);
   });
 
-  it('2027 com CBS sem ato: lacuna TAX_RULE_PENDING_OFFICIAL_SOURCE no formato da C3', async () => {
+  it('2028 com CBS sem ato: lacuna TAX_RULE_PENDING_OFFICIAL_SOURCE no formato da C3', async () => {
     const extension = createReformItemTaxes({ selectiveTaxTrigger: () => false });
-    const result = await extension(context({ factDate: '2027-03-15' }), { resolve, codes });
+    const result = await extension(context({ factDate: '2028-03-15' }), { resolve, codes });
     expect(result.lines).toEqual([]);
     expect(result.gaps).toEqual([expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', itemId: 'item-1-SINTETICO', taxKind: 'cbs' })]);
     expect(result.gaps[0]!.message).toContain('o contador pode cadastrar a regra quando o ato sair');
   });
 
-  it('FIX-O13 (item 8): virada do ano no fuso do estabelecimento (São Paulo) — 23h30 de 31/12/2026 usa a regra de 2026; 00h30 de 01/01/2027, a de 2027', async () => {
+  it('FIX-O13 (item 8): início da cobrança no fuso do estabelecimento (São Paulo) — 23h30 de 28/02/2027 usa a regra do teste; 00h30 de 01/03/2027, a da cobrança', async () => {
     // A data do fato da nota da venda é a data da VENDA (sale.issueDate), gravada pelo dia de São Paulo (`businessToday`, o
-    // mesmo do PDV). 23h30 de 31/12/2026 em Brasília = 2027-01-01T02:30Z; 00h30 de 01/01/2027 = 2027-01-01T03:30Z.
-    const beforeMidnight = businessToday(new Date('2027-01-01T02:30:00.000Z'));
-    const afterMidnight = businessToday(new Date('2027-01-01T03:30:00.000Z'));
-    expect([beforeMidnight, afterMidnight]).toEqual(['2026-12-31', '2027-01-01']);
+    // mesmo do PDV). 23h30 de 28/02/2027 em Brasília = 2027-03-01T02:30Z; 00h30 de 01/03/2027 = 2027-03-01T03:30Z.
+    const beforeMidnight = businessToday(new Date('2027-03-01T02:30:00.000Z'));
+    const afterMidnight = businessToday(new Date('2027-03-01T03:30:00.000Z'));
+    expect([beforeMidnight, afterMidnight]).toEqual(['2027-02-28', '2027-03-01']);
     const extension = createReformItemTaxes({ selectiveTaxTrigger: () => false });
-    const in2026 = await extension(context({ factDate: beforeMidnight }), { resolve, codes });
-    expect(in2026.gaps).toEqual([]);
-    expect(in2026.rules.map((rule) => rule.id)).toContain('nacional.cbs.ano-teste-2026');
-    expect(in2026.lines.find((tax) => tax.taxKind === 'cbs')).toMatchObject({ ratePpm: ruleById(RULES, 'nacional.cbs.ano-teste-2026').ratePpm, informative: true });
-    const in2027 = await extension(context({ factDate: afterMidnight }), { resolve, codes });
-    expect(in2027.lines).toEqual([]);
-    expect(in2027.gaps).toEqual([expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', taxKind: 'cbs' })]);
+    const before = await extension(context({ factDate: beforeMidnight }), { resolve, codes });
+    expect(before.gaps).toEqual([]);
+    expect(before.rules.map((rule) => rule.id)).toContain('nacional.cbs.teste-2027');
+    expect(before.lines.find((tax) => tax.taxKind === 'cbs')).toMatchObject({ ratePpm: 104_000, informative: true });
+    const after = await extension(context({ factDate: afterMidnight }), { resolve, codes });
+    expect(after.gaps).toEqual([]);
+    expect(after.rules.map((rule) => rule.id)).toContain('nacional.cbs.referencia-2027');
+    expect(after.lines.find((tax) => tax.taxKind === 'cbs')).toMatchObject({ ratePpm: 104_000, informative: false });
   });
 
-  it('IS de bem mineral em 2027 entra antes e integra a base do IBS (CF, art. 153, § 6º, IV)', async () => {
+  it('IS de bem mineral em 2027 entra antes e integra a base do IBS e da CBS (CF, art. 153, § 6º, IV)', async () => {
     const extension = createReformItemTaxes({ selectiveTaxTrigger: () => true });
     const result = await extension(context({ factDate: '2027-03-15', ncm: '27111100' }), { resolve, codes });
-    // CBS 2027 sem ato → recusa; o IS provisório aparece no aviso e não some calado.
-    expect(result.gaps.map((gap) => gap.taxKind)).toEqual(['cbs']);
+    expect(result.gaps).toEqual([]);
+    // A MP deixa a alíquota deste mineral em zero: a linha do IS existe e a base do IBS e da CBS não muda (a soma com IS maior que zero está em tax-engine-ibs-cbs).
+    expect(result.lines.map((tax) => [tax.taxKind, tax.amountCents > 0, tax.informative])).toEqual([['is', false, false], ['cbs', true, false], ['ibs_uf', true, false], ['ibs_mun', true, false]]);
+    // O IS provisório aparece no aviso e não some calado.
     expect(result.warnings.join(' ')).toContain('provisória');
   });
 
@@ -133,13 +136,13 @@ describe('F4-C4: Reforma no motor da C3 (ponto de extensão)', () => {
     expect(semOriginal.gaps).toEqual([expect.objectContaining({ code: 'TAX_SETUP_MISSING', itemId: 'item-1-SINTETICO' })]);
 
     const comOriginal = await createReformItemTaxes({ selectiveTaxTrigger: () => false, originalFactDate: () => '2026-11-01' })(
-      { ...devolucao, input: { ...devolucao.input, purpose: 'devolucao', factDate: '2027-02-10' } }, { resolve, codes });
+      { ...devolucao, input: { ...devolucao.input, purpose: 'devolucao', factDate: '2027-04-10' } }, { resolve, codes });
     expect(comOriginal.gaps).toEqual([]);
     expect(comOriginal.lines).toHaveLength(3);
 
     const semTabela: FiscalCodeLookup = () => ({ status: 'table_missing' });
     expect((await extension(context(), { resolve, codes: semTabela })).gaps[0]!.code).toBe('FISCAL_CODE_TABLE_MISSING');
-    const foraDaVigencia: FiscalCodeLookup = () => ({ status: 'not_valid_on', validFrom: '2027-01-01', validTo: null });
+    const foraDaVigencia: FiscalCodeLookup = () => ({ status: 'not_valid_on', validFrom: '2027-03-01', validTo: null });
     expect((await extension(context(), { resolve, codes: foraDaVigencia })).gaps[0]!.code).toBe('FISCAL_CODE_NOT_VALID_ON');
   });
 

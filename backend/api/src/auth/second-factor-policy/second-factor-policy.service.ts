@@ -6,7 +6,7 @@ import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
 
 /*
- * Segundo fator obrigatório (DEC-90) para dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade, e para todos na empresa que
+ * Segundo fator obrigatório (DEC-90) para dono, administrador e quem mexe com dinheiro, contratos, notas, acessos, consulta de crédito ou pedidos de privacidade, e para todos na empresa que
  * assim pedir. Quem precisa e até quando é decidido no banco (função second_factor_state), por pessoa e não por empresa: trocar de
  * empresa, de aparelho ou de papel não recomeça o prazo.
  *
@@ -161,7 +161,8 @@ export class SecondFactorPolicy {
 
   /**
    * Chave de integração de quem não ativou a proteção: quando para. Para depois do prazo e de um dia inteiro com o aviso entregue ao
-   * criador ou a um dono; sem aviso entregue, 30 dias depois do prazo. `use`: a chave está sendo usada agora, e o prazo do criador começa se ainda não começou.
+   * criador ou a um dono; sem aviso entregue, 30 dias depois do prazo. Quem fica sem método depois de 30 dias ou mais protegido tem
+   * 7 dias desde a remoção; com menos, vale a data anterior. `use`: a chave está sendo usada agora, e o prazo do criador começa se ainda não começou.
    */
   async keyStopOf(userId: string, use: boolean): Promise<KeyStop> {
     if (!UUID.test(userId) || !await this.available() || !await this.enforced()) return DOES_NOT_STOP;

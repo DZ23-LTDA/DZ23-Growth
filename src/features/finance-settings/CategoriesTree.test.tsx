@@ -60,6 +60,30 @@ describe("Categorias em árvore (F3-I7)", () => {
     expect(server.calls.some((c) => c.path.endsWith("/deactivate"))).toBe(false);
   });
 
+  it("mudar o lugar no resultado avisa, antes de gravar, que o mês fechado fica como estava", async () => {
+    server.period.closedThrough = "2026-11-30";
+    renderSettings(<CategoriesTree />);
+    const list = await tree();
+    await userEvent.click(within(list).getByRole("treeitem", { name: /^Aluguel do prédio/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Editar" }));
+    const panel = await screen.findByRole("dialog", { name: "Editar categoria" });
+    expect(within(panel).queryByText(/continuam como estavam/u)).toBeNull();
+    await userEvent.selectOptions(within(panel).getByLabelText("Onde aparece no resultado (DRE)"), "Despesas financeiras (juros e tarifas)");
+    expect(await within(panel).findByText("Os meses fechados até 30/11/2026 continuam como estavam. A mudança vale só para os meses seguintes.")).toBeInTheDocument();
+    expect(server.calls.some((call) => call.method === "PATCH")).toBe(false);
+    await expectNoAxeViolations(panel);
+  });
+
+  it("sem mês fechado, avisa que os meses que já passaram também mudam", async () => {
+    renderSettings(<CategoriesTree />);
+    const list = await tree();
+    await userEvent.click(within(list).getByRole("treeitem", { name: /^Aluguel do prédio/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Editar" }));
+    const panel = await screen.findByRole("dialog", { name: "Editar categoria" });
+    await userEvent.selectOptions(within(panel).getByLabelText("Onde aparece no resultado (DRE)"), "Despesas financeiras (juros e tarifas)");
+    expect(await within(panel).findByText("Nenhum mês está fechado: a mudança vale também para os meses que já passaram.")).toBeInTheDocument();
+  });
+
   it("categoria comum desativa e reativa pelo servidor", async () => {
     renderSettings(<CategoriesTree />);
     const list = await tree();

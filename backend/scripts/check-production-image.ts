@@ -154,7 +154,7 @@ async function validateDocker(cwd: string): Promise<ProductionImageFinding[]> {
     ['npm ci --omit=dev --omit=optional', 'DOCKER_PROD_DEPS', 'API runtime must exclude development and optional verifier-only dependencies.'],
     ['EXPOSE 3333', 'DOCKER_PORT', 'Runtime must expose port 3333.'],
     ['USER node', 'DOCKER_NON_ROOT_USER', 'Runtime must use non-root node user.'],
-    ['node dist/api/src/database/migration/runner.js && DATABASE_URL=$DATABASE_MIGRATION_URL node dist/scripts/billing-plans-seed.js && unset DATABASE_MIGRATION_URL && exec node dist/api/src/main.js', 'DOCKER_ENTRYPOINT', 'Runtime must apply migrations, reconcile billing with the migrator role, remove the migration credential, and then start the compiled API entrypoint.'],
+    ['node dist/api/src/database/migration/runner.js && DATABASE_URL=$DATABASE_MIGRATION_URL node dist/scripts/billing-plans-seed.js && node dist/scripts/importar-regras-fiscais.js && unset DATABASE_MIGRATION_URL && exec node dist/api/src/main.js', 'DOCKER_ENTRYPOINT', 'Runtime must apply migrations, reconcile billing and load the tax rules with the migrator role, remove the migration credential, and then start the compiled API entrypoint.'],
   ] as const;
 
   for (const [needle, code, message] of dockerfileChecks) {

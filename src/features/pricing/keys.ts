@@ -9,5 +9,6 @@ export const pricingKeys = {
   salespeople: (companyId: string) => ["pricing", companyId, "salespeople"] as const,
   commissionRules: (companyId: string) => ["pricing", companyId, "commission-rules"] as const,
   settings: (companyId: string) => ["pricing", companyId, "sales-settings"] as const,
+  priceTaxGuide: (companyId: string) => ["pricing", companyId, "price-tax-guide"] as const,
   members: (companyId: string) => ["pricing", companyId, "members"] as const,
 };

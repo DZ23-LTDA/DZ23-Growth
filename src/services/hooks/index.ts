@@ -42,6 +42,7 @@ export const useCreateTask = useTasksHooks.useCreate;
 export const useUpdateTask = useTasksHooks.useUpdate;
 export const useDeleteTask = useTasksHooks.useRemove;
 export { useTaskBulkActions } from "./useTaskBulkActions";
+export { useAnswerHandCharge } from "./useAnswerHandCharge";
 
 export { useFinance } from "./useFinance";
 export const useInventory = useInventoryHooks.useList;

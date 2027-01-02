@@ -23,7 +23,7 @@ const positive = (value: number): number | undefined => (value > 0 ? value : und
 /** NFS-e Nacional pela Focus: `serie_dps` e `numero_dps` são obrigatórios na tabela da Focus e o DZ23 não numera (ONB-023). */
 export function refuseFocusNfseNacional(): never {
   return unsupported('numero_dps', 'A NFS-e Nacional pela Focus NFe exige a série e o número da DPS, e no DZ23 a numeração é do emissor (contrato ONB-023). '
-    + 'Emita a NFS-e Nacional pelo open_notas_br.');
+    + 'Emita a NFS-e Nacional pelo emissor fiscal.');
 }
 
 /** Visão da NFS-e municipal → `FocusNfseDocumentInput`. */
@@ -38,7 +38,7 @@ export function focusNfseInputOf(view: NfseView): FocusNfseDocumentInput {
   // ONB-T16: a documentação da NFS-e da Focus (Tomador: cpf | cnpj) não mostra o tomador no exterior (NIF, endereço fora do Brasil).
   if (taker.documentKind !== 'cnpj' && taker.documentKind !== 'cpf') {
     unsupported('identificacao.destinatario.nif', 'Tomador no exterior: a NFS-e pela Focus não tem campo documentado para o NIF nem para o endereço fora do Brasil. '
-      + 'Emita pelo open_notas_br (NFS-e Nacional).');
+      + 'Emita pelo emissor fiscal (NFS-e Nacional).');
   }
   const values = view.values;
   const iss = values.iss;

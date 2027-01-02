@@ -29,8 +29,9 @@ import { PPM, percentToPpm, taxOf } from '../../../../shared/src/fiscal-math.js'
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { taxKindLabel } from '../tax-rules/tax-rule.resolver.js';
-import { TAX_DOCUMENT_TYPES, TAX_REGIMES } from '../tax-rules/tax-rule.types.js';
+import { ENDED_TAX_TAG, INFORMATIVE_TAX_TAG, TAX_DOCUMENT_TYPES, TAX_REGIMES } from '../tax-rules/tax-rule.types.js';
 
+import type { CalculationLog } from './rule-lookup.js';
 import type { FiscalAttributes } from '../../fiscal-reference/fiscal-reference.repository.js';
 import type { ResolveFailureCode, ResolveOutcome, TaxDocumentType, TaxKind, TaxRegime, TaxRule, TaxRuleMatch, TaxRuleQuery } from '../tax-rules/tax-rule.types.js';
 
@@ -64,9 +65,18 @@ export const OFFICIAL_SOURCE_HOSTS = [
 
 /** Etiquetas de efeito gravadas na regra (`scenarios`). */
 export const RULE_EFFECT_TAGS = {
-  informative: 'efeito:destaque-sem-recolhimento',
+  informative: INFORMATIVE_TAX_TAG,
   provisional: 'efeito:provisoria-mp',
+  /** R27: o tributo acabou (LC 214, art. 542). Sem linha, sem CST e sem valor. */
+  ended: ENDED_TAX_TAG,
+  /** R27: Simples Nacional sem opção por fora: CBS e IBS recolhidos no DAS; a nota leva CST e cClassTrib, sem valores. */
+  singleGuide: 'efeito:apurado-na-guia-unica',
+  /** R27: MEI: a nota não leva o grupo de CBS e IBS. */
+  groupOmitted: 'efeito:grupo-nao-informado',
 } as const;
+/** Etiquetas que passam o cálculo para a versão v2 do motor (plano, 4.6). */
+const REFORM_ENGINE_TAGS: ReadonlySet<string> = new Set([RULE_EFFECT_TAGS.ended, RULE_EFFECT_TAGS.singleGuide, RULE_EFFECT_TAGS.groupOmitted]);
+export const usesReformEngine = (rule: Pick<TaxRule, 'scenarios'>): boolean => rule.scenarios.some((tag) => REFORM_ENGINE_TAGS.has(tag));
 const EFFECT_PREFIX = 'efeito:';
 const KNOWN_EFFECTS: ReadonlySet<string> = new Set(Object.values(RULE_EFFECT_TAGS));
 
@@ -191,6 +201,8 @@ export interface IbsCbsResult {
   items: IbsCbsItemResult[];
   totals: { cbs: AmountTotals; ibs_uf: AmountTotals; ibs_mun: AmountTotals; ibsCents: number; informativeCents: number; chargedCents: number };
   rules: Array<{ id: string; version: number }>;
+  /** Alguma regra usada tem efeito novo da Reforma (`usesReformEngine`). */
+  reformEffect: boolean;
   /** Data usada para as regras (a do fato ou, na devolução/complementar, a da nota original). */
   rulesFactDate: string;
 }
@@ -223,7 +235,7 @@ export type ReformTaxErrorCode = 'REFORM_INPUT_INVALID' | 'REFORM_RULE_EFFECT_IN
 
 const ERROR_MESSAGES: Readonly<Record<ReformTaxErrorCode, string>> = {
   REFORM_INPUT_INVALID: 'Dados inválidos para o cálculo do IBS, da CBS ou do IS: confira datas, valores em centavos e itens.',
-  REFORM_RULE_EFFECT_INVALID: 'A regra traz um efeito desconhecido: corrija a regra (efeitos aceitos: destaque sem recolhimento e provisória por MP).',
+  REFORM_RULE_EFFECT_INVALID: 'A regra traz um efeito desconhecido: corrija a regra (efeitos aceitos: destaque sem recolhimento, provisória por MP, tributo extinto, apurado na guia única e grupo não informado).',
   REFORM_RULE_SOURCE_NOT_OFFICIAL: 'A regra do IBS, da CBS ou do IS cita uma fonte fora dos domínios oficiais: cadastre o ato oficial.',
 };
 
@@ -283,6 +295,34 @@ export function ruleEffect(rule: Pick<TaxRule, 'id' | 'version' | 'scenarios'>):
     }
   }
   return { informative: rule.scenarios.includes(RULE_EFFECT_TAGS.informative), provisional: rule.scenarios.includes(RULE_EFFECT_TAGS.provisional) };
+}
+
+/**
+ * R27: a regra da guia única é do Simples que paga CBS e IBS dentro do DAS. Quem optou por pagar por fora (`simples_hibrido`) tem o
+ * mesmo regime tributário e casaria com ela: para essa empresa a regra não serve. Em produto e serviço, `reform-extension.ts` usa então a regra geral;
+ * em transporte e em contas de água, luz, gás e telecomunicação o cálculo recusa.
+ */
+export function outcomeForRegime(outcome: ResolveOutcome, ibsCbsRegime: string): ResolveOutcome {
+  if (!outcome.ok || ibsCbsRegime !== 'simples_hibrido' || !outcome.rule.scenarios.includes(RULE_EFFECT_TAGS.singleGuide)) return outcome;
+  return { ok: false, code: 'TAX_RULE_NOT_FOUND', taxKind: outcome.rule.taxKind, ruleIds: [`${outcome.rule.id}@v${outcome.rule.version}`],
+    missing: 'a empresa é do Simples e optou por pagar CBS e IBS por fora da guia única, e o DZ23 ainda não faz essa conta nesta nota. Nada foi calculado. Fale com o contador.' };
+}
+
+/**
+ * R27: CBS e IBS cobrados de quem a lei diz que é imune. Exportação (LC 214, arts. 8º e 79) e fornecedor imune (art. 9º) saem com a
+ * classificação própria, sem valor. O sistema não troca a classificação sozinho: recusa e diz qual usar.
+ */
+export function refuseImmuneCharge(query: { itemId: string; chargedCents: number; regime: TaxRegime; ufDestination: string; service: boolean }, log: CalculationLog): void {
+  if (query.chargedCents === 0) return;
+  const refuse = (text: string) => log.gap('TAX_CALCULATION_UNSUPPORTED', query.itemId, 'cbs', `${itemLabel(query.itemId)}: ${text}`);
+  if (query.ufDestination === 'EX') {
+    refuse('venda para o exterior é imune de CBS e IBS (LC 214, arts. 8º e 79), mas a classificação escolhida cobra. Nada foi calculado. Na regra de operação, use a classificação de exportação (410004).'
+      + (query.service ? ' Serviço consumido no Brasil por cliente do exterior não é exportação (art. 80), e o DZ23 ainda não faz essa conta: fale com o contador.' : ''));
+  }
+  if (query.regime === 'imune_isenta') {
+    refuse('a empresa está cadastrada como imune ou isenta, mas a classificação escolhida cobra CBS e IBS. Nada foi calculado. Entidade imune usa a classificação dela: 410005 (poder público), '
+      + '410006 (religiosa) ou 410007 (partido, sindicato, educação e assistência social), conforme o art. 9º da LC 214. Se esta venda é tributada, fale com o contador.');
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -563,6 +603,7 @@ export function calculateIbsCbs(context: ReformContext, items: readonly IbsCbsIt
   const gaps: ReformGap[] = [];
   const used = new Map<string, { id: string; version: number }>();
   const results: IbsCbsItemResult[] = [];
+  let reformEffect = false;
 
   for (const item of items) {
     const label = itemLabel(item.itemId);
@@ -580,7 +621,9 @@ export function calculateIbsCbs(context: ReformContext, items: readonly IbsCbsIt
         continue;
       }
       const checked = checkedRule(outcome.rule, item.itemId, failed);
-      if (checked) resolved.push({ kind, ...checked });
+      if (!checked) continue;
+      resolved.push({ kind, ...checked });
+      reformEffect ||= usesReformEngine(checked.rule);
     }
     const withRate = resolved.filter((entry) => entry.rule.ratePpm !== null);
     for (const entry of resolved.filter((candidate) => candidate.rule.ratePpm === null)) {
@@ -627,7 +670,7 @@ export function calculateIbsCbs(context: ReformContext, items: readonly IbsCbsIt
   }
 
   if (gaps.length > 0) return failure(gaps);
-  return { ok: true, result: { items: results, totals: totalsOf(results), rules: sortedRefs(used), rulesFactDate: date } };
+  return { ok: true, result: { items: results, totals: totalsOf(results), rules: sortedRefs(used), reformEffect, rulesFactDate: date } };
 }
 
 export function sortedRefs(used: Map<string, { id: string; version: number }>): Array<{ id: string; version: number }> {

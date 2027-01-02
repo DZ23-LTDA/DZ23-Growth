@@ -93,6 +93,8 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
         ...(base?.orderLineId !== undefined ? { orderLineId: base.orderLineId } : {}),
         ...(base?.saveLink !== undefined ? { saveLink: base.saveLink } : {}),
         ...(base?.newLot ? { newLot: base.newLot } : {}),
+        ...(base?.ownUse !== undefined ? { ownUse: base.ownUse } : {}),
+        ...(patch.ownUse !== undefined ? { ownUse: patch.ownUse } : {}),
         ...(patch.saveLink !== undefined ? { saveLink: patch.saveLink } : {}),
         ...(patch.newLot !== undefined ? { newLot: patch.newLot } : {}),
       };
@@ -257,6 +259,7 @@ function ConfirmStep({ preview, accepted, reviewed, onToggle, onReview, productN
       {preview.costVisible ? <p className="text-xs text-muted-foreground">O custo médio é estimado agora e recalculado na confirmação: o valor real aparece no resultado.</p> : null}
       {preview.blindCountActive ? <BlindCountNote /> : null}
       {preview.totals ? <p className="text-sm">{`Total das mercadorias ${formatCents(preview.totals.goodsCents)} · custo total da entrada ${formatCents(preview.totals.totalCostCents)}`}</p> : null}
+      <WithheldCreditsNote lines={preview.lines} />
       <p className="rounded-md border border-border bg-muted p-3 text-sm">{payable}</p>
       {preview.reform ? <ReformPanel reform={preview.reform} reviewed={reviewed} onReview={onReview} /> : null}
       <ManualReceiptsInReviewWarning preview={preview} />
@@ -267,6 +270,20 @@ function ConfirmStep({ preview, accepted, reviewed, onToggle, onReview, productN
         <Button type="button" variant="ghost" onClick={onBack}>Voltar</Button>
         <Button type="button" disabled={!allAccepted || !allReviewed || !preview.readyToConfirm || busy} onClick={onConfirm}>Confirmar entrada no estoque</Button>
       </div>
+    </section>
+  );
+}
+
+/** Os itens que ficaram sem crédito de imposto, com o que conferir (a mensagem é do servidor). Um item com vários lotes aparece uma vez. */
+function WithheldCreditsNote({ lines }: { lines: XmlPreviewLine[] }) {
+  const noted = lines.filter((line, index) => line.creditNote && lines.findIndex((other) => other.xmlItem === line.xmlItem) === index);
+  if (noted.length === 0) return null;
+  return (
+    <section aria-label="Itens sem crédito de imposto" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+      <h4 className="font-semibold">Confira: itens sem crédito de imposto</h4>
+      <ul className="list-disc space-y-1 pl-5">
+        {noted.map((line) => <li key={line.xmlItem}><span className="font-medium">{`${line.name}: `}</span>{line.creditNote!.message}</li>)}
+      </ul>
     </section>
   );
 }

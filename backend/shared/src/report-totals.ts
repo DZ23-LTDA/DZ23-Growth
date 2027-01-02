@@ -6,6 +6,7 @@ export type ReportTotalKind = 'centavos' | 'milesimos' | 'inteiro' | 'pontos_bas
 export interface ReportTotalInfo { label: string; kind: ReportTotalKind }
 
 export const EXTRA_REPORT_TOTALS: ReadonlyMap<string, ReportTotalInfo> = new Map([
+  ['totalCobradoCents', { label: 'Total cobrado nas vendas', kind: 'centavos' }],
   ['ticketMedioCents', { label: 'Ticket médio', kind: 'centavos' }],
   ['faturamentoVendasCents', { label: 'Faturamento (canal vendas)', kind: 'centavos' }],
   ['vendasVendas', { label: 'Quantidade de vendas (canal vendas)', kind: 'inteiro' }],

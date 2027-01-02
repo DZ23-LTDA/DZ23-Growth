@@ -12,12 +12,14 @@ import { instantKey } from '../tax-rules/index.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { Establishment } from '../../establishments/establishment.types.js';
+import type { ApproximateTaxTable } from '../approximate-taxes/index.js';
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { OperationRule } from '../profile/fiscal-profile.types.js';
 import type { TaxClock } from '../tax-rules/tax-rule.types.js';
 import type { OriginFiscalServiceDependencies } from './origin-fiscal.service.js';
 
-type Drafts = OriginFiscalServiceDependencies['drafts'];
+/** A matriz vem inteira: quem precisa do dia da empresa usa o fuso dela. */
+type Drafts = Omit<OriginFiscalServiceDependencies['drafts'], 'headOffice'> & { headOffice(scope: FiscalScope): Promise<Establishment | null> };
 
 const notFound = (error: unknown, code: string) => error instanceof EstablishmentError && error.code === code;
 
@@ -48,8 +50,8 @@ export function originDraftDependenciesFrom(parts: {
   };
 }
 
-/** Postgres: com `tx`, lê na transação da emissão; sem `tx`, pelos serviços da A3 e da C2. */
-export function postgresOriginDraftDependencies(database: DatabaseService, clock: TaxClock): Drafts {
+/** Postgres: com `tx`, lê na transação da emissão; sem `tx`, pelos serviços da A3 e da C2. `approximateTaxes`: só a emissão e a prévia da venda precisam. */
+export function postgresOriginDraftDependencies(database: DatabaseService, clock: TaxClock, approximateTaxes?: ApproximateTaxTable): Drafts {
   const establishmentBackend = postgresEstablishmentBackend(database);
   const profileBackend = postgresFiscalProfileBackend(database);
   const own = originDraftDependenciesFrom({
@@ -58,6 +60,7 @@ export function postgresOriginDraftDependencies(database: DatabaseService, clock
     clock,
   });
   return {
+    ...(approximateTaxes ? { approximateTaxes } : {}),
     async establishment(scope, id, tx) {
       if (tx === undefined) return own.establishment(scope, id);
       const row = await establishmentBackend.repository.find(tx as DatabaseTransaction, scope, id);

@@ -55,6 +55,7 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     expect(within(totals).getAllByText("R$ 683,34").length).toBeGreaterThan(0);
     expect(within(totals).getByText("R$ 250,00")).toBeInTheDocument();
     expect(titleCalls()[0]!.query).toMatchObject({ direction: "receber", page: 1 });
+    expect(screen.getByText("Esta lista mostra a situação de hoje, também das contas de meses já fechados.")).toBeInTheDocument();
   });
 
   it("'Vencida' vem do servidor (a tela não calcula o atraso)", async () => {
@@ -226,6 +227,14 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     // A busca espera 300 ms para valer: esse tempo passa antes do axe, dentro do act.
     await esperarReactOcioso(document.body, { silencioMs: 350 });
     await expectNoAxeViolations(document.body);
+  });
+
+  it("parada, a lista não agenda atualização da busca: nada muda depois que ela aparece", async () => {
+    const schedule = vi.spyOn(window, "setTimeout");
+    renderList();
+    await screen.findByText("Mensalidade de novembro");
+    expect(schedule.mock.calls.filter(([, delay]) => delay === 300)).toEqual([]);
+    schedule.mockRestore();
   });
 
   it("acessibilidade (axe) da lista", async () => {

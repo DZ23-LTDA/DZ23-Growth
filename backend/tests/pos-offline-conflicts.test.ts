@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { InventoryLedgerError } from '../api/src/inventory/ledger/index.js';
-import { OPENED_AT, fakeOfflineSync } from './helpers/pos-offline-sync-fake.js';
+import { NOW, OPENED_AT, fakeOfflineSync } from './helpers/pos-offline-sync-fake.js';
 import { KIT, PARTE, PRODUTO, SERVICO, locationId } from './helpers/pos-sale-v2-fake.js';
 
 /*
@@ -157,6 +157,19 @@ describe('F5-D6: conflitos na sincronização', () => {
     const tolerated = await env.service.submit(env.ctx(), env.deviceId, env.sale({ offline: { soldAt: '2026-12-14T10:57:00.000Z' } }));
     expect(tolerated.conflicts).toEqual([]);
     expect(env.soldAt.get(tolerated.saleId!)).toBe('2026-12-14T10:57:00.000Z');
+  });
+
+  it('venda que o aparelho data depois do fechamento do turno: aceita com o aviso, na hora em que chegou', async () => {
+    const closedAt = '2026-12-14T12:30:00.000Z';
+    const env = fakeOfflineSync({ shiftUnderLock: { status: 'fechado' }, closedAt });
+    await env.register();
+    const declared = '2026-12-14T12:50:00.000Z';
+    const late = await env.service.submit(env.ctx(), env.deviceId, env.sale({ offline: { soldAt: declared } }));
+    expect(late).toMatchObject({ state: 'aceita', conflicts: [{ kind: 'relogio_divergente', declaredSoldAt: declared, businessSoldAt: NOW }] });
+    expect(env.soldAt.get(late.saleId!)).toBe(NOW);
+    // Até 5 minutos é diferença de relógio: vale a hora declarada, sem aviso.
+    const near = await env.service.submit(env.ctx(), env.deviceId, env.sale({ offline: { soldAt: '2026-12-14T12:33:00.000Z' } }));
+    expect([near.conflicts, env.soldAt.get(near.saleId!)]).toEqual([[], '2026-12-14T12:33:00.000Z']);
   });
 
   it('kit offline baixa os componentes; serviço não baixa', async () => {

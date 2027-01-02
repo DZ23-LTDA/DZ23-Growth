@@ -7,8 +7,8 @@
  * é conferido uma vez, em páginas, e depois só o que é novo. Empresa que nunca teve autorização não é conferida.
  *
  * Não vira pendência: gravado antes da autorização ou depois da revogação; outro gatilho; modelo fora do escopo autorizado; baixa
- * estornada; outra origem (PDV, manual, recorrência); evento ou operação que já tem pendência; grupo de itens com nota viva ou
- * cancelada (cancelar é decisão da pessoa; nota recusada ou que não saiu não conta).
+ * estornada; outra origem (PDV, manual, recorrência); evento ou operação que já tem pendência; venda que a pessoa marcou como sem nota
+ * pelo DZ23 (PEND-226); grupo de itens com nota viva ou cancelada (cancelar é decisão da pessoa; nota recusada ou que não saiu não conta).
  */
 
 import { AUTO_ISSUE_PENDING_PREFIX, AUTO_ISSUE_REVIEW_CONSUMER, AUTO_ISSUE_REVIEW_PAGE } from './auto-issue.types.js';
@@ -80,7 +80,8 @@ export class AutoIssueReview<Tx = unknown> {
     if (resolved === null) return null;
     if ('problem' in resolved) return { origin: null, salesDocumentId: null, message: `${AUTO_ISSUE_PENDING_PREFIX}a conferência encontrou ${what} sem nota e ${resolved.problem}` };
     const { origin, salesDocumentId } = resolved;
-    if (await backend.transaction(scope, (tx) => backend.repository.hasOriginPending(tx, scope, origin))) return null;
+    if (await backend.transaction(scope, async (tx) => await backend.repository.hasOriginPending(tx, scope, origin)
+      || (salesDocumentId !== null && await backend.repository.saleMarkedWithoutNote(tx, scope, salesDocumentId)))) return null;
     const documents = await port.documents(scope, origin);
     let without = '';
     try {

@@ -9,6 +9,7 @@ import { buildTestApp } from './helpers/app.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { AuditEvent, AuditSink } from '../api/src/audit-trail/index.js';
+import type { StoreNoticeReader } from '../api/src/fiscal/payment-integration/store-notice.js';
 import type { HttpMethod } from './helpers/access-members.js';
 
 /*
@@ -31,13 +32,15 @@ afterEach(async () => {
   while (closers.length > 0) await closers.pop()!();
 });
 
-async function appAs(profile: EffectiveAccess) {
+const AVISO = { uf: 'GO', day: '2027-01-02', message: 'Aviso SINTETICO', source: { label: 'Norma SINTETICA', url: 'https://exemplo.invalid/norma' } };
+
+async function appAs(profile: EffectiveAccess, paymentNotices?: StoreNoticeReader) {
   const settingsBackend = inMemoryPosSettingsBackend({ now: (() => { let tick = Date.parse('2026-12-19T12:00:00.000Z'); return () => new Date(tick += 1_000); })() });
   const events: AuditEvent[] = [];
   const audit: AuditSink = { record: async (_request, event) => { events.push(event); } };
   const context = await buildTestApp({}, {
     ...accessTestMemberData(),
-    posTerminals: { backend: inMemoryTerminalBackend(), settingsBackend, audit, requireModule: async () => undefined },
+    posTerminals: { backend: inMemoryTerminalBackend(), settingsBackend, audit, requireModule: async () => undefined, ...(paymentNotices ? { paymentNotices } : {}) },
   });
   await context.app.ready();
   closers.push(() => context.close());
@@ -89,7 +92,14 @@ describe('Correção O8 (P-D7-c): GET/PUT /api/pos/v2/settings', () => {
     const { send } = await appAs(CASHIER);
     const response = await send('GET');
     expect(response.status).toBe(200);
-    expect(response.body.data).toEqual({ settings: { offlineSalesEnabled: false, blindClosing: false, scaleLabelFormat: null, updatedAt: null } });
+    expect(response.body.data).toEqual({ settings: { offlineSalesEnabled: false, blindClosing: false, scaleLabelFormat: null, updatedAt: null }, paymentNotices: [] });
+  });
+
+  it('o operador recebe junto o aviso do estado sobre cartão e Pix, da empresa da sessão', async () => {
+    const asked: unknown[] = [];
+    const { send } = await appAs(CASHIER, async (...args) => { asked.push(args); return [AVISO]; });
+    expect((await send('GET')).body.data).toMatchObject({ settings: { offlineSalesEnabled: false }, paymentNotices: [AVISO] });
+    expect(asked).toEqual([[expect.objectContaining({ companyId: expect.any(String), tenantId: expect.any(String) })]]);
   });
 
   it('cria a linha da empresa (expectedUpdatedAt nulo), grava a trilha na mesma transação e a leitura devolve o gravado', async () => {

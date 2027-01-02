@@ -29,7 +29,7 @@ import {
  * F4-A1 — significado das ações no fiscal (vale para todas as tarefas da F4); a 20261210000100 grava:
  * - fiscal: view lista e baixa XML/PDF; create emite (venda, contrato, PDV, manual, devolução,
  *   complementar); edit carta de correção, reconsultar, reenviar e-mail; delete cancela e inutiliza;
- *   approve reservado (sem uso na F4);
+ *   approve marca que a venda não vai ter nota pelo DZ23, ou desfaz (R27, PEND-226);
  * - fiscal_setup: view; edit muda configuração e regras; approve liga produção e emissão automática
  *   (com confirmação vinculada);
  * - fiscal_received: view; edit manifesta e dá ciência; create lança a conta a pagar sugerida.

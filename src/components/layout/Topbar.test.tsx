@@ -54,6 +54,9 @@ vi.mock("@/features/access/useClosedAreaAlerts", () => ({
 vi.mock("@/features/reports/useReconciliationAlerts", () => ({
   useReconciliationAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
 }));
+vi.mock("@/features/charges/useStoppedNoticeAlerts", () => ({
+  useStoppedNoticeAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
+}));
 vi.mock("@/features/reports/useScheduleAlerts", () => ({
   useScheduleAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
 }));

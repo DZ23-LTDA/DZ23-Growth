@@ -201,6 +201,7 @@ function toParty(id: string, party: NormalizedParty, createdAt: string, updatedA
     municipalRegistration: party.municipalRegistration ?? undefined,
     foreignTaxId: party.foreignTaxId ?? undefined,
     foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason ?? undefined,
+    buyerType: party.buyerType ?? undefined,
     taxpayerIndicator: party.taxpayerIndicator,
     email: party.email ?? undefined,
     phone: party.phone ?? undefined,

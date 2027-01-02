@@ -67,6 +67,27 @@ describe("Diálogos do turno: abrir, sangria/suprimento, reabrir e aceitar diver
     expect(server.current?.id).toBe(SHIFT);
   });
 
+  it("R27: notas do caixa travadas — mostra o motivo, e o segundo clique abre com a ciência; mudar o formulário pede a ciência de novo", async () => {
+    const user = userEvent.setup();
+    const travado = () => server.failures.push({ method: "POST", path: /\/api\/pos\/v2\/shifts$/u, error: apiError(409, "POS_SHIFT_FISCAL_NOT_READY", "As notas do caixa não estão saindo pelo DZ23.", {
+      readinessHash: HASH_REABRIR, reasons: [{ code: "FISCAL_RELEASE_BLOCKED", model: "nfce", message: "A nota de 2027 ainda não está liberada.", nextStep: "Fale com o seu contador." }] }) });
+    travado();
+    const onOpened = vi.fn();
+    const { container } = renderPos(<OpenShiftDialog terminal={makeTerminal()} defaultOperator="Ana Caixa" onOpened={onOpened} />);
+    const form = screen.getByRole("form", { name: "Abrir turno" });
+    await user.click(within(form).getByRole("button", { name: "Abrir turno" }));
+    expect(await within(form).findByRole("alert")).toHaveTextContent("A nota de 2027 ainda não está liberada. Fale com o seu contador.");
+    expect(onOpened).not.toHaveBeenCalled();
+    await expectNoAxeViolations(container);
+    await user.type(within(form).getByLabelText("Operador"), " 2");
+    expect(within(form).getByRole("button", { name: "Abrir turno" })).toBeEnabled();
+    travado();
+    await user.click(within(form).getByRole("button", { name: "Abrir turno" }));
+    await user.click(await within(form).findByRole("button", { name: "Abrir turno sem emitir as notas" }));
+    await waitFor(() => expect(onOpened).toHaveBeenCalled());
+    expect(server.last("POST", /\/api\/pos\/v2\/shifts$/u)!.arg).toMatchObject({ operator: "Ana Caixa 2", acknowledgeFiscalBlock: { readinessHash: HASH_REABRIR } });
+  });
+
   it("sangria com motivo obrigatório; acima do dinheiro do caixa mostra o erro do servidor", async () => {
     const user = userEvent.setup();
     server.current = makeShift();

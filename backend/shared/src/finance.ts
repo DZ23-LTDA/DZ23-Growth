@@ -56,7 +56,7 @@ export type FinancePaymentMethod = (typeof FINANCE_PAYMENT_METHODS)[number];
 
 export const DRE_GROUPS = ['receita_bruta', 'deducoes', 'custos', 'despesas_operacionais',
   'receitas_financeiras', 'despesas_financeiras', 'outras_receitas', 'outras_despesas',
-  'impostos_sobre_lucro', 'investimentos', 'retiradas'] as const;
+  'impostos_sobre_lucro', 'investimentos', 'retiradas', 'tributos_cobrados'] as const;
 export type DreGroup = (typeof DRE_GROUPS)[number];
 
 /** Condições de cobrança: multa (bp, uma vez), juros ao mês (bp, pro rata), desconto até uma data e carência da multa. */
@@ -100,7 +100,7 @@ export interface AmountDue {
   interestCents: number;
   discountCents: number;
   totalCents: number;
-  /** Dias corridos desde o vencimento original; 0 quando o pagamento está em dia. */
+  /** Dias corridos de atraso (`lateDaysOf`); 0 quando o pagamento está em dia. */
   lateDays: number;
 }
 
@@ -108,10 +108,28 @@ const MAX_BP = 10_000;
 const DAY_MS = 86_400_000;
 
 /**
+ * Dia em que o atraso começa a contar: o vencimento ou, se ele cai em dia sem expediente bancário, o próximo dia útil. É também o vencimento que
+ * vai no boleto e no Pix: tela, baixa e boleto cobram sempre o mesmo valor (R-R27-REV3-01). Fonte: Código Civil, art. 132, § 1º (o prazo que
+ * vence em feriado vai até o dia útil seguinte) e Lei 7.089/1983, art. 1º (nos bancos, sem juros de mora do título vencido em sábado, domingo
+ * ou feriado e pago no primeiro dia depois).
+ */
+export function lateCountFrom(dueDate: string): string {
+  return effectiveDueDate(dueDate);
+}
+
+/**
+ * Dias corridos de atraso em `day`; 0 até o próximo dia útil do vencimento. É a única conta de dias de atraso de parcela do sistema: baixa,
+ * cobrança, régua, atenções e "Quem está atrasado".
+ */
+export function lateDaysOf(dueDate: string, day: string): number {
+  return Math.max(0, daysBetween(lateCountFrom(dueDate), day));
+}
+
+/**
  * Quanto pagar de um título em aberto numa data:
  * - até o vencimento (ou até o próximo dia útil, se o vencimento não for dia útil) → sem multa nem juros;
  * - em atraso → multa uma vez sobre o aberto (`applyBp`) só depois de `graceDays` dias de atraso, e
- *   juros `proRataInterest(aberto, interestMonthlyBp, dias)` contados do vencimento original;
+ *   juros `proRataInterest(aberto, interestMonthlyBp, dias)`, com os dias de `lateDaysOf`;
  * - desconto só se `payDate <= discountUntil`, limitado ao aberto;
  * - `totalCents = principal + multa + juros − desconto`, nunca negativo.
  */
@@ -121,8 +139,8 @@ export function computeAmountDue(input: { openCents: number; dueDate: string; pa
   if (!isValidIsoDate(dueDate) || !isValidIsoDate(payDate)) throw new FinanceError('FINANCE_DATE_INVALID');
   const terms = validTerms(input.terms);
 
-  const late = payDate > effectiveDueDate(dueDate);
-  const lateDays = late ? daysBetween(dueDate, payDate) : 0;
+  const lateDays = lateDaysOf(dueDate, payDate);
+  const late = lateDays > 0;
   const fineCents = late && lateDays > terms.graceDays ? applyBp(openCents, terms.fineBp) : 0;
   const interestCents = late ? proRataInterest(openCents, terms.interestMonthlyBp, lateDays) : 0;
   const discountCents = terms.discountUntil !== null && payDate <= terms.discountUntil

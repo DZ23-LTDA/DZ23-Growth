@@ -7,6 +7,7 @@ import { FiscalIssuanceService, inMemoryFiscalIssuanceBackend } from '../api/src
 import { canTransition } from '../api/src/fiscal/issuance/state-machine.js';
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
+import { eventoPublico } from './helpers/open-notas-contrato.js';
 import { SINTETICO_CANCEL_AT, cancelRegistered, cancelledConsult, eventProtocol } from './helpers/fiscal-cancellation-fakes.js';
 import { FakeFiscalProvider, SINTETICO_CNPJ, SINTETICO_EST, authorizedOutcome, calculations, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 
@@ -147,13 +148,20 @@ describe('FIX-O16 (I-3): reconsulta de nota em cancelamento pendente', () => {
 describe('FIX-O16 (I-3): open_notas_br v2 lê o evento de cancelamento em GET …/eventos', () => {
   let server: Server;
   let url = '';
-  let eventos: unknown[] = [];
+  let eventos: Array<Record<string, unknown>> = [];
   beforeAll(async () => {
     server = createServer((request, response) => {
       if (request.method === 'GET' && /\/v2\/nfe\/documentos\/[^/]+\/eventos$/u.test(request.url ?? '')) {
         response.writeHead(200, { 'content-type': 'application/json' });
         // FIX-O22 (P5): cada item declara a sua `idempotencia` (a chave do pedido a que pertence); o servidor devolve como veio.
-        response.end(JSON.stringify({ eventos }));
+        // R27-B0: no contrato publicado a lista é um arranjo puro e o documento é lido na rota dele.
+        response.end(JSON.stringify(eventos.map(eventoPublico)));
+        return;
+      }
+      const documento = eventos.map((item) => item.documento).find((item) => item !== undefined);
+      if (request.method === 'GET' && /\/v2\/nfe\/documentos\/[^/]+$/u.test(request.url ?? '') && documento) {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(documento));
         return;
       }
       response.writeHead(404, { 'content-type': 'application/json' });
@@ -268,11 +276,11 @@ describe('FIX-O21 (V1): vários pedidos de cancelamento da mesma nota — a recu
   // A lista de eventos do emissor (o mesmo formato do open_notas_br v2), lida pelo adaptador de verdade (`OpenNotasV2Adapter`).
   let server: Server;
   let url = '';
-  let eventos: unknown[] = [];
+  let eventos: Array<Record<string, unknown>> = [];
   beforeAll(async () => {
     server = createServer((request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ eventos }));
+      response.end(JSON.stringify(eventos.map(eventoPublico)));
     });
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

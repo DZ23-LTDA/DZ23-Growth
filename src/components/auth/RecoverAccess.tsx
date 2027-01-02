@@ -41,7 +41,7 @@ export function RecoverAccess({ resetToken }: { resetToken: string }) {
             para parar, o pedido não se perde: passa a esperar o dono da empresa ou a administração do DZ23.
           </p>
         ) : (
-          <p>Pedido registrado. O dono da empresa ou a administração do DZ23 vai conferir se é você antes de liberar. O pedido vale 7 dias.</p>
+          <p>Pedido registrado. O dono da empresa ou a administração do DZ23 vai conferir se é você antes de liberar. Se passarem 7 dias sem resposta, peça de novo.</p>
         )}
         <p>Os donos da empresa foram avisados e podem liberar antes. Se você achar o aparelho, entre com ele: o pedido é cancelado.</p>
       </div>

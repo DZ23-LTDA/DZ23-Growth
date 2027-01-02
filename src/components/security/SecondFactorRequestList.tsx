@@ -19,9 +19,13 @@ const IDENTITY_CHECKS: Array<{ value: SecondFactorIdentityCheck; label: string }
   { value: "video_call", label: "Falei com a pessoa por vídeo" },
   { value: "in_person", label: "Falei com a pessoa pessoalmente" },
 ];
-const REFUSALS: Array<{ value: SecondFactorRefusal; label: string }> = [
-  { value: "not_confirmed", label: "Não consegui conferir quem pediu (pedido feito só com a senha espera 24 horas)" },
-  { value: "not_recognized", label: "Quem pediu não é a pessoa da conta (ela pode pedir na hora)" },
+const REFUSALS: Array<{ value: SecondFactorRefusal; label: string; hint?: string }> = [
+  {
+    value: "not_confirmed",
+    label: "Não consegui conferir quem pediu (pedido feito só com a senha espera 24 horas)",
+    hint: "Quem tem a senha e abre o e-mail da conta pode pedir de novo e concluir sozinho depois de 72 horas. Se desconfia, escolha a opção de baixo: ela impede isso.",
+  },
+  { value: "not_recognized", label: "Quem pediu não é a pessoa da conta (os próximos pedidos só andam com a decisão de alguém)" },
 ];
 const ORIGINS: Record<PlatformSecondFactorRequest["origin"], string> = {
   login: "pediu só com a senha",
@@ -30,6 +34,7 @@ const ORIGINS: Record<PlatformSecondFactorRequest["origin"], string> = {
 };
 /** Tamanho da página do servidor: com ela cheia pode haver mais pedidos. */
 const PAGE_SIZE = 50;
+const OLD_REQUEST_MS = 30 * 24 * 60 * 60_000;
 const FAILURES: Record<string, string> = {
   AUTH_SECOND_FACTOR_REQUEST_CLOSED: "Este pedido já foi resolvido, cancelado ou venceu.",
   AUTH_SECOND_FACTOR_REQUEST_OUTDATED: "A verificação desta conta mudou depois do pedido. Ele não pode mais ser liberado.",
@@ -100,6 +105,14 @@ export function SecondFactorRequestList({ source, intro }: { source: SecondFacto
                     A própria pessoa pode concluir depois de {formatInstant(request.waitUntil, zone, "completo")}. Se não foi ela quem pediu, recuse.
                   </p>
                 ) : null}
+                {request.contestedAt ? (
+                  <p className="text-xs text-destructive">
+                    Alguém, sem provar a verificação em duas etapas, impediu que concluísse sozinho em {formatInstant(request.contestedAt, zone, "completo")}. Fale com a pessoa antes de decidir.
+                  </p>
+                ) : null}
+                {Date.now() - Date.parse(request.createdAt) >= OLD_REQUEST_MS ? (
+                  <p className="text-xs font-medium text-destructive">Pedido antigo: confirme se a pessoa ainda precisa.</p>
+                ) : null}
               </div>
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={() => setDeciding({ request, decision: "refuse" })}>Recusar</Button>
@@ -129,7 +142,7 @@ export function SecondFactorRequestList({ source, intro }: { source: SecondFacto
 
 function Choice<T extends string>({ question, options, value, onChange }: {
   question: string;
-  options: Array<{ value: T; label: string }>;
+  options: Array<{ value: T; label: string; hint?: string }>;
   value: T | null;
   onChange: (value: T) => void;
 }) {
@@ -138,9 +151,12 @@ function Choice<T extends string>({ question, options, value, onChange }: {
       <legend className="text-sm font-medium">{question}</legend>
       <RadioGroup aria-label={question} value={value ?? ""} onValueChange={(next) => onChange(next as T)}>
         {options.map((option) => (
-          <div key={option.value} className="flex items-center gap-2">
-            <RadioGroupItem id={`choice-${option.value}`} value={option.value} />
-            <Label htmlFor={`choice-${option.value}`} className="font-normal">{option.label}</Label>
+          <div key={option.value} className="flex items-start gap-2">
+            <RadioGroupItem id={`choice-${option.value}`} value={option.value} aria-describedby={option.hint ? `choice-${option.value}-hint` : undefined} />
+            <div className="space-y-1">
+              <Label htmlFor={`choice-${option.value}`} className="font-normal">{option.label}</Label>
+              {option.hint ? <p id={`choice-${option.value}-hint`} className="text-xs text-muted-foreground">{option.hint}</p> : null}
+            </div>
           </div>
         ))}
       </RadioGroup>
@@ -183,6 +199,11 @@ function DecisionForm({ email, decision, onCancel, onSubmit }: {
               : `Nada muda na conta ${email}.`}
           </DialogDescription>
         </DialogHeader>
+        {release ? (
+          <p role="note" className="rounded-md border p-3 text-sm">
+            Antes, confirme, por telefone ou pessoalmente, que só ela abre <span className="break-all">{email}</span>: quem abre esse e-mail cria a senha nova e fica com a conta.
+          </p>
+        ) : null}
         {release
           ? <Choice question="Como você conferiu quem está pedindo?" options={IDENTITY_CHECKS} value={identityCheck} onChange={setIdentityCheck} />
           : <Choice question="Por que recusar?" options={REFUSALS} value={refusal} onChange={setRefusal} />}

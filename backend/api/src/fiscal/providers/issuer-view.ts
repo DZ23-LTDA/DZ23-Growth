@@ -5,6 +5,7 @@
  * da empresa continua conferida na emissão (409 FISCAL_PROVIDER_NOT_CONNECTED com a próxima ação).
  */
 
+import { NFSE_MUNICIPAL_SEM_EMISSOR } from './provider-errors.js';
 import { DEFAULT_ROUTING_PROFILE, chooseFiscalProvider } from './router.js';
 
 import type { DocumentKind, FiscalEnvironment, FiscalProviderId } from './fiscal-provider.port.js';
@@ -22,7 +23,7 @@ export interface FiscalIssuerView {
 }
 
 export const FISCAL_ISSUER_LABEL: Readonly<Record<FiscalProviderId, string>> = Object.freeze({
-  open_notas_br: 'Emissor fiscal (open_notas_br)',
+  open_notas_br: 'Emissor fiscal',
   focus_nfe: 'Focus NFe (ponte)',
 });
 
@@ -39,7 +40,8 @@ export function createFiscalIssuerDescriber(deps: { providers: FiscalProviderSou
     }
     if (!client.capabilities().documentTypes.includes(input.type)) {
       return { id, label: FISCAL_ISSUER_LABEL[id], environment, simulated, available: false,
-        message: `O ${FISCAL_ISSUER_LABEL[id]} não emite este modelo. Em Configurações fiscais, ajuste o emissor deste modelo.` };
+        message: id === 'open_notas_br' && input.type === 'nfse' ? NFSE_MUNICIPAL_SEM_EMISSOR
+          : `O ${FISCAL_ISSUER_LABEL[id]} não emite este modelo. Em Configurações fiscais, ajuste o emissor deste modelo.` };
     }
     return { id, label: FISCAL_ISSUER_LABEL[id], environment, simulated, available: true, message: null };
   };

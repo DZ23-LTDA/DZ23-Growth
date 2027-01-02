@@ -5,14 +5,13 @@
  *   ...PROC     processando até a 2ª reconsulta, depois autorizado
  *   ...LENTO    autoriza e responde só depois do atraso (padrão 20 s)
  *   ...QUEDA    autoriza e fecha a conexão sem responder (o pedido chegou)
- *   ...AMBIGUO  504 AUTORIZADOR_TIMEOUT com `pode_ter_sido_processada: true`; a reconsulta diz que a autoridade não
- *               recebeu e libera o reenvio com a MESMA referência (mesmo número e mesma chave)
- *   ...CONTING  em_contingencia (com o bloco `contingencia`: modalidade, dhCont, xJust); autoriza na 2ª reconsulta. Só
- *               nos modelos que têm contingência (ONB-043); nos outros, a regra não inventa contingência (autoriza)
+ *   ...AMBIGUO  504 AUTORIZADOR_TIMEOUT com `pode_ter_sido_processada: true`; a reconsulta diz que a autoridade não recebeu (217) e o
+ *               documento vai a `erro_envio`. O emissor NÃO transmite de novo a mesma referência (R27-B0): a tentativa nova usa
+ *               referência nova com `substitui_referencia`
+ *   ...CONTING  em_contingencia; autoriza na 2ª reconsulta. Só nos modelos que têm contingência; nos outros, autoriza
  *   ...PERDIDO  (F4-E5) o 1º pedido cai antes de o serviço registrar (nada fica guardado); a consulta diz "não encontrado"
  *               e o reenvio com a MESMA referência é emitido normalmente
- *
- * F4-E5: `forcarRegra(referência, regra)` vale como se a regra fosse o sufixo da referência (a referência da D4 é
+ * * F4-E5: `forcarRegra(referência, regra)` vale como se a regra fosse o sufixo da referência (a referência da D4 é
  * determinística, o teste não escolhe o final).
  */
 export const REGRAS_TESTE = ['DENEG', 'REJ', 'PROC', 'LENTO', 'QUEDA', 'AMBIGUO', 'CONTING', 'PERDIDO'] as const;

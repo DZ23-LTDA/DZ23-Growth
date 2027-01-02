@@ -123,7 +123,7 @@ describe('F4-D4: inventário de acesso', () => {
     expect(registered).toEqual(declared);
     expect(declared).toEqual([
       'GET /api/fiscal/v2/documents', 'GET /api/fiscal/v2/documents/:id', 'GET /api/fiscal/v2/documents/:id/calculation', 'POST /api/fiscal/v2/documents',
-      'POST /api/fiscal/v2/documents/:id/refresh', 'POST /api/fiscal/v2/documents/:id/retry',
+      'POST /api/fiscal/v2/documents/:id/authority-divergences/review', 'POST /api/fiscal/v2/documents/:id/refresh', 'POST /api/fiscal/v2/documents/:id/retry',
     ]);
   });
 
@@ -244,6 +244,21 @@ describe('F4-D4: rotas', () => {
     expect(foreign.statusCode).toBe(404);
     expect(errorCode(foreign.body)).toBe('FISCAL_DOCUMENT_NOT_FOUND');
     expect(data(await fixture.send('dono-1', 'GET', BASE)).total).toBe(2);
+  });
+
+  it('F4-102: conferir o valor da autoridade exige editar notas; nota de fora → 404, corpo com campo → 400', async () => {
+    const fixture = await buildFixture();
+    const note = data(await fixture.send('financeiro-1', 'POST', BASE, manualBody(fixture.composer))).document;
+    expect(data(await fixture.send('financeiro-1', 'GET', `${BASE}/${note.id}`)).document.authorityDivergences).toEqual([]);
+    const review = (actor: AccessTestMember, id: string, body: unknown = {}) => fixture.send(actor, 'POST', `${BASE}/${id}/authority-divergences/review`, body);
+    const done = await review('financeiro-1', note.id);
+    expect(done.statusCode, done.body).toBe(200);
+    expect(data(done)).toEqual({ authorityDivergences: [] });
+    expect((await review('financeiro-1', UNKNOWN_ID)).statusCode).toBe(404);
+    expect((await review('financeiro-1', note.id, { valor: 1 })).statusCode).toBe(400);
+    const denied = await review('atendente-1', note.id, { valor: 1 });
+    expect(denied.statusCode).toBe(403);
+    expect(errorCode(denied.body)).toMatch(/^ACCESS_/u);
   });
 
   it('validação: campo desconhecido 400; id malformado 400; modelo sem motor 409; id de fora 404', async () => {

@@ -154,7 +154,7 @@ describeWithDatabase('segundo fator obrigatório', () => {
     expect(row!.total).toBe(1);
   }, 60_000);
 
-  it('quem precisa, no banco, é quem a matriz de perfis diz: dinheiro, contratos, notas, acessos e pedidos de privacidade além de ver', async () => {
+  it('quem precisa, no banco, é quem a matriz de perfis diz: dinheiro, contratos, notas, acessos, pedidos de privacidade, aprovação de compra e consulta de crédito além de ver', async () => {
     const expected = (key: keyof typeof PRESET_PROFILES) => PRESET_PROFILES[key].grants.some(requiresSecondFactor);
     const boss = await person();
     const [tenant] = boss.tenants;
@@ -499,6 +499,181 @@ describeWithDatabase('segundo fator obrigatório', () => {
     }
   }, 60_000);
 
+  it('depois de "não é a pessoa da conta", pedido novo só anda com decisão de alguém, até a prova do segundo fator ou a liberação', async () => {
+    const boss = await person();
+    const user = await member(boss, 'financial');
+    const { key } = await enroll(await withPassword(await signIn(user)));
+    const ask = async (currentPassword = PASSWORD) => (await call('POST', '/api/auth/second-factor-requests', { resetToken: await link(user), currentPassword })).data;
+    const waits = { accepted: true, waitUntil: expect.any(String) };
+    const refuse = async () => expect(await query(
+      "SELECT public.close_team_second_factor_request($1, $2, 'refused', 'Não foi a pessoa.', NULL, 'not_recognized') AS closed", [boss.id, (await requestOf(user))!.id],
+    )).toEqual([{ closed: true }]);
+    expect(await ask()).toEqual(waits);
+    await refuse();
+    // Nem repetir, nem entrar só com a senha devolve a conclusão automática.
+    for (let turn = 0; turn < 2; turn += 1) {
+      expect(await ask()).toEqual({ accepted: true, waitUntil: null });
+      expect(await requestOf(user)).toMatchObject({ status: 'open', wait_until: null });
+      await signIn(user);
+    }
+    // A volta da migração também não a devolve.
+    const down = await readFile(new URL('../api/src/database/migration/scripts/down/20261229000965_segundo_fator_decisao_e_integracao.sql', import.meta.url), 'utf8');
+    const client = await scenario.db.connect();
+    try {
+      await client.query('BEGIN');
+      await expect(client.query(down)).rejects.toMatchObject({ message: 'DZ23_SEGUNDO_FATOR_EM_USO' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+
+    await enter(user, key);
+    expect(await ask()).toEqual(waits);
+    await refuse();
+    expect(await ask()).toEqual({ accepted: true, waitUntil: null });
+    const { id } = (await requestOf(user))! as { id: string };
+    // A chave e os códigos são de ontem: o pedido vem depois deles.
+    await query("UPDATE user_passkeys SET created_at = created_at - interval '1 day', last_used_at = last_used_at - interval '1 day' WHERE user_id = $1", [user.id]);
+    await query("UPDATE account_recovery_codes SET generated_at = generated_at - interval '1 day' WHERE user_id = $1", [user.id]);
+    await accountChangesFor(scenario.context.app).resolveSecondFactorRequest({ id, platformActorId: 'master', decision: 'release', reason: identity.reason, identityCheck: 'video_call' });
+    expect((await reset(user)).status).toBe(200);
+    const back = asSession((await login(user, NEW_PASSWORD)).data);
+    await enroll(asSession(await ok('POST', '/api/auth/step-up/password', { currentPassword: NEW_PASSWORD }, back)));
+    expect(await ask(NEW_PASSWORD)).toEqual(waits);
+  }, 90_000);
+
+  /** Dono com chave de integração e chave de acesso; outro dono lê a tela. `off` e `on` tiram e põem a proteção. */
+  async function integrationOwner() {
+    const holder = await keyHolder();
+    const { user } = holder;
+    const partner = await member(user, 'company_owner');
+    const token = ((data) => (data.oneTimeToken ?? data.token) as string)((await createApiKey(await strong(holder))).data);
+    const other = await signIn(partner);
+    await expire(user);
+    const inTransaction = async <T>(work: (client: Awaited<ReturnType<typeof scenario.db.connect>>) => Promise<T>) => {
+      const client = await scenario.db.connect();
+      try {
+        await client.query('BEGIN');
+        return await work(client);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    };
+    return {
+      user,
+      on: () => query('UPDATE user_passkeys SET suspended_at = NULL WHERE user_id = $1', [user.id]),
+      off: () => query('UPDATE user_passkeys SET suspended_at = now() WHERE user_id = $1', [user.id]),
+      works: () => scenario.context.app.developerApiKeys.authenticate({ token, sourceIp: '10.0.0.1', permission: 'contacts:read', requestId: randomUUID() })
+        .then(() => true, (error: { code?: string }) => error.code),
+      /** O prazo de entrada acabou há `due` dias; a pessoa está protegida há `since`. */
+      late: (due: number, since: number) => query(
+        `UPDATE auth_second_factor_deadlines SET started_at = now() - make_interval(days => $2 + 7), due_at = now() - make_interval(days => $2),
+           protected_since = now() - make_interval(days => $3), key_due_at = NULL WHERE user_id = $1`, [user.id, due, since]),
+      warned: (hours: number) => query(
+        `INSERT INTO auth_second_factor_key_notices (user_id, kind, recipient_id, outbox_id, sent_at) VALUES ($1, 'reminder', $1, $2, now() - make_interval(hours => $3))
+         ON CONFLICT (user_id, kind, recipient_id) DO UPDATE SET sent_at = EXCLUDED.sent_at`, [user.id, randomUUID(), hours]),
+      shown: async () => {
+        const { stopsAt, ...rest } = ((await ok('GET', '/api/developer/api-keys', undefined, other) as unknown as Json[])[0]!.creatorProtection) as Json;
+        return { ...rest, hours: Math.round((Date.parse(stopsAt as string) - Date.now()) / 3_600_000) };
+      },
+      /** O que a próxima volta do envio põe na fila: tipo, data e até quando o e-mail pode sair, em horas. */
+      queued: () => inTransaction(async (client) => {
+        const before = (await client.query('SELECT outbox_id FROM auth_second_factor_key_notices WHERE user_id = $1', [user.id])).rows.map((row: Json) => row.outbox_id);
+        await client.query('SELECT public.second_factor_queue_key_notices(true)');
+        const rows = (await client.query(
+          `SELECT item.kind, item.outbox_id, mail.notice_due_at, mail.expires_at <= mail.notice_due_at AS in_time FROM auth_second_factor_key_notices item
+             JOIN dz23_api.auth_password_reset_request_outbox mail ON mail.id = item.outbox_id WHERE item.user_id = $1`, [user.id],
+        )).rows as Array<{ kind: string; outbox_id: string; notice_due_at: Date; in_time: boolean }>;
+        return rows.filter((row) => !before.includes(row.outbox_id)).map((row) => [row.kind, Math.round((row.notice_due_at.getTime() - Date.now()) / 3_600_000), row.in_time]);
+      }),
+      /** Proteção ligada, uma volta do envio e proteção tirada: a integração continua parada? */
+      staysStopped: () => inTransaction(async (client) => {
+        await client.query('UPDATE user_passkeys SET suspended_at = NULL WHERE user_id = $1', [user.id]);
+        await client.query('SELECT public.second_factor_queue_key_notices(true)');
+        await client.query('UPDATE user_passkeys SET suspended_at = now() WHERE user_id = $1', [user.id]);
+        return (await client.query('SELECT stopped FROM public.second_factor_key_stop($1, true, false)', [user.id])).rows[0].stopped as boolean;
+      }),
+      unwarned: () => inTransaction(async (client) => {
+        await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        const total = async () => (await client.query('SELECT public.second_factor_unwarned_key_creators() AS total')).rows[0].total as number;
+        const withKey = await total();
+        await client.query('UPDATE developer_api_keys SET active = false WHERE created_by = $1', [user.id]);
+        return withKey - await total();
+      }),
+    };
+  }
+  const STOPPED = 'DEVELOPER_API_KEY_CREATOR_UNPROTECTED';
+
+  it('integração: pôr e tirar a proteção não dá prazo novo, e a que já parou só volta enquanto a proteção está ligada', async () => {
+    const owner = await integrationOwner();
+    // Protegida há 10 dias só, com o último dia já passado: vale a data de antes, e nenhum e-mail sai com ela.
+    await owner.late(60, 10);
+    for (let turn = 0; turn < 2; turn += 1) {
+      await owner.off();
+      expect(await owner.works()).toBe(STOPPED);
+      expect(await owner.shown()).toMatchObject({ stopped: true, hours: -30 * 24 });
+      expect(await owner.queued()).toEqual([]);
+      expect(await owner.unwarned()).toBe(0);
+      await owner.on();
+      expect(await owner.works()).toBe(true);
+    }
+    // Parada pelo aviso entregue: uma volta do envio com a proteção ligada não apaga o aviso.
+    await owner.late(10, 10);
+    await owner.off();
+    await owner.warned(48);
+    expect(await owner.works()).toBe(STOPPED);
+    expect(await owner.staysStopped()).toBe(true);
+  }, 90_000);
+
+  it('integração: depois de 30 dias protegida, a data é sempre 7 dias desde a remoção, no 25º e no 31º dia do prazo, com aviso novo', async () => {
+    const owner = await integrationOwner();
+    for (const late of [25, 31]) {
+      await owner.on();
+      await owner.late(late, 60);
+      await owner.warned(20 * 24);
+      await owner.off();
+      expect([late, await owner.shown()]).toEqual([late, { stopped: false, waitingNotice: false, hours: 168 }]);
+      expect(await owner.queued()).toEqual([['start', 168, true], ['start', 168, true]]);
+      expect(await owner.works()).toBe(true);
+    }
+  }, 90_000);
+
+  it('integração: o prazo novo corre uma vez, com a mesma data na tela e no e-mail, e apagar a chave que já não valia não o recomeça', async () => {
+    const owner = await integrationOwner();
+    const passed = (hours: number) => query(
+      'UPDATE auth_second_factor_deadlines SET key_due_at = key_due_at - make_interval(hours => $2), unprotected_at = unprotected_at - make_interval(hours => $2) WHERE user_id = $1', [owner.user.id, hours]);
+    await owner.late(60, 67);
+    await owner.off();
+    await passed(150);
+    await owner.on();
+    await owner.off();
+    expect(await owner.shown()).toEqual({ stopped: false, waitingNotice: false, hours: 18 });
+    expect(await owner.queued()).toEqual([['reminder', 18, true], ['reminder', 18, true]]);
+    await query('DELETE FROM user_passkeys WHERE user_id = $1', [owner.user.id]);
+    expect(await owner.shown()).toMatchObject({ hours: 18 });
+    await passed(19);
+    expect(await owner.works()).toBe(STOPPED);
+    expect(await owner.queued()).toEqual([]);
+    // Ninguém foi avisado dentro do prazo: esta conta como aviso que não saiu.
+    expect(await owner.unwarned()).toBe(1);
+  }, 90_000);
+
+  it('integração: a proteção conta desde o primeiro método; trocar um pelo outro não a recomeça', async () => {
+    const owner = await integrationOwner();
+    const since = async () => (await query("SELECT protected_since > now() - interval '1 hour' AS recent FROM auth_second_factor_deadlines WHERE user_id = $1", [owner.user.id]))[0]!.recent;
+    await owner.off();
+    await owner.on();
+    expect(await since()).toBe(true);
+    await query("UPDATE auth_second_factor_deadlines SET protected_since = now() - interval '40 days' WHERE user_id = $1", [owner.user.id]);
+    await query("INSERT INTO user_totp (user_id, secret_encrypted, confirmed_at) VALUES ($1, decode(repeat('00', 32), 'hex'), now())", [owner.user.id]);
+    await owner.off();
+    expect(await since()).toBe(false);
+    await owner.late(60, 67);
+    await query('DELETE FROM user_totp WHERE user_id = $1', [owner.user.id]);
+    expect(await owner.shown()).toEqual({ stopped: false, waitingNotice: false, hours: 168 });
+  }, 90_000);
+
   it('com a exigência já começada, a volta da migração é recusada', async () => {
     const down = await readFile(new URL('../api/src/database/migration/scripts/down/20261229000840_segundo_fator_obrigatorio.sql', import.meta.url), 'utf8');
     const client = await scenario.db.connect();
@@ -611,7 +786,9 @@ describeWithDatabase('segundo fator obrigatório', () => {
     // Vinte dias depois, continua na tela da pessoa e na do dono. Pedir de novo, com a senha e o link, não devolve a conclusão automática nem perde o lugar na fila.
     await aged(user);
     expect((await state(session)).recovery).toMatchObject({ contested: true });
-    expect((await query('SELECT id FROM public.list_team_second_factor_requests($1)', [boss.id]))).toEqual([{ id }]);
+    expect(await query('SELECT id, contested_at IS NOT NULL AS contested FROM public.list_team_second_factor_requests($1)', [boss.id])).toEqual([{ id, contested: true }]);
+    const listed = await accountChangesFor(scenario.context.app).listSecondFactorRequests('master', { limit: 500, offset: 0 });
+    expect(listed.find((request) => request.id === id)).toMatchObject({ contestedAt: expect.any(String) });
     expect((await ask()).data).toEqual({ accepted: true, waitUntil: null });
     expect(await requestOf(user)).toEqual({ id, status: 'open', wait_until: null });
 

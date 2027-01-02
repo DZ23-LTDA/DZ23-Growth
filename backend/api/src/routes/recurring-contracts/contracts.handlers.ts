@@ -7,6 +7,7 @@ import { canApproveSales } from '../../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
 import {
+  activateBodySchema,
   companyQuerySchema,
   contractIdParamsSchema,
   createContractBodySchema,
@@ -163,7 +164,7 @@ export async function handlePreviewContract(request: FastifyRequest, dependencie
   const id = contractIdParamsSchema.parse(request.params).id;
   const query = previewQuerySchema.parse(queryObject(request));
   const contract = await visibleContract(dependencies, scope, id, actorId, access);
-  return successResponse({ items: await dependencies.service.preview(scope, contract, query.count) }, request.id);
+  return successResponse(await dependencies.service.previewWithCharge(scope, contract, query.count), request.id);
 }
 
 export async function handleCreateContract(request: FastifyRequest, reply: FastifyReply, dependencies: ContractsRouteDependencies) {
@@ -194,7 +195,7 @@ export function transitionHandler(action: TransitionAction) {
   return async (request: FastifyRequest, dependencies: ContractsRouteDependencies) => {
     const { scope, actorId, access, contractsContext } = await prepare(request, dependencies, 'workspace:data:write');
     const id = idOf(request);
-    const body = exact(transitionBodySchema.parse(request.body ?? {}));
+    const body = exact((action === 'activate' ? activateBodySchema : transitionBodySchema).parse(request.body ?? {}));
     await visibleContract(dependencies, scope, id, actorId, access);
     return successResponse(await dependencies.service[action](contractsContext, id, body), request.id);
   };

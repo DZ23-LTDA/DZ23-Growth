@@ -15,6 +15,8 @@ import { multiplyQuantity } from '../../../../../shared/src/money.js';
 import { buildOriginDraft, originPayloadOf } from '../../origins/origin-composer.js';
 import { originIdentificationParts } from '../../origins/origin-identification.js';
 import { FiscalOriginError, isSalesOriginKind } from '../../origins/index.js';
+import { composedUnitPrice } from '../../price-composition/composition-input.js';
+import { REFORM_TAX_KINDS, composedOfSnapshot, onTopOfSnapshot, reformOfSnapshot, taxesOfSnapshot } from './return-mirror.js';
 import { receivedOriginalFromXml } from './received-return-xml.js';
 import { FiscalReturnError, RETURNABLE_MODELS } from './return.types.js';
 
@@ -58,6 +60,11 @@ export interface EmittedReturnOriginals {
   load(tx: unknown, scope: FiscalScope, documentId: string, owner?: string): Promise<{ row: FiscalDocumentRow; original: ReturnOriginal }>;
 }
 
+const onTopOf = (item: Parameters<typeof onTopOfSnapshot>[0] | undefined) => {
+  const onTop = item ? onTopOfSnapshot(item) : {};
+  return Object.keys(onTop).length > 0 ? { onTop } : {};
+};
+
 export function emittedReturnOriginals(deps: {
   documents: FiscalIssuanceBackend<unknown>;
   origins: FiscalOriginReader;
@@ -83,12 +90,35 @@ export function emittedReturnOriginals(deps: {
       }
       const calculation = await deps.calculations.get(tx, scope, row.calculationId);
       const invoiced = new Map((calculation?.result.items ?? []).map((item) => [item.itemId, item.grossCents]));
-      const items = draft.items.map((item) => ({
+      const calculated = new Map((calculation?.result.items ?? []).map((item) => [item.itemId, item]));
+      // R27-JAN: a classificação de CBS e IBS é a do item ou, sem ela, a da regra de operação da venda (a mesma escolha do motor).
+      const reform = [...calculated.values()].some((item) => item.taxes.some((line) => (REFORM_TAX_KINDS as readonly string[]).includes(line.taxKind)));
+      const saleRule = reform && draft.items.some((item) => item.cclasstrib === null)
+        ? (await deps.drafts.operationRules(scope, row.factDate, tx)).find((rule) => rule.id === draft.operationRuleId) : undefined;
+      const reformOf = (item: (typeof draft.items)[number]) => {
+        const source = calculated.get(item.itemId);
+        return source ? reformOfSnapshot(source, item.discountCents, item.cclasstrib ?? saleRule?.ibsCbs.cclasstrib ?? null) : null;
+      };
+      const price = originPayloadOf(snapshot).price;
+      const recorded = new Map((price?.recorded?.lines ?? []).map((line) => [line.itemId, line]));
+      // R27-B6: preço que já tem CBS e IBS dentro: a nota saiu com as partes da composição, não com as combinadas. O desconto é o que falta para o líquido.
+      const composedOf = (itemId: string) => {
+        const source = calculated.get(itemId);
+        const line = recorded.get(itemId);
+        return price && source && line ? { ...composedOfSnapshot(source, line.netCents), recordedCents: line.payableCents } : null;
+      };
+      const priced = new Map(draft.items.map((item) => [item.itemId, composedOf(item.itemId)]));
+      const items = draft.items.map((agreed) => {
+        const composed = price?.mode === 'inclui' ? priced.get(agreed.itemId)?.parts : undefined;
+        return composed ? { ...agreed, composed, unitCents: composedUnitPrice(composed.productCents, agreed.quantity).unitCents, discountCents: composed.discountCents } : { ...agreed, composed };
+      }).map((item) => ({
         itemId: item.itemId, description: item.description, ncm: item.ncm, cest: item.cest, origin: item.origin, nbs: item.nbs, lc116: item.lc116,
         cclasstrib: item.cclasstrib, indOp: item.indOp, quantity: item.quantity, unitCents: item.unitCents, discountCents: item.discountCents,
-        grossCents: multiplyQuantity(item.unitCents, item.quantity),
+        grossCents: item.composed?.productCents ?? multiplyQuantity(item.unitCents, item.quantity), ...(item.composed ? { composed: item.composed } : {}), ibsCbs: reformOf(item), taxes: taxesOfSnapshot(calculated.get(item.itemId) ?? { taxes: [] }),
+        ...onTopOf(calculated.get(item.itemId)),
       }));
-      const same = calculation !== null && invoiced.size === items.length && items.every((item) => invoiced.get(item.itemId) === item.grossCents);
+      const same = calculation !== null && invoiced.size === items.length && items.every((item) => invoiced.get(item.itemId) === item.grossCents
+        && (!price || (priced.get(item.itemId)?.payableCents === priced.get(item.itemId)?.recordedCents && (item.composed?.discountCents ?? 0) >= 0)));
       if (!same) throw new FiscalReturnError('FISCAL_RETURN_ORIGINAL_CHANGED', undefined, { documentId: row.id });
       return {
         row,
@@ -96,9 +126,10 @@ export function emittedReturnOriginals(deps: {
           source: 'emitida', documentId: row.id, receivedId: null, model: row.type as ReturnableModel, accessKey: row.accessKey!,
           establishmentId: row.establishmentId, factDate: row.factDate, ownerUserId: row.originOwnerId, recipientPartyId: row.recipientPartyId,
           recipient: { ...draft.recipient }, counterpart: null,
-          header: { freightCents: draft.header.freightCents, insuranceCents: draft.header.insuranceCents, otherCents: draft.header.otherCents,
-            discountCents: draft.header.discountCents },
-          items,
+          // Com o preço composto, frete e despesas já estão nas partes de cada linha.
+          header: price?.mode === 'inclui' ? { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 } : { freightCents: draft.header.freightCents,
+            insuranceCents: draft.header.insuranceCents, otherCents: draft.header.otherCents, discountCents: draft.header.discountCents },
+          items, ...(price ? { priceMode: price.mode } : {}),
           identity: emittedIdentity(originPayloadOf(snapshot), new Set(items.map((item) => item.itemId))),
         },
       };
@@ -112,7 +143,8 @@ export function emittedReturnOriginals(deps: {
  */
 function emittedIdentity(payload: OriginFiscalPayload, itemIds: ReadonlySet<string>): ReturnIdentity {
   const parts = originIdentificationParts('venda', payload);
-  return { destinatario: parts.destinatario, itens: parts.itens.filter((item) => itemIds.has(item.itemId)), pagamentos: parts.pagamentos };
+  // A autorização da maquininha é da venda: o complemento é outro valor, cobrado depois.
+  return { destinatario: parts.destinatario, itens: parts.itens.filter((item) => itemIds.has(item.itemId)), pagamentos: parts.pagamentos.map(({ integracao: _integracao, ...payment }) => payment) };
 }
 
 /** A nota recebida (F1) e o XML completo guardado (G1); `xml: null` = ainda sem XML completo. */

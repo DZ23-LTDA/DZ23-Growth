@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
@@ -13,9 +13,11 @@ import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/
 import { DrizzleWebhookEventsRepository } from '../api/src/integrations/webhook-events/index.js';
 import { ChargesService, DrizzleChargesRepository } from '../api/src/payments/charges/index.js';
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
+import { AsaasAdapter } from '../api/src/payments/partner/asaas.adapter.js';
 import { createPaymentProviderRouter } from '../api/src/payments/payment-router.js';
 import { runChargeCancelRetry } from '../api/src/payments/webhooks/charge-cancel-retry.job.js';
 import { DrizzlePaymentWebhookOwners, DrizzlePaymentWebhookRepository, PaymentWebhookService, ledgerSettlementPort } from '../api/src/payments/webhooks/index.js';
+import { closeUnknownRefund, listUnknownRefunds } from '../api/src/payments/webhooks/unknown-refunds.js';
 import { routerWebhookProviders } from '../api/src/plugins/payment-webhooks.js';
 import { startPartnerSimulator, type PartnerSimulator } from '../scripts/simuladores/parceiro-simulador.js';
 import { validEnv } from './helpers/env.js';
@@ -140,9 +142,9 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     const ids = Object.values(tenants);
     await admin.query('BEGIN');
     try {
-      for (const table of ['fin_unapplied_payments', 'fin_pix_webhook_hooks']) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
-      for (const table of ['fin_unapplied_payments', 'fin_pix_webhook_hooks']) await admin.query(`DELETE FROM ${table} WHERE tenant_id = ANY($1::text[])`, [ids]);
-      for (const table of ['fin_unapplied_payments', 'fin_pix_webhook_hooks']) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+      for (const table of ['fin_refund_notices', 'fin_unapplied_payments', 'fin_pix_webhook_hooks']) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+      for (const table of ['fin_refund_notices', 'fin_unapplied_payments', 'fin_pix_webhook_hooks']) await admin.query(`DELETE FROM ${table} WHERE tenant_id = ANY($1::text[])`, [ids]);
+      for (const table of ['fin_refund_notices', 'fin_unapplied_payments', 'fin_pix_webhook_hooks']) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
       await admin.query('COMMIT');
     } catch {
       await admin.query('ROLLBACK');
@@ -246,6 +248,30 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     const pending = (await admin.query('SELECT reason, status, amount_cents, charge_id FROM fin_unapplied_payments WHERE installment_id = $1', [installments[2]])).rows;
     expect(pending).toEqual([{ reason: 'titulo_pago', status: 'pendente', amount_cents: '40000', charge_id: charge.id }]);
     expect((await admin.query('SELECT status FROM fin_charges WHERE id = $1', [charge.id])).rows[0].status).toBe('paga');
+  });
+
+  it('REQ-F3-020: aviso parado — dois pedidos ao mesmo tempo dão uma baixa; outra empresa não vê nem manda tentar; a trilha tem quem pediu', async () => {
+    const [installmentId] = await seedTitle(scopes.a, [40_000], ['2026-12-10']);
+    const charge = await newCharge(installmentId!, 'e5-integracao-parado');
+    await simulator.payBoleto(charge.providerChargeId);
+    await admin.query(`INSERT INTO fin_charge_payment_rechecks (tenant_id, company_id, charge_id, provider, provider_charge_id, first_notice_at, next_check_at, attempts,
+        last_provider_status, resolved_at, resolution, created_by)
+      VALUES ($1, $2, $3, 'parceiro_asaas', $4, now() - interval '40 days', now(), 120, 'sem_resposta', now(), 'prazo_esgotado', 'sistema:cobranca')`,
+    [scopes.a.tenantId, scopes.a.companyId, charge.id, charge.providerChargeId]);
+    const mine = async (scope: FinanceScope) => (await service.listStoppedNotices(scope)).filter((item) => item.chargeId === charge.id);
+    expect(await mine(scopes.a)).toMatchObject([{ state: 'parado', reason: 'sem_resposta', amountCents: 40_000, payerName: 'Cliente Sintético Ltda' }]);
+    const asked: string[] = [];
+    const retry = (scope: FinanceScope) => service.retryStoppedNotice({ actorId: 'user-financeiro', audit: async (event) => { asked.push(`${event.action}:${event.recordId}`); } }, scope, charge.id);
+    for (const scope of [scopes.b, scopes.c]) {
+      expect(await mine(scope)).toEqual([]);
+      await expect(retry(scope)).rejects.toMatchObject({ code: 'PAYMENT_NOTICE_NOT_FOUND' });
+    }
+    expect(asked).toEqual([]);
+    const results = await Promise.all([retry(scopes.a), retry(scopes.a)]);
+    expect(results).toEqual([{ state: 'pago', reason: null }, { state: 'pago', reason: null }]);
+    expect(await settlementsOf(installmentId!)).toEqual([{ source: 'cobranca', source_ref: charge.providerChargeId, total_cents: '40000', kind: 'baixa' }]);
+    expect(asked[0]).toBe(`charge.payment_recheck_retried:${charge.id}`);
+    expect(await mine(scopes.a)).toEqual([]);
   });
 
   it('cobrança cancelada no DZ23 e paga no parceiro: o gatilho recusa "paga" e o dinheiro vira pendência (cobranca_encerrada)', async () => {
@@ -419,5 +445,157 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     expect(simulator.requests.some((request) => request.method === 'DELETE' && request.path.includes(charge.providerChargeId))).toBe(true);
     expect(cancelAudits.some((event) => event.action === 'charge.cancel' && event.actorKind === 'system')).toBe(true);
     expect(await database.withTenantScope(scopes.a, (tx) => repository.listCancelPending(tx, scopes.a, 50))).not.toContainEqual(expect.objectContaining({ chargeId: charge.id }));
+  });
+
+  /* ------------------------------------------------ fila do aviso de estorno (migração 20261229000955) ------------------------------------------------ */
+
+  const refundBody = (chargeRef: string, eventId: string, doneCents?: number[], pendingCents: number[] = []) => Buffer.from(JSON.stringify({
+    id: eventId, event: doneCents ? 'PAYMENT_PARTIALLY_REFUNDED' : 'PAYMENT_REFUNDED', dateCreated: '2026-12-12 10:00:00',
+    payment: { object: 'payment', id: chargeRef, value: 400, ...(doneCents ? { refunds: doneCents.map((cents) => ({ status: 'DONE', value: cents / 100 })).concat(pendingCents.map((cents) => ({ status: 'PENDING', value: cents / 100 }))) } : {}) },
+  }));
+  const refundsOf = async (chargeId: string) => (await admin.query(`SELECT amount_cents::int AS amount FROM fin_unapplied_payments
+    WHERE charge_id = $1 AND reason = 'estorno_no_provedor' ORDER BY created_at, amount_cents`, [chargeId])).rows.map((row) => row.amount as number);
+  const noticesOf = async (chargeId: string) => (await admin.query('SELECT id::text AS id, status, attempts, last_reason FROM fin_refund_notices WHERE charge_id = $1 ORDER BY received_at, id', [chargeId])).rows;
+  async function paidCharge(key: string) {
+    const [installmentId] = await seedTitle(scopes.a, [40_000], ['2026-12-10']);
+    const charge = await newCharge(installmentId!, key);
+    const delivery = await simulator.payBoleto(charge.providerChargeId);
+    await service.handle('parceiro', Buffer.from(delivery.body), delivery.headers);
+    return { charge, headers: delivery.headers };
+  }
+
+  it('REQ-F3-020: estorno que falha no banco fica na fila; rotina, duas pessoas e o reenvio juntos registram um só; outra empresa não vê nem mexe', async () => {
+    const { charge, headers } = await paidCharge('e5-estorno-fila-01');
+    const eventId = `evt_est_${randomUUID()}`;
+    const broken = vi.spyOn(DrizzlePaymentWebhookRepository.prototype, 'insertUnapplied').mockImplementationOnce(async (tx) => { await tx.execute(sql`SELECT 1 / 0`); return true; });
+    await expect(service.handle('parceiro', refundBody(charge.providerChargeId, eventId), headers)).rejects.toThrow();
+    broken.mockRestore();
+    const [notice] = await noticesOf(charge.id);
+    expect(notice).toMatchObject({ status: 'pendente', attempts: 1, last_reason: 'falha' });
+    expect((await admin.query('SELECT status FROM provider_webhook_events WHERE event_id = $1', [eventId])).rows).toEqual([{ status: 'falhou' }]);
+    expect((await service.listRefundNotices(scopes.a)).filter((item) => item.chargeId === charge.id)).toMatchObject([{ id: notice.id, amountCents: 40_000, payerName: 'Cliente Sintético Ltda' }]);
+    const asked: string[] = [];
+    const retry = (scope: FinanceScope) => service.retryRefundNotice({ actorId: 'user-financeiro', audit: async (event) => { asked.push(event.action); } }, scope, notice.id);
+    for (const scope of [scopes.b, scopes.c]) {
+      expect(await service.listRefundNotices(scope)).toEqual([]);
+      await expect(retry(scope)).rejects.toMatchObject({ code: 'PAYMENT_NOTICE_NOT_FOUND' });
+    }
+    expect(asked).toEqual([]);
+    await admin.query("UPDATE fin_refund_notices SET next_attempt_at = now() - interval '1 minute' WHERE id = $1", [notice.id]);
+    await Promise.all([retry(scopes.a), retry(scopes.a), service.reapplyRefundNotices(scopes.a), service.handle('parceiro', refundBody(charge.providerChargeId, eventId), headers)]);
+    expect(await refundsOf(charge.id)).toEqual([40_000]);
+    expect(await noticesOf(charge.id)).toMatchObject([{ status: 'registrado' }]);
+    expect((await admin.query('SELECT status FROM provider_webhook_events WHERE event_id = $1', [eventId])).rows).toEqual([{ status: 'processado' }]);
+    // O app não apaga, não reabre e não muda o valor do aviso nem do estorno.
+    for (const text of ['DELETE FROM fin_refund_notices WHERE id = $1', 'UPDATE fin_refund_notices SET refund_total_cents = 1 WHERE id = $1', "UPDATE fin_refund_notices SET status = 'pendente', applied_at = NULL WHERE id = $1"]) {
+      expect((await errorOf(asApp(scopes.a, () => app.query(text, [notice.id])))).code, text).toBe('42501');
+    }
+    expect((await errorOf(asApp(scopes.a, () => app.query('UPDATE fin_unapplied_payments SET refund_total_cents = 1 WHERE charge_id = $1', [charge.id])))).code).toBe('42501');
+  });
+
+  it('REQ-F3-020: dois estornos parciais, juntos e repetidos → a soma é a do provedor; o razão contábil leva cada um uma vez', async () => {
+    const { charge, headers } = await paidCharge('e5-estorno-fila-02');
+    const send = (eventId: string, cents?: number[]) => service.handle('parceiro', refundBody(charge.providerChargeId, `${eventId}_${charge.id}`, cents), headers);
+    await Promise.all([send('p1', [10_000]), send('p2', [10_000, 15_000])]);
+    await Promise.all([send('p1b', [10_000]), send('p2b', [10_000, 15_000])]);
+    expect((await refundsOf(charge.id)).reduce((sum, cents) => sum + cents, 0)).toBe(25_000);
+    await send('total');
+    const refunds = await refundsOf(charge.id);
+    expect(refunds.reduce((sum, cents) => sum + cents, 0)).toBe(40_000);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM accounting_events WHERE event_type = 'payment.provider_refund.recorded'
+      AND source_event_id IN (SELECT id::text FROM fin_unapplied_payments WHERE charge_id = $1)`, [charge.id])).rows[0].n).toBe(refunds.length);
+  });
+
+  it('REQ-F3-020: segundo estorno parcial em processamento, ou sem valor → o aviso continua aberto até o provedor concluir; a diferença entra uma vez', async () => {
+    const { charge, headers } = await paidCharge('e5-estorno-fila-04');
+    const send = (eventId: string, cents: number[], pending?: number[]) => service.handle('parceiro', refundBody(charge.providerChargeId, `${eventId}_${charge.id}`, cents, pending), headers);
+    const shown: { refundedCents?: number; refundPending?: boolean } = { refundedCents: 10_000, refundPending: true };
+    const asked = vi.spyOn(AsaasAdapter.prototype, 'getCharge').mockImplementation(async (id) => ({ providerChargeId: id, status: 'paga', ...shown }));
+    const due = async () => {
+      await admin.query("UPDATE fin_refund_notices SET next_attempt_at = now() - interval '1 minute' WHERE charge_id = $1 AND status = 'pendente'", [charge.id]);
+      await Promise.all([service.reapplyRefundNotices(scopes.a), service.reapplyRefundNotices(scopes.a)]);
+    };
+    try {
+      await send('p1', [10_000]);
+      await send('p2', [10_000], [5_000]);
+      await send('p3', []);
+      expect(await refundsOf(charge.id)).toEqual([10_000]);
+      await due();
+      expect((await noticesOf(charge.id)).map((row) => [row.status, row.last_reason])).toEqual([['registrado', null], ['pendente', 'em_processamento'], ['pendente', 'em_processamento']]);
+      Object.assign(shown, { refundedCents: 15_000, refundPending: false });
+      await due();
+      expect(await refundsOf(charge.id)).toEqual([10_000, 5_000]);
+      expect((await noticesOf(charge.id)).map((row) => row.status)).toEqual(['registrado', 'registrado', 'registrado']);
+
+      // Sem nada novo no provedor, o aviso sem valor não fecha; passado o prazo, a pessoa que conferiu encerra.
+      await send('p4', []);
+      await due();
+      const open = (await noticesOf(charge.id)).find((row) => row.status === 'pendente');
+      expect(open).toMatchObject({ last_reason: 'sem_valor' });
+      const close = () => service.retryRefundNotice({ actorId: 'user-financeiro', audit: async () => undefined }, scopes.a, open!.id, { checked: true });
+      await expect(close()).rejects.toMatchObject({ code: 'REFUND_NOTICE_TOO_EARLY' });
+      await admin.query('ALTER TABLE fin_refund_notices DISABLE TRIGGER USER');
+      await admin.query("UPDATE fin_refund_notices SET received_at = received_at - interval '8 days' WHERE id = $1", [open!.id]);
+      await admin.query('ALTER TABLE fin_refund_notices ENABLE TRIGGER USER');
+      expect(await close()).toEqual({ state: 'registrado', reason: null });
+      expect(await refundsOf(charge.id)).toEqual([10_000, 5_000]);
+
+      // Encerrado por pessoa: o provedor ainda é perguntado. O aviso não muda fora disso, e o valor que aparecer entra uma vez.
+      const watched = async () => (await admin.query('SELECT status, recheck_until IS NOT NULL AS watched FROM fin_refund_notices WHERE id = $1', [open!.id])).rows[0];
+      expect(await watched()).toEqual({ status: 'registrado', watched: true });
+      for (const text of ["SET recheck_until = recheck_until + interval '1 day'", 'SET refund_total_cents = 1', "SET last_reason = 'falha'", 'SET applied_at = now()']) {
+        expect((await errorOf(admin.query(`UPDATE fin_refund_notices ${text} WHERE id = $1`, [open!.id]))).code, text).toBe('42501');
+      }
+      const recheck = async () => {
+        await admin.query("UPDATE fin_refund_notices SET next_attempt_at = now() - interval '1 minute' WHERE id = $1", [open!.id]);
+        await Promise.all([service.reapplyRefundNotices(scopes.a), service.reapplyRefundNotices(scopes.a)]);
+      };
+      await recheck();
+      expect(await watched()).toEqual({ status: 'registrado', watched: true });
+      Object.assign(shown, { refundedCents: 22_000 });
+      await recheck();
+      expect(await refundsOf(charge.id)).toEqual([10_000, 5_000, 7_000]);
+      expect(await watched()).toEqual({ status: 'registrado', watched: false });
+      expect((await errorOf(admin.query("UPDATE fin_refund_notices SET status = 'pendente', applied_at = NULL WHERE id = $1", [open!.id]))).code).toBe('42501');
+
+      // Total maior que o pago: nada entra até uma pessoa encerrar, e então só até o valor pago.
+      await send('p5', [90_000]);
+      const over = (await noticesOf(charge.id)).find((row) => row.status === 'pendente');
+      expect(over).toMatchObject({ last_reason: 'valor_maior_que_o_pago' });
+      expect(await refundsOf(charge.id)).toEqual([10_000, 5_000, 7_000]);
+      Object.assign(shown, { refundedCents: 90_000 });
+      expect(await service.retryRefundNotice({ actorId: 'user-financeiro', audit: async () => undefined }, scopes.a, over!.id, { checked: true })).toEqual({ state: 'registrado', reason: null });
+      expect((await refundsOf(charge.id)).reduce((sum, cents) => sum + cents, 0)).toBe(40_000);
+    } finally { asked.mockRestore(); }
+  });
+
+  it('REQ-F3-020: estorno de cobrança desconhecida → uma linha por aviso; só a administração master vê e encerra, uma vez; nada muda nem some', async () => {
+    const { headers } = await paidCharge('e5-estorno-fila-05');
+    const eventId = `evt_desc_${randomUUID()}`;
+    const mine = async () => (await listUnknownRefunds(database, 'master', 100)).items.filter((item) => item.eventId === eventId);
+    try {
+      for (let round = 0; round < 2; round += 1) await service.handle('parceiro', refundBody('pay_de_ninguem', eventId, [5_000]), headers);
+      const [refund] = await mine();
+      expect(refund).toMatchObject({ provider: 'parceiro_asaas', providerChargeId: 'pay_de_ninguem', refundTotalCents: 5_000 });
+      for (const query of ['SELECT * FROM public.provider_unknown_refunds', 'SELECT * FROM dz23_private.list_unknown_refunds(10)', `SELECT dz23_private.close_unknown_refund('${refund!.id}', 'motivo')`]) {
+        await expect(database.withTenantScope(scopes.a, (tx) => tx.execute(query)), query).rejects.toThrow();
+      }
+      expect(await Promise.all([1, 2].map(() => closeUnknownRefund(database, 'master', refund!.id, 'empresa avisada')))).toEqual(expect.arrayContaining([true, false]));
+      expect(await mine()).toEqual([]);
+      expect((await admin.query('SELECT closed_by, close_reason FROM provider_unknown_refunds WHERE event_id = $1', [eventId])).rows).toEqual([{ closed_by: 'master', close_reason: 'empresa avisada' }]);
+      for (const text of ["UPDATE provider_unknown_refunds SET close_reason = 'outro' WHERE event_id = $1", 'DELETE FROM provider_unknown_refunds WHERE event_id = $1']) expect((await errorOf(admin.query(text, [eventId]))).code).toBe('42501');
+    } finally {
+      await admin.query('ALTER TABLE provider_unknown_refunds DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM provider_unknown_refunds WHERE event_id = $1', [eventId]);
+      await admin.query('ALTER TABLE provider_unknown_refunds ENABLE TRIGGER USER');
+    }
+  });
+
+  it('REQ-F3-020: a versão anterior do app grava e repete sem erro com a migração aplicada', async () => {
+    const { charge } = await paidCharge('e5-estorno-fila-03');
+    const insert = () => admin.query(`INSERT INTO fin_unapplied_payments (id, tenant_id, company_id, charge_id, installment_id, provider, provider_charge_id, amount_cents, paid_at, paid_on, reason, created_by)
+      SELECT gen_random_uuid(), tenant_id, company_id, id, installment_id, provider, provider_charge_id, amount_cents, now(), current_date, 'estorno_no_provedor', 'sistema:cobranca'
+        FROM fin_charges WHERE id = $1 ON CONFLICT DO NOTHING`, [charge.id]);
+    expect([(await insert()).rowCount, (await insert()).rowCount]).toEqual([1, 0]);
   });
 });

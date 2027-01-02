@@ -86,6 +86,7 @@ describe("SupplierCredit — IBS/CBS das recebidas por fornecedor, somado pelo s
     const notice = screen.getByRole("note", { name: "O crédito de IBS e CBS é informativo" });
     expect(notice).toHaveTextContent("a norma do crédito de IBS e CBS ainda não está entre as fontes oficiais");
     expect(notice).toHaveTextContent("Nada daqui entra na apuração");
+    expect(notice).toHaveTextContent("os dois são só destaque de teste: aparecem na soma, mas o fornecedor não cobrou por eles");
     expect(screen.queryByText("Indisponível")).toBeNull();
   });
 

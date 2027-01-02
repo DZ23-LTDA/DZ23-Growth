@@ -73,6 +73,6 @@ export async function registerAccessProfileRoutes(
   }, async (request) => handleDeleteAccessProfile(request, routeDependencies));
   app.put('/api/access/members/:userId', {
     config: writeConfig,
-    schema: { tags: ['Access'], summary: 'Troca o perfil de acesso de um membro; nunca deixa a empresa sem dono (exige users.edit)', security },
+    schema: { tags: ['Access'], summary: 'Troca o perfil de acesso de um membro; nunca deixa a empresa sem dono; só o dono dá ou tira o perfil Contador (exige users.edit)', security },
   }, async (request) => handleAssignMemberProfile(request, routeDependencies));
 }

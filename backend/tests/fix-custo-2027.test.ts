@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
-import { reformCostRules, reformItemOutcome, usesReformCost } from '../shared/src/acquisition-reform.js';
+import { reformCostRules, reformItemOutcome } from '../shared/src/acquisition-reform.js';
+import { reformCharges } from '../api/src/fiscal/tax-rules/index.js';
 import { parseReceivedInvoiceProducts } from '../api/src/fiscal-focus/fiscal-product-import.service.js';
 import { readReceivedProducts } from '../api/src/fiscal/received/product-import.service.js';
 import { readNoteAmountDue } from '../api/src/fiscal/received/reform-xml.js';
 import { readNfeItems } from '../api/src/purchases/xml-entry/index.js';
 import { PURCHASE_XML_ERRORS } from '../api/src/purchases/xml-entry/xml-entry.errors.js';
 import { accessWith } from './helpers/purchase-fixtures.js';
-import { STOCKKEEPER, newKey } from './helpers/purchase-receipt-fixtures.js';
+import { STOCKKEEPER, newKey, receiptFixture } from './helpers/purchase-receipt-fixtures.js';
 import { returnFinanceFixture } from './helpers/purchase-return-fixtures.js';
 import { EMITTER_CNPJ, P, PURCHASE_SCOPE, RP, xmlEntryFixture } from './helpers/purchase-xml-entry-fixtures.js';
 import { NOTA_2026_KEY, POLICIES_2026, chaveNota, nota2026Xml, notaXml } from './helpers/nfe-reforma-fixtures.js';
@@ -18,7 +19,7 @@ import type { Nota } from './helpers/nfe-reforma-fixtures.js';
 
 /*
  * FIX-CUSTO-2027 (R-F6-34 e R-F6-35; regra e fontes em evidencias/F08/K1/CUSTO-2027.md): custo de aquisição e conta a pagar da nota
- * emitida a partir de 01/01/2027, com CBS e IBS por fora. Dados SINTETICOS; valores em centavos, refeitos à mão.
+ * emitida a partir de 01/03/2027, com CBS e IBS por fora. Dados SINTETICOS; valores em centavos, refeitos à mão.
  *
  * EXEMPLO: mercadoria 1.000,00; ICMS 180,00 (por dentro); base CBS/IBS 820,00; CBS 10,4 % = 85,28; IBS 0,1 % = 0,82.
  *   vNF = 1.000,00; vNFTot = 1.000,00 + 85,28 + 0,82 = 1.086,10
@@ -41,12 +42,12 @@ const IMUNE: AcquisitionCreditPolicy = { regime: 'imune_isenta', pisCofinsRegime
 
 const DOC = 'e0000000-0000-4000-8000-000000002027';
 const EXEMPLO: Nota = {
-  accessKey: chaveNota(1), dhEmi: '2027-01-01T00:00:00-03:00',
+  accessKey: chaveNota(1), dhEmi: '2027-03-01T00:00:00-03:00',
   itens: [{ code: 'PARAF-SINT-01', gtin: '7891234567895', vProd: '1000.00', vICMS: '180.00', vCBS: '85.28', vIBS: '0.82', vItem: '1086.10' }],
   totais: { vProd: '1000.00', vNF: '1000.00', vCBS: '85.28', vIBS: '0.82', vNFTot: '1086.10' },
 };
 const REDUCOES: Nota = {
-  accessKey: chaveNota(2), dhEmi: '2027-02-10T10:00:00-03:00',
+  accessKey: chaveNota(2), dhEmi: '2027-04-10T10:00:00-03:00',
   itens: [
     { code: 'PARAF-SINT-01', gtin: '7891234567895', vProd: '1000.00', vDesc: '10.00', vFrete: '20.00', vICMS: '180.00', vCBS: '86.32', vIBS: '0.83' },
     { code: 'PORCA-SINT-02', vProd: '500.00', vFrete: '10.00', vICMS: '60.00', vCBS: '18.72', vIBS: '0.18' },
@@ -64,7 +65,7 @@ async function cenario(nota: Nota, policy: AcquisitionCreditPolicy | null, vNfCe
   f.addDocument(DOC, nota.accessKey, notaXml(nota), { issuedAt, ...(policy ? { acquisitionCredit: policy } : {}) });
   f.notes.add(PURCHASE_SCOPE, {
     id: DOC, accessKey: nota.accessKey, model: 'nfe', environment: 'simulacao', status: 'autorizada', manifestationStatus: 'ciencia', emitterCnpj: EMITTER_CNPJ,
-    emitterName: 'Fornecedor SINTETICO Ltda', totalCents: vNfCents, issuedOn: over.issuedOn ?? (issuedAt ?? '2027-01-01').slice(0, 10), payableDocumentId: null,
+    emitterName: 'Fornecedor SINTETICO Ltda', totalCents: vNfCents, issuedOn: over.issuedOn ?? (issuedAt ?? '2027-03-01').slice(0, 10), payableDocumentId: null,
   });
   return f;
 }
@@ -87,9 +88,9 @@ async function erroDe(work: Promise<unknown>): Promise<{ code?: string; statusCo
 }
 
 describe('FIX-CUSTO-2027: regra pura por regime', () => {
-  it('a vigência é pela data de emissão: 31/12/2026 não, 01/01/2027 sim', () => {
-    expect(usesReformCost('2026-12-31')).toBe(false);
-    expect(usesReformCost('2027-01-01')).toBe(true);
+  it('a vigência é pela data de emissão: 28/02/2027 não, 01/03/2027 sim', () => {
+    expect(reformCharges('2027-02-28')).toBe(false);
+    expect(reformCharges('2027-03-01')).toBe(true);
   });
 
   it('regime regular guarda o crédito; guia única, MEI e desconhecido somam ao custo', () => {
@@ -116,10 +117,11 @@ describe('FIX-CUSTO-2027: regra pura por regime', () => {
 
 describe('FIX-CUSTO-2027: teste 1 — nota de 2026 não muda nada', () => {
   // Gravado com o código ANTES da mudança (ANTES-previa-2026.json): prévia inteira (sha256 do JSON) e previewHash.
+  // O do Lucro Real é o do crédito de PIS e COFINS calculado sobre a compra sem ICMS.
   const ANTES: Record<string, [string, string]> = {
     simples: ['a4760b26cd9d43e9ed621edffb34875d54ecf2fdf1dcac0b839db143409c8c74', '541dc98f98b923f7a706c2e84c6528580d92d64bd2dc84bfddb146b2778b3aca'],
     presumido: ['74a828c211c904146b21c5c48a6c7425523fbc518198a602ba02d5a195f1753d', '1d0569bb00df83afe46a71857d41cc293ca71fc7bed401421106f637c81820d3'],
-    real: ['151cfcefeca0d09b6653c9923620586013dc4b6d45a48b79c59cfb9fb1fcdc61', '6834cbffe57373c42c4223db2884710258a2d6ea76ef196742f547f68bd2c6c3'],
+    real: ['bc66557169136667a7c002a7c4c02cce694dd34ee982e76cf94e17a4ee368da7', '31f7a0c967e19f6cd2f12ff4d05656b566cbe8b4ac753d22bbd7d19c6204dea8'],
     semPerfil: ['a4760b26cd9d43e9ed621edffb34875d54ecf2fdf1dcac0b839db143409c8c74', 'd69353b72b58204cccef83f774380901c091e3852276821b603398e785ddf3ca'],
   };
 
@@ -140,9 +142,19 @@ describe('FIX-CUSTO-2027: teste 1 — nota de 2026 não muda nada', () => {
     expect(conta!.document.totalCents).toBe(100_000);
   });
 
+  it.each(['2027-01-04', '2027-02-28'])('nota de %s, com CBS e IBS só em destaque: o custo e a conta são os do total da nota, e a devolução volta por eles', async (dia) => {
+    for (const [policy, custo] of [[REAL, 82_000], [SIMPLES, 100_000]] as const) {
+      const f = await cenario({ ...EXEMPLO, dhEmi: `${dia}T10:00:00-03:00` }, policy, 100_000);
+      const { preview, result, conta } = await entrar(f);
+      expect([preview.reform, result.receipt.totalCostCents, result.receipt.lines[0]!.reform, conta!.document.totalCents]).toEqual([undefined, custo, undefined, 100_000]);
+      const volta = await f.returnLines(result.receiptId, [{ receiptLineId: result.receipt.lines[0]!.id, qtyMilli: 10_000 }]);
+      expect([volta.result.purchaseReturn.valueCents, volta.result.purchaseReturn.payableValueCents ?? null]).toEqual([custo, null]);
+    }
+  });
+
   it('vale a data escrita pelo emitente: 31/12 às 23h30 em Manaus (00h30 de 01/01 em São Paulo) ainda é 2026', async () => {
     const nota: Nota = { ...EXEMPLO, dhEmi: '2026-12-31T23:30:00-04:00' };
-    const { preview, conta } = await entrar(await cenario(nota, SIMPLES, 100_000, { issuedOn: '2027-01-01' }));
+    const { preview, conta } = await entrar(await cenario(nota, SIMPLES, 100_000, { issuedOn: '2027-03-01' }));
     expect(preview.reform).toBeUndefined();
     expect(conta!.document.totalCents).toBe(100_000);
   });
@@ -319,7 +331,7 @@ describe('FIX-CUSTO-2027: rateio, reduções, Imposto Seletivo, monofásico, lot
   });
 
   it('combustível monofásico: entra no custo (LC 214, art. 180: revenda não credita) e o regime regular confere', async () => {
-    const nota: Nota = { accessKey: chaveNota(5), dhEmi: '2027-01-15T08:00:00-03:00',
+    const nota: Nota = { accessKey: chaveNota(5), dhEmi: '2027-03-15T08:00:00-03:00',
       itens: [{ code: 'PARAF-SINT-01', gtin: '7891234567895', vProd: '5000.00', monoCBS: '400.00', monoIBS: '10.00' }],
       totais: { vProd: '5000.00', vNF: '5000.00', monoCBS: '400.00', monoIBS: '10.00', vNFTot: '5410.00' } };
     const regular = await entrar(await cenario(nota, REAL, 500_000));
@@ -385,6 +397,31 @@ describe('FIX-F6-W6: nota de 2027 de uma compra já recebida à mão', () => {
     expect(semCusto.details).not.toHaveProperty('noteAmountDueCents');
   });
 });
+describe('recebimento feito à mão: o valor cobrado só é pedido depois do início da cobrança', () => {
+  // 23h30 de 28/02 em São Paulo ainda é fevereiro; meia hora depois já é março.
+  it.each([['2027-01-04T15:00:00Z', false], ['2027-03-01T02:30:00Z', false], ['2027-03-01T03:30:00Z', true]] as const)('%s: pede = %s', async (agora, pede) => {
+    const f = receiptFixture({ now: () => new Date(agora) });
+    const ctx = f.ctx('comprador-1');
+    const criar = async () => {
+      const { receipt } = await f.receipts.start(ctx, { supplierPartyId: P.supplierA, locationId: P.location }, newKey('receb'));
+      await f.receipts.setLines(ctx, receipt.id, [{ orderLineId: null, productId: P.productA, qtyMilli: 10_000, purchaseUnit: 'UN', conversionFactor4: 10_000, unitPriceCents: 10_000, discountCents: 0, ipiCents: 0, icmsStCents: 0 }], receipt.version);
+      return receipt.id;
+    };
+    const confirma = async (id: string, extra: object = {}) => {
+      const preview = await f.receipts.preview(ctx, id);
+      return { preview, result: await f.receipts.confirm(ctx, id, { previewHash: preview.previewHash, idempotencyKey: newKey('conf'), acceptedDivergenceIds: preview.pendingDivergenceIds, ...extra }) };
+    };
+    const id = await criar();
+    const { preview, result } = await confirma(id);
+    expect([preview.chargedAmount?.status, result.chargedAmount?.status]).toEqual(pede ? ['nao_informado', 'nao_informado'] : [undefined, undefined]);
+    const [linha] = (await f.receipts.list(ctx, { withoutNote: true })).items;
+    expect([linha!.id, linha!.chargedAmount?.status]).toEqual([id, pede ? 'nao_informado' : undefined]);
+    const informado = confirma(await criar(), { chargedCents: 108_610 });
+    if (pede) expect((await informado).result.chargedAmount).toEqual({ status: 'informado', chargedCents: 108_610 });
+    else await expect(informado).rejects.toMatchObject({ code: 'PURCHASE_RECEIPT_INVALID' });
+  });
+});
+
 describe('FIX-CUSTO-2027: valor devido lido do XML e importação de produtos', () => {
   it('leitura do valor devido: 2026 = vNF; 2027 = vNFTot ou calculado; sem dhEmi usa a data informada; XML ruim = nulo', () => {
     expect(readNoteAmountDue(nota2026Xml(), null)).toEqual({ source: 'vnf', cents: null });
@@ -392,7 +429,7 @@ describe('FIX-CUSTO-2027: valor devido lido do XML e importação de produtos', 
     expect(readNoteAmountDue(notaXml({ ...EXEMPLO, totais: { ...EXEMPLO.totais, vNFTot: undefined } }), null)).toEqual({ source: 'calculado', cents: 108_610 });
     const semData = { ...EXEMPLO, dhEmi: undefined };
     expect(readNoteAmountDue(notaXml(semData), '2026-12-31')).toEqual({ source: 'vnf', cents: null });
-    expect(readNoteAmountDue(notaXml(semData), '2027-01-01')).toEqual({ source: 'vnftot', cents: 108_610 });
+    expect(readNoteAmountDue(notaXml(semData), '2027-03-01')).toEqual({ source: 'vnftot', cents: 108_610 });
     expect(readNoteAmountDue(new TextEncoder().encode('<x/>'), null)).toBeNull();
   });
 
@@ -408,9 +445,9 @@ describe('FIX-CUSTO-2027: valor devido lido do XML e importação de produtos', 
   const IMPOSTO = { ICMS: { ICMS00: { vICMS: '180.00' } }, IBSCBS: { gIBSCBS: { vIBS: '0.82', gCBS: { vCBS: '85.28' } } } };
 
   it('importação por chave (F2-I2): sem regime conhecido, o custo informativo de 2027 soma CBS e IBS; o de 2026 não muda', () => {
-    expect(parseReceivedInvoiceProducts(json('2027-01-01T00:00:00-03:00', IMPOSTO))[0]!.stock.costCents).toBe(108_610);
-    expect(parseReceivedInvoiceProducts(json('2026-12-31T23:59:59-03:00', IMPOSTO))[0]!.stock.costCents).toBe(100_000);
-    expect(parseReceivedInvoiceProducts(json('2027-01-01T00:00:00-03:00', null))[0]!.stock.costCents).toBe(100_000);
-    expect(parseReceivedInvoiceProducts(json('2027-01-01T00:00:00-03:00', { IBSCBS: { gIBSCBS: { vIBS: '0,82', gCBS: { vCBS: '85.28' } } } }))[0]!.stock.costCents).toBeNull();
+    expect(parseReceivedInvoiceProducts(json('2027-03-01T00:00:00-03:00', IMPOSTO))[0]!.stock.costCents).toBe(108_610);
+    for (const dia of ['2026-12-31', '2027-01-04', '2027-02-28']) expect(parseReceivedInvoiceProducts(json(`${dia}T23:59:59-03:00`, IMPOSTO))[0]!.stock.costCents, dia).toBe(100_000);
+    expect(parseReceivedInvoiceProducts(json('2027-03-01T00:00:00-03:00', null))[0]!.stock.costCents).toBe(100_000);
+    expect(parseReceivedInvoiceProducts(json('2027-03-01T00:00:00-03:00', { IBSCBS: { gIBSCBS: { vIBS: '0,82', gCBS: { vCBS: '85.28' } } } }))[0]!.stock.costCents).toBeNull();
   });
 });

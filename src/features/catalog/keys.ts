@@ -10,6 +10,7 @@ export const catalogKeys = {
   all: (companyId: string) => ["catalog", companyId] as const,
   items: (companyId: string, params: CatalogListParams) => ["catalog", companyId, "items", params] as const,
   item: (companyId: string, id: string) => ["catalog", companyId, "item", id] as const,
+  priceTaxMode: (companyId: string) => ["catalog", companyId, "price-tax-mode"] as const,
   categories: (companyId: string) => ["catalog", companyId, "categories"] as const,
   fiscalSearch: (type: FiscalCodeType, q: string) => ["fiscal-codes", type, q] as const,
 };

@@ -23,7 +23,7 @@ import { businessToday } from '../shared/src/finance.js';
 import { validEnv } from './helpers/env.js';
 import { runRoundsUntil } from './helpers/event-rounds.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';
-import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeQuota, fakeResolver, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -214,7 +214,7 @@ describeWithDatabase('F4-FIX-O18: pendências sem estabelecimento e aviso duráv
     provider.issueScript = (_reference, type) => authorizedOutcome(type);
     const issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database) as FiscalIssuanceBackend<unknown>, origins, composer: withOriginDrafts(composer, drafts),
-      calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock,
+      calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock: emissionClock,
     });
     const statuses = [];
     for (const created of [first, await sale(), await sale(), await sale(), await sale()]) {

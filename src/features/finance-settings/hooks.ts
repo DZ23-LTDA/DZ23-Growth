@@ -2,32 +2,48 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { bankingKeys } from "@/features/banking/keys";
+import { reportsKeys as financeReportsKeys } from "@/features/finance-reports/keys";
 import { financeKeys } from "@/features/finance/keys";
+import { homeKeys } from "@/features/home/keys";
 import { keepWithinCompany } from "@/features/keep-within-company";
+import { reportsKeys } from "@/features/reports/keys";
 import { useSignedOut } from "@/hooks/useSignedOut";
 import { CompanySettingsApiClient } from "@/services/company-settings.service";
+import { queryKeys } from "@/services/queryKeys";
 
 import {
+  changePeriod,
+  chargeUncollectedTaxes,
   createCategory,
   createCostCenter,
   deactivateCategory,
   deactivateCostCenter,
+  findUncollectedTaxes,
+  fixCancelledReturns,
   getApprovalPolicies,
+  getCancelledReturns,
   getDunningPolicy,
   getLegacyReport,
+  getPeriodLock,
   getSettings,
   listBankAccountOptions,
   listCategories,
   listCostCenters,
+  listLateFacts,
+  previewPeriod,
   putApprovalPolicies,
   putDunningPolicy,
   reactivateCostCenter,
+  resolveLateFact,
   updateCategory,
   updateCostCenter,
   updateSettings,
   type ApprovalPolicy,
   type CategoryBody,
   type FinanceSettingsPatch,
+  type PeriodAction,
+  type PeriodChange,
   type SavedDunningPolicy,
 } from "./api";
 import { financeSettingsKeys } from "./keys";
@@ -113,6 +129,14 @@ function useRefresh() {
   };
 }
 
+/** R27 DIN-1: tudo o que mostra número do financeiro (títulos, saldos, DRE, relatórios, Início) e a situação do fechamento. */
+function useRefreshNumbers() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return () => Promise.all([financeSettingsKeys.period, financeKeys.all, financeReportsKeys.all, reportsKeys.all, homeKeys.all, bankingKeys.all, queryKeys.dashboard]
+    .map((key) => client.invalidateQueries({ queryKey: key(companyId) })));
+}
+
 export function useCreateCategory() {
   const refresh = useRefresh();
   return useMutation({
@@ -123,9 +147,13 @@ export function useCreateCategory() {
 
 export function useUpdateCategory() {
   const refresh = useRefresh();
+  const refreshNumbers = useRefreshNumbers();
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: CategoryBody }) => updateCategory(id, body),
-    onSuccess: () => refresh("categories"),
+    onSuccess: (_saved, { body }) => {
+      refresh("categories");
+      if (body.dreGroup !== undefined) void refreshNumbers();
+    },
   });
 }
 
@@ -207,4 +235,73 @@ export function useReloadApprovalPolicies() {
   const client = useQueryClient();
   const companyId = useFinanceSettingsCompanyId();
   return () => client.fetchQuery({ queryKey: financeSettingsKeys.approvals(companyId), queryFn: getApprovalPolicies, staleTime: 0 });
+}
+
+/* R27 DIN-1: fechar o mês */
+
+export function usePeriodLock(enabled = true) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "state"], queryFn: getPeriodLock, enabled });
+}
+
+/** Prévia sempre nova ao abrir o painel ou trocar o mês. */
+export function usePeriodPreview(action: PeriodAction | null, closedThrough: string | null | undefined) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({
+    queryKey: [...financeSettingsKeys.period(companyId), "preview", action, closedThrough],
+    queryFn: () => previewPeriod(action!, closedThrough ?? null),
+    enabled: action !== null && closedThrough !== undefined,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useLateFacts(page: number, pageSize: number) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "late-facts", page, pageSize], queryFn: () => listLateFacts(page, pageSize) });
+}
+
+export function useChangePeriod() {
+  const refreshNumbers = useRefreshNumbers();
+  return useMutation({
+    mutationFn: ({ action, body }: { action: PeriodAction; body: PeriodChange }) => changePeriod(action, body),
+    onSuccess: refreshNumbers,
+  });
+}
+
+/** Notas de devolução canceladas que ainda pesam no financeiro (só para quem aprova). */
+export function useCancelledReturns(enabled: boolean) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "cancelled-returns"], queryFn: getCancelledReturns, enabled, staleTime: 0 });
+}
+
+/** Com ou sem sucesso, a prévia e as pendências são lidas de novo. */
+export function useFixCancelledReturns() {
+  const refreshNumbers = useRefreshNumbers();
+  return useMutation({
+    mutationFn: (previewHash: string) => fixCancelledReturns(previewHash),
+    onSettled: refreshNumbers,
+  });
+}
+
+/** R27 (PEND-146): só procura quando a pessoa pede (`enabled`). */
+export function useUncollectedTaxes(after: string | null, enabled: boolean) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "uncollected-taxes", after], queryFn: () => findUncollectedTaxes(after), enabled, staleTime: 0 });
+}
+
+/** Com ou sem sucesso, a prévia é lida de novo. */
+export function useChargeUncollectedTaxes() {
+  const refreshNumbers = useRefreshNumbers();
+  return useMutation({ mutationFn: chargeUncollectedTaxes, onSettled: refreshNumbers });
+}
+
+export function useResolveLateFact() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return useMutation({
+    mutationFn: ({ id, note }: { id: string; note: string }) => resolveLateFact(id, note),
+    onSuccess: () => client.invalidateQueries({ queryKey: [...financeSettingsKeys.period(companyId), "late-facts"] }),
+  });
 }

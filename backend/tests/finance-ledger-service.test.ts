@@ -9,6 +9,7 @@ import {
   LedgerBankAccountProbe,
   inMemoryFinanceLedgerDeps,
 } from '../api/src/finance/ledger/ledger.service.js';
+import { FinancePeriodService, InMemoryFinancePeriodRepository } from '../api/src/finance/period-lock/index.js';
 import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
 import { FinanceSetupService } from '../api/src/finance/setup/setup.service.js';
 import { apiActor, codeOf, financeLedgerServiceContract, receivable, serviceFixture } from './helpers/finance-ledger-service-contract.js';
@@ -74,6 +75,23 @@ describe('F3-B3: serviço de lançamentos em memória', () => {
     expect(computed.interestCents).toBeGreaterThan(0);
     expect(computed).not.toHaveProperty('computedFineCents');
     expect(await settle({ fineCents: 0, interestCents: 0 })).toMatchObject({ fineCents: 0, interestCents: 0, computedFineCents: 2_400, computedInterestCents: computed.interestCents });
+  });
+
+  it('R27 DIN-1: pagamento de mês fechado entra no dia aberto, e a trilha da baixa guarda também o dia em que ele aconteceu', async () => {
+    const fx = await serviceFixture(harness);
+    const actor = { ...apiActor, lateFacts: 'data_aberta' as const };
+    const pay = async (paidOn: string) => {
+      const view = await harness.run(fx.scope, (tx) => service.createDocument(tx, apiActor, fx.scope, receivable(fx, { installments: [{ dueDate: '2027-04-10', amountCents: 120_000 }] })));
+      await harness.run(fx.scope, (tx) => service.settle(tx, actor, fx.scope, { installmentId: view.installments[0]!.id, paidOn, bankAccountId: fx.accountX, method: 'pix', source: 'manual', idempotencyKey: `baixa-${randomUUID()}` }));
+      return events.filter((event) => event.action === 'finance.settlement.create').at(-1)!.after;
+    };
+    const periods = new FinancePeriodService({ repository: new InMemoryFinancePeriodRepository(ledger, now), transaction: (_scope, work) => work('tx-memoria'), auditTransaction: () => undefined }, now);
+    await periods.change({ scope: fx.scope, actorId: 'gestora', audit: async () => undefined }, 'fechar',
+      { closedThrough: '2027-02-28', previewHash: (await periods.preview(fx.scope, 'fechar', '2027-02-28')).previewHash, reason: 'Mês conferido', idempotencyKey: `fechar-${randomUUID()}` });
+    expect(await pay('2027-02-20')).toMatchObject({ paidOn: '2027-03-12', factDate: '2027-02-20' });
+    const open = await pay('2027-03-05');
+    expect(open).toMatchObject({ paidOn: '2027-03-05' });
+    expect(open).not.toHaveProperty('factDate');
   });
 
   it('pessoa que não é da empresa → FINANCE_REF_NOT_FOUND', async () => {

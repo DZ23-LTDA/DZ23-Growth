@@ -20,6 +20,7 @@ import {
 } from './helpers/fiscal-cancellation-fakes.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, syntheticOriginKind } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
 
@@ -65,7 +66,7 @@ describeWithDatabase('F4-E1: cancelamento no PostgreSQL', () => {
     const composer = fakeComposer();
     const backend = postgresFiscalIssuanceBackend(database);
     const providers = fakeResolver(provider);
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend, origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(), providers, quota: fakeQuota(), clock,
     });
     const service = new FiscalCancellationService({ backend, providers, clock });

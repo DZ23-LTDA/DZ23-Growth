@@ -10,6 +10,7 @@ import {
   deleteCatalogItem,
   duplicateCatalogItem,
   getCatalogItem,
+  getPriceTaxMode,
   listCatalogCategories,
   listCatalogItems,
   searchFiscalCodes,
@@ -42,6 +43,12 @@ export function useCatalogItem(id: string | null | undefined) {
     queryFn: () => getCatalogItem(id ?? ""),
     enabled: Boolean(id),
   });
+}
+
+/** R27-C6: rótulo do campo de preço. */
+export function usePriceWithoutTax(enabled: boolean): boolean {
+  const companyId = useCatalogCompanyId();
+  return useQuery({ queryKey: catalogKeys.priceTaxMode(companyId), queryFn: getPriceTaxMode, enabled, retry: false }).data === "sem";
 }
 
 /** FIX-REV-E: relê o item do servidor (nunca do cache) depois de um 409, para mostrar o que vale agora e usar a versão nova. */

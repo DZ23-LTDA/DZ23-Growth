@@ -40,7 +40,7 @@ describe('F4-M6: impostos da NFGas', () => {
     const item = outcome.items[0]!;
     expect(item.icms).toEqual({ ICMS00: { CST: '00', vBC_cents: 26_260, pICMS_ppm: 170_000, vICMS_cents: taxOf(26_260, 170_000) } });
     const cofins = catalogRate('nacional.cofins.cumulativa.lucro-presumido');
-    expect(item.cofins).toEqual({ CST: '01', vBC_cents: 26_260, pCOFINS_ppm: cofins, vCOFINS_cents: taxOf(26_260, cofins) });
+    expect(item.cofins).toEqual({ CST: '01', vBC_cents: 21_796, pCOFINS_ppm: cofins, vCOFINS_cents: taxOf(21_796, cofins) });
     expect(item.ibsCbs).toMatchObject({ CST: '000', cClassTrib: '000001' });
   });
 

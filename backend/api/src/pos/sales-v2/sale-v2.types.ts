@@ -147,6 +147,7 @@ export type SaleV2ErrorCode =
   | 'POS_DISCOUNT_INVALID'
   | 'POS_DISCOUNT_APPROVAL_REQUIRED'
   | 'POS_TEF_TRANSACTION_REQUIRED'
+  | 'POS_PUBLIC_BUYER'
   | 'POS_IDEMPOTENCY_CONFLICT'
   | 'POS_FINALIZE_IN_PROGRESS'
   | 'POS_PRODUCT_NOT_FOUND'
@@ -174,6 +175,7 @@ const ERRORS: Record<SaleV2ErrorCode, { status: number; message: string }> = {
     status: 422,
     message: 'O pagamento em cartão precisa de uma cobrança aprovada na maquininha, deste turno, com a mesma forma, parcelas e valor. Cobre na maquininha e tente de novo.',
   },
+  POS_PUBLIC_BUYER: { status: 422, message: 'Com a cobrança de CBS e IBS, o DZ23 ainda não vende para órgão público. Confira o tipo de comprador no cadastro do cliente.' },
   POS_IDEMPOTENCY_CONFLICT: { status: 409, message: 'Esta venda já foi enviada com outro conteúdo. Confira a venda gravada; para uma venda nova, comece outro carrinho.' },
   POS_FINALIZE_IN_PROGRESS: { status: 409, message: 'Esta venda já está sendo gravada. Aguarde alguns segundos e confira a lista de vendas.' },
   POS_PRODUCT_NOT_FOUND: { status: 422, message: 'Produto não encontrado no catálogo ou inativo. Atualize a lista de produtos do caixa e tente de novo.' },

@@ -3,6 +3,7 @@
  * montado com repositório e relógio injetados; nada aqui lê o relógio do servidor.
  */
 export * from './tax-rule.types.js';
+export { REFORM_CHARGE_SINCE, reformCharges, reformChargeStart } from './reform-calendar.js';
 export {
   canonicalMatchKey,
   compareSpecificity,
@@ -22,6 +23,8 @@ export { createTaxRuleResolver, selectTaxRule, taxKindLabel, validateQuery } fro
 export { PostgresTaxRuleRepository, recordCompanyTaxRuleVersion, selectTaxRuleCandidates } from './tax-rule.repository.js';
 export type { CompanyTaxRuleWrite, TaxRuleCandidateQuery, TaxRuleRepository } from './tax-rule.repository.js';
 export { InMemoryTaxRuleRepository } from './in-memory-tax-rule.repository.js';
+export { icmsBaseAnswerOf, icmsBaseExceptionOf } from './icms-base-choice.js';
+export type { IcmsBaseChoiceInput } from './icms-base-choice.js';
 export { CompanyTaxRulesService, inMemoryCompanyTaxRulesBackend, postgresCompanyTaxRulesBackend } from './company-tax-rules.service.js';
 export type {
   CompanyTaxRuleAudit,
@@ -29,10 +32,12 @@ export type {
   CompanyTaxRulesList,
   CompanyTaxRulesScope,
   CompanyTaxRuleView,
+  IcmsBaseChoiceView,
   InMemoryCompanyTaxRulesBackend,
 } from './company-tax-rules.service.js';
 export {
   applyNationalTaxRules,
+  CATALOG_LOAD_LOCK,
   DEFAULT_TAX_RULE_FILES,
   defaultOriginalsDirectory,
   NATIONAL_TAX_RULES_FORMAT,

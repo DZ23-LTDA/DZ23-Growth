@@ -1,3 +1,4 @@
+import type { CommissionTaxBase, SaleTaxSplit } from '../../../shared/src/price-tax.js';
 import type { CommissionBase } from '../pricing/index.js';
 
 /**
@@ -25,6 +26,9 @@ export const COMMISSION_PAGE_SIZE_MAX = 200;
 
 export type CommissionScope = { tenantId: string; companyId: string };
 
+/** R27 (D3): a base que a empresa escolheu e a separação gravada do preço da venda (`null`: venda sem ela). */
+export type CommissionSaleTaxes = { base: CommissionTaxBase; split: SaleTaxSplit | null };
+
 /** Entrada a gravar (o motor calcula; o banco dá id e datas). */
 export interface CommissionEntryDraft {
   saleId: string;
@@ -42,6 +46,8 @@ export interface CommissionEntryDraft {
   ownerId: string;
   /** Só no estorno: a comissão estornada. */
   reversedEntryId: string | null;
+  /** R27 (D3): dito só quando a base saiu do valor sem CBS e IBS; ausente = o preço combinado. */
+  taxBase?: Exclude<CommissionTaxBase, 'combinado'>;
 }
 
 export interface CommissionEntry extends CommissionEntryDraft {

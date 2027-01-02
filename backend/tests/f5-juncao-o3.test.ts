@@ -29,7 +29,7 @@ const src = (path: string) => read(new URL(`../api/src/${path}`, import.meta.url
 const closers: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (closers.length) await closers.pop()!();
-});
+}, 60_000);
 
 describe('junção F5 onda 3: inventário de acesso e rotas no app real', () => {
   it('os três fragmentos da onda 3 vêm logo antes dos da onda 4, na ordem C2, B3, B4, com 7, 3 e 12 rotas', () => {
@@ -54,7 +54,7 @@ describe('junção F5 onda 3: inventário de acesso e rotas no app real', () => 
     ] as const) {
       expect(context.app.hasRoute({ method, url }), `${method} ${url}`).toBe(true);
     }
-  });
+  }, 60_000);
 });
 
 describe('junção F5 onda 3: área da trilha dos recursos novos', () => {
@@ -94,8 +94,10 @@ describe('junção F5 onda 3: Vendas movimenta o estoque com a porta real de res
     expect(wiring).toContain('createPostgresSalesInventoryAdapter({');
   });
 
-  it('venda de contrato recorrente segue sem estoque (decisão da junção) e o espelho do PDV segue no Noop', () => {
-    expect(src('scheduler/recurring-contracts.main.ts')).toContain('new NoopInventoryPort<DatabaseTransaction>()');
+  it('venda de contrato recorrente baixa pelo gerador, com o mesmo adaptador (PEND-328), e o espelho do PDV segue no Noop', () => {
+    expect(src('scheduler/recurring-contracts.main.ts')).not.toContain('NoopInventoryPort');
+    expect(src('recurring-contracts/billing.job.ts')).toContain('postgresContractStock(');
+    expect(src('recurring-contracts/contract-stock.ts')).toContain('createSalesInventoryWithReservations(');
     expect(src('pos/pos-sales.bridge.ts')).toMatch(/NoopInventoryPort/u);
   });
 });

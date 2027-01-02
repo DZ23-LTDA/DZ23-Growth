@@ -195,6 +195,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
             {detail.settlements.map((settlement) => {
               const isReversal = settlement.kind === "estorno";
               const wasReversed = reversed.has(settlement.id);
+              const original = isReversal ? detail.settlements.find((item) => item.id === settlement.reversalOf) : undefined;
               const installment = detail.installments.find((item) => item.id === settlement.installmentId);
               return (
                 <li key={settlement.id} className="space-y-1 rounded-md border border-border p-3 text-sm">
@@ -205,6 +206,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
                     </p>
                     {wasReversed ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium">Desfeito</span> : null}
                   </div>
+                  {original ? <p className="text-xs text-muted-foreground">{`Desfaz o pagamento de ${dateBr(original.paidOn)}.`}</p> : null}
                   <p className="text-xs text-muted-foreground">
                     {`${PAYMENT_METHOD_LABELS[settlement.method]} · ${accountName(settlement.bankAccountId)} · por ${names.nameOf({ actorId: settlement.createdBy, actorKind: "user" })} em ${formatAuditDateTime(settlement.createdAt, companyZone)}`}
                   </p>

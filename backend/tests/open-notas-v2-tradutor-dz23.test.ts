@@ -155,14 +155,14 @@ describe('dz23-documento-fiscal/1 → open_notas_br v2: NF-e (55)', () => {
     expect(error).toMatchObject({ reason: 'FISCAL_TRANSLATION_UNSUPPORTED', field: 'contingencia', code: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', mayHaveReachedProvider: false });
   });
 
-  it('pagamento parcelado de venda mista: as parcelas são rateadas até o valor da NF-e (maior resto), a prazo = indPag 1', () => {
+  it('pagamento parcelado: as parcelas que somam a nota passam como vieram (quem rateia a venda mista é a origem), a prazo = indPag 1', () => {
     const doc = dz23Documento({ pagamentos: [
-      { forma: 'boleto', valorCents: 100_000, vencimento: '2027-01-10' }, { forma: 'boleto', valorCents: 100_001, vencimento: '2027-02-10' },
+      { forma: 'boleto', valorCents: 58_099, vencimento: '2027-01-10' }, { forma: 'boleto', valorCents: 58_101, vencimento: '2027-02-10' },
     ] });
     const detPag = envelope(doc, 'nfe').documento.pag.detPag as Json[];
     expect(detPag.map((item) => item.tPag)).toEqual(['15', '15']);
     expect(detPag.map((item) => item.indPag)).toEqual(['1', '1']);
-    expect(detPag.reduce((sum, item) => sum + item.vPag_cents, 0)).toBe(116_200);
+    expect(detPag.map((item) => item.vPag_cents)).toEqual([58_099, 58_101]);
   });
 
   it('dado obrigatório faltando: erro tipado com o campo e a próxima ação, nada é montado', () => {
@@ -261,7 +261,7 @@ describe('dz23-documento-fiscal/1 → open_notas_br v2: NFS-e Nacional e municip
           tribMun: { tribISSQN: '1', tpRetISSQN: '1', pAliq_ppm: 20_000 },
           tribFed: { piscofins: { CST: '01', vBCPisCofins_cents: 150_000, pAliqPis_ppm: 6_500, pAliqCofins_ppm: 30_000, vPis_cents: taxOf(150_000, 6_500),
             vCofins_cents: taxOf(150_000, 30_000), tpRetPisCofins: '0' } },
-          totTrib: { indTotTrib: '0' },
+          // Sem tabela de tributos aproximados, o não optante não leva `totTrib` (E0713 recusa o indTotTrib).
         },
       },
     });
@@ -288,7 +288,7 @@ describe('dz23-documento-fiscal/1 → open_notas_br v2: NFS-e Nacional e municip
     const line = (tipo: string, valorCents: number) => ({ tipo, cst: null, baseCents: 150_000, aliquotaPpm: 1, valorCents, informativo: false, retido: true, regra: `${tipo}@v1` });
     doc.itens[0].impostos.push(line('pis_retido', 975), line('cofins_retido', 4_500), line('csll', 1_500), line('irrf', 2_250), line('inss', 16_500));
     const tribFed = envelope(doc, 'nfse_nacional').documento.valores.trib.tribFed;
-    expect(tribFed).toMatchObject({ piscofins: { tpRetPisCofins: '3' }, vRetCSLL_cents: 1_500, vRetIRRF_cents: 2_250, vRetCP_cents: 16_500 });
+    expect(tribFed).toMatchObject({ piscofins: { tpRetPisCofins: '3' }, vRetCSLL_cents: 6_975, vRetIRRF_cents: 2_250, vRetCP_cents: 16_500 });
   });
 
   it('Simples Nacional: opSimpNac 3 e regime de apuração 1; ISS só destacado (sem retenção) vai sem alíquota', () => {

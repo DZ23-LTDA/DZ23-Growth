@@ -18,7 +18,7 @@ import { NFE_XML_ROOTS, parseFiscalXmlTree } from '../../archive/xml-inspector.j
 import { FiscalReturnError } from './return.types.js';
 
 import type { FiscalXmlNode, FiscalXmlTree } from '../../archive/xml-inspector.js';
-import type { ReturnIdentity, ReturnOriginal, ReturnOriginalItem } from './return.types.js';
+import type { OriginalReform, ReturnIdentity, ReturnOriginal, ReturnOriginalItem } from './return.types.js';
 
 function unreadable(detail: string): FiscalReturnError {
   return new FiscalReturnError('FISCAL_RETURN_SOURCE_UNAVAILABLE', `O XML da nota recebida não serve para a devolução: ${detail}. Confira com o fornecedor.`);
@@ -58,6 +58,94 @@ function unitCents(vUnCom: string | null, vProdCents: number, qty: string): numb
 
 function digitsOrNull(value: string | null, length: number): string | null {
   return value !== null && new RegExp(`^\\d{${length}}$`, 'u').test(value) ? value : null;
+}
+
+/** Número decimal do XML (até `scale` casas significativas) em inteiro × 10^scale; fora do formato → `null`. */
+function scaled(value: string | null, scale: number): number | null {
+  const match = value === null ? null : /^(\d{1,13})(?:\.(\d{1,10}))?$/u.exec(value);
+  if (!match || /[1-9]/u.test((match[2] ?? '').slice(scale))) return null;
+  return Number(match[1]) * 10 ** scale + Number((match[2] ?? '').slice(0, scale).padEnd(scale, '0'));
+}
+
+/**
+ * R27-JAN: CBS e IBS do item como o fornecedor emitiu (NT 2025.002: `gIBSCBS` com vBC, gIBSUF, gIBSMun e gCBS; `gRed` com pRedAliq e
+ * pAliqEfet). Falta campo, ou há diferimento, devolução de tributo ou monofasia, que o DZ23 não copia: `null`, e a devolução é recusada na
+ * conta, nunca aqui (até a virada ela não usa isto). Fornecedor do Simples ou MEI sem o grupo: original sem CBS e IBS, `lines` vazia.
+ */
+function reformOfXml(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined, crt: string | null): OriginalReform | null {
+  const group = tree.child(imposto, 'IBSCBS');
+  const cclasstrib = digitsOrNull(tree.childText(group, 'cClassTrib'), 6);
+  const values = tree.child(group, 'gIBSCBS');
+  if (!values) {
+    const special = group ? tree.children(group).some((node) => node.name !== 'CST' && node.name !== 'cClassTrib') : false;
+    return (crt === '1' || crt === '4') && !special ? { cclasstrib, baseCents: 0, valueCents: null, lines: [] } : null;
+  }
+  const baseCents = scaled(tree.childText(values, 'vBC'), 2);
+  if (cclasstrib === null || tree.childText(group, 'CST') !== cclasstrib.slice(0, 3) || baseCents === null) return null;
+  const allowed = new Set(['vBC', 'gIBSUF', 'gIBSMun', 'vIBS', 'gCBS']);
+  if (tree.children(values).some((node) => !allowed.has(node.name)) || tree.children(group!).some((node) => !['CST', 'cClassTrib', 'gIBSCBS'].includes(node.name))) return null;
+  const lines: OriginalReform['lines'] = [];
+  for (const [taxKind, name, tag] of [['cbs', 'gCBS', 'CBS'], ['ibs_uf', 'gIBSUF', 'IBSUF'], ['ibs_mun', 'gIBSMun', 'IBSMun']] as const) {
+    const node = tree.child(values, name);
+    // Percentual com 4 casas (ex.: 0.9000 %) → ppm.
+    const nominal = scaled(tree.childText(node, `p${tag}`), 4);
+    const amountCents = scaled(tree.childText(node, `v${tag}`), 2);
+    if (!node || nominal === null || amountCents === null || tree.children(node).some((child) => ![`p${tag}`, `v${tag}`, 'gRed'].includes(child.name))) return null;
+    const reduced = tree.child(node, 'gRed');
+    if (!reduced) {
+      lines.push({ taxKind, ratePpm: nominal, amountCents });
+      continue;
+    }
+    const rateReductionPpm = scaled(tree.childText(reduced, 'pRedAliq'), 4);
+    const ratePpm = scaled(tree.childText(reduced, 'pAliqEfet'), 4);
+    if (rateReductionPpm === null || ratePpm === null) return null;
+    lines.push({ taxKind, ratePpm, nominalRatePpm: nominal, rateReductionPpm, amountCents });
+  }
+  // O valor do fornecedor tem de fechar com a base e a alíquota dele (1 centavo): senão não há o que copiar com segurança.
+  if (lines.some((line) => !closes(baseCents, line.ratePpm, line.amountCents))) return null;
+  return { cclasstrib, baseCents, valueCents: null, lines };
+}
+
+/** Grupo do ICMS → campos que o DZ23 entende (MOC 7.0, Anexo I, N02 a N10h). Grupo ou campo fora daqui: `null`, e a devolução não inventa. */
+const ST_FIELDS = ['modBCST', 'pMVAST', 'pRedBCST', 'vBCST', 'pICMSST', 'vICMSST', 'vBCFCPST', 'pFCPST', 'vFCPST'];
+const OWN_FIELDS = ['orig', 'CST', 'modBC', 'vBC', 'pICMS', 'vICMS', 'vBCFCP', 'pFCP', 'vFCP'];
+const OWN_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  ICMS00: OWN_FIELDS, ICMS10: [...OWN_FIELDS, ...ST_FIELDS], ICMS20: [...OWN_FIELDS, 'pRedBC'], ICMS70: [...OWN_FIELDS, 'pRedBC', ...ST_FIELDS],
+};
+/** Sem ICMS próprio destacado: isenta, não tributada, suspensa (sem desoneração), ST de antes e Simples sem crédito. */
+const NO_OWN_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  ICMS40: ['orig', 'CST'], ICMS60: ['orig', 'CST', 'vBCSTRet', 'pST', 'vICMSSubstituto', 'vICMSSTRet', 'vBCFCPSTRet', 'pFCPSTRet', 'vFCPSTRet', 'pRedBCEfet', 'vBCEfet', 'pICMSEfet', 'vICMSEfet'],
+  ICMSSN102: ['orig', 'CSOSN'], ICMSSN202: ['orig', 'CSOSN', ...ST_FIELDS],
+  ICMSSN500: ['orig', 'CSOSN', 'vBCSTRet', 'pST', 'vICMSSubstituto', 'vICMSSTRet', 'vBCFCPSTRet', 'pFCPSTRet', 'vFCPSTRet', 'pRedBCEfet', 'vBCEfet', 'pICMSEfet', 'vICMSEfet'],
+};
+
+/** Valor a no máximo 1 centavo de base × alíquota: o que o fornecedor informou fecha sozinho. */
+const closes = (baseCents: number, ratePpm: number, amountCents: number) => Math.abs(amountCents * 1_000_000 - baseCents * ratePpm) <= 1_000_000;
+
+/** FIX-R27-JAN (R-27-34): ICMS próprio e fundo de pobreza do item como o fornecedor destacou. PIS e COFINS da compra não são copiados. */
+function icmsOfXml(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined): NonNullable<ReturnOriginalItem['taxes']> | null {
+  const icms = tree.child(imposto, 'ICMS');
+  const groups = icms ? tree.children(icms) : [];
+  const group = groups[0];
+  if (groups.length !== 1 || !group) return null;
+  const fields = OWN_GROUPS[group.name] ?? NO_OWN_GROUPS[group.name];
+  if (!fields || tree.children(group).some((node) => !fields.includes(node.name))) return null;
+  if (!OWN_GROUPS[group.name]) return { pisCofins: false, lines: [] };
+  const read = (name: string, scale: number) => scaled(tree.childText(group, name), scale);
+  const [baseCents, ratePpm, amountCents] = [read('vBC', 2), read('pICMS', 4), read('vICMS', 2)];
+  if (baseCents === null || ratePpm === null || amountCents === null || ratePpm > 1_000_000 || !closes(baseCents, ratePpm, amountCents)) return null;
+  const reduced = OWN_GROUPS[group.name]!.includes('pRedBC');
+  const baseReductionPpm = reduced ? read('pRedBC', 4) : null;
+  if (reduced && (baseReductionPpm === null || baseReductionPpm <= 0 || baseReductionPpm > 1_000_000)) return null;
+  const lines: NonNullable<ReturnOriginalItem['taxes']>['lines'] = [{ taxKind: 'icms', baseCents, ratePpm, amountCents, informative: false,
+    ...(baseReductionPpm === null ? {} : { detail: { baseReductionPpm } }) }];
+  if (tree.child(group, 'pFCP')) {
+    // No CST 00 o leiaute não repete a base do fundo: é a do ICMS.
+    const [fcpBase, fcpRate, fcpAmount] = [tree.child(group, 'vBCFCP') ? read('vBCFCP', 2) : baseCents, read('pFCP', 4), read('vFCP', 2)];
+    if (fcpBase === null || fcpRate === null || fcpAmount === null || fcpRate > 1_000_000 || !closes(fcpBase, fcpRate, fcpAmount)) return null;
+    lines.push({ taxKind: 'fcp', baseCents: fcpBase, ratePpm: fcpRate, amountCents: fcpAmount, informative: false });
+  }
+  return { pisCofins: false, lines };
 }
 
 /**
@@ -119,6 +207,8 @@ export function receivedOriginalFromXml(body: Uint8Array, input: {
       unitCents: unitCents(text(prod, 'vUnCom'), gross, qty),
       discountCents: cents(text(prod, 'vDesc'), `vDesc do item ${itemId}`, false),
       grossCents: gross,
+      ibsCbs: reformOfXml(tree, imposto, text(emit, 'CRT')),
+      taxes: icmsOfXml(tree, imposto),
     };
   });
   if (items.length === 0) throw unreadable('a nota não tem itens');

@@ -228,9 +228,22 @@ clientes disso antes de abrir ao público:
 | link de documento e de orçamento | cancelados | enviar outro |
 | avisos no navegador | desligados | ligar de novo |
 
-Ninguém fica sem entrar. Sem senha, a pessoa cria uma pelo link "Esqueci a senha". Sem o
-aplicativo autenticador, inclusive quem trocou de aparelho depois da cópia, pede a
-liberação na tela de entrada, e a Administração Master confere quem é.
+Quem recebe e-mail na caixa da conta sempre volta a entrar. Sem senha, a pessoa cria uma pelo
+link "Esqueci a senha". Sem o aplicativo autenticador, inclusive quem trocou de aparelho
+depois da cópia, pede a liberação na tela de entrada, e a Administração Master confere quem é.
+
+**Dono único que perdeu a caixa de e-mail.** Se a senha dele caiu e o Google foi recusado, só o
+link enviado à caixa devolve o acesso, e hoje o sistema não tem caminho seguro para trocar o
+e-mail da conta: não há tela nem comando. O que fazer:
+
+1. Confira por telefone ou vídeo se a pessoa é mesmo o dono.
+2. Peça a ela que recupere a caixa com quem a fornece. Se o endereço é do domínio da empresa,
+   quem administra o domínio pode criar a mesma caixa de novo.
+3. Com a caixa de volta, a pessoa usa "Esqueci a senha".
+
+Se a caixa não tem volta, a pessoa fica sem entrar. Registre o caso e avise a dona do projeto:
+falta uma função no sistema. Não troque o e-mail direto no banco, não marque o e-mail como
+provado e não use `--manter` para contornar. Os dados da empresa continuam guardados.
 
 Ninguém libera a si mesmo. Se quem trocou o aplicativo é a única pessoa da Administração
 Master, quem opera o servidor confere com ela, por telefone ou vídeo, e roda
@@ -242,6 +255,10 @@ Dono, administrador e Administração Master que ligaram o aplicativo depois da 
 nesse mesmo comando com `aguardaProvaDoEmail`. Fale com cada um antes de abrir ao público e
 registre a decisão. Nem `--manter` nem `--encerrar` dispensam o link do e-mail; quando a
 pessoa o usa, a conta sai sozinha dos pendentes.
+
+A prova do e-mail antes do Google vale só para estes três papéis: dono, administrador e
+Administração Master. As outras pessoas, mesmo com perfil de dinheiro ou contratos, voltam
+pelo Google sem ela, com o prazo normal para ativar a proteção.
 
 **Todas as senhas caem**, e não só as trocadas, quando o registro não prova o que mudou:
 não há registro, ele para mais de uma hora antes da parada, ou a cópia é de antes de o

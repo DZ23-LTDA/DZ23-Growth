@@ -18,6 +18,7 @@ vi.mock("@/services/hooks", () => ({
   useTasks: () => ({ data: [{ id: "t1", title: "Ligar para o fornecedor", owner: "Ana", priority: "Média", status: "Pendente" }], isLoading: false }),
   useUpdateTask: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
   useDeleteTask: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useAnswerHandCharge: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useTaskBulkActions: () => ({ mutateAsync: vi.fn() }),
 }));
 

@@ -75,6 +75,20 @@ describe("Página pública do orçamento (F2-G9)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("R27: o cliente vê os impostos por fora separados do preço", async () => {
+    const base = view();
+    await renderLoaded(view({ quote: { ...base.quote, totals: { ...base.quote.totals, taxesOnTopCents: 10_629, totalCents: 134_085 } } }));
+    expect(screen.getByText("Impostos por fora").nextElementSibling).toHaveTextContent("R$ 106,29");
+    expect(screen.getAllByText("R$ 1.340,85").length).toBeGreaterThan(0);
+  });
+
+  it("R-R27-B6-04: o cliente vê o ajuste de centavo com o nome certo", async () => {
+    const base = view();
+    await renderLoaded(view({ quote: { ...base.quote, totals: { ...base.quote.totals, taxesOnTopCents: -1, totalCents: 123_455 } } }));
+    expect(screen.getByText("Ajuste de centavo da nota").nextElementSibling).toHaveTextContent(/-R\$\s0,01/u);
+    expect(screen.queryByText("Impostos por fora")).toBeNull();
+  });
+
   it("só fala com a rota pública do orçamento: nada de /api/auth/me nem outra rota", async () => {
     await renderLoaded();
     expect(calledUrls()).toHaveLength(1);

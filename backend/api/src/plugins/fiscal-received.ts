@@ -189,7 +189,7 @@ const schemas = {
   },
   capture: {
     tags, security, summary: 'Captura agora as notas recebidas do estabelecimento',
-    description: 'Corpo { establishmentId }. Busca pelo cursor do estabelecimento no emissor fiscal (open_notas_br), grava sem duplicar e guarda o XML completo '
+    description: 'Corpo { establishmentId }. Busca pelo cursor do estabelecimento no emissor fiscal, grava sem duplicar e guarda o XML completo '
       + 'disponível. Respeita o intervalo mínimo da fonte (429 com Retry-After). Nunca manifesta. Exige notas recebidas: editar.',
     response: {
       ...common,

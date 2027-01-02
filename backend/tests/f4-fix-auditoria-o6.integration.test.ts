@@ -12,6 +12,7 @@ import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/c
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeResolver, outcome, syntheticRequestVault } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
 
@@ -73,7 +74,7 @@ describeWithDatabase('FIX-CODEX-O6: obrigação de devolver a cota e reserva em 
        VALUES ($1, $2, true, 'Estabelecimento SINTETICO', '12345678000195', 'America/Sao_Paulo', 'teste:fix-o6') RETURNING id::text AS id`,
       [tenantId, companyId]);
     establishmentId = row.rows[0]!.id;
-    issuance = new FiscalIssuanceService({
+    issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
       providers: fakeResolver(provider), quota, clock, requestVault: syntheticRequestVault(),
     });

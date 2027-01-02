@@ -14,13 +14,15 @@
  *
  * Situação incerta: sai só por reconsulta. "Existe" → o estado do emissor, sem reenviar. "Não existe" pela MESMA conexão
  * do envio (A-02, FIX-DS-D) → `erro_envio`; a reemissão dessa nota usa a MESMA referência e o MESMO corpo da primeira
- * transmissão (o emissor deduplica; ONB-021: "reenvio com a mesma referência depois de a autoridade dizer que não
+ * transmissão (fora a hora da NFC-e, `resendBody`; o emissor deduplica; ONB-021: "reenvio com a mesma referência depois de a autoridade dizer que não
  * recebeu"), nunca referência nova sem consulta. Vale para:
  *   - `nao_localizada`: o emissor respondeu 404 "documento não encontrado" (não tem nada com a referência);
  *   - `reenvio_mesma_referencia`: o open_notas_br disse que a autoridade não recebeu e pediu o reenvio com a mesma referência.
  * Qualquer outro `erro_envio` (validação, certificado, recusa antes de enviar) segue a tentativa nova com referência nova.
  */
-import type { CanonicalFiscalStatus, ProviderOutcome } from '../providers/fiscal-provider.port.js';
+import { dhEmiAtSameOffset } from '../dh-emi.js';
+
+import type { CanonicalFiscalStatus, DocumentKind, ProviderOutcome } from '../providers/fiscal-provider.port.js';
 import type { FiscalDocumentEventResult } from '../issuance/fiscal-document.types.js';
 
 export const CONTINGENCY_MODES = ['svc', 'epec', 'offline'] as const;
@@ -133,6 +135,33 @@ export function keepsProviderRequest(row: {
   status: CanonicalFiscalStatus; providerStatus: string; providerResponse?: Readonly<Record<string, unknown>> | null;
 }): boolean {
   return RESEND_PENDING.includes(row.status) || sameReferenceResendReason(row) !== null;
+}
+
+/**
+ * A SEFAZ recusa a NFC-e de emissão normal que chega mais de 5 minutos depois do `dhEmi` (NT 2026.002 v1.11, B09-40, rejeição 704). O corpo
+ * guardado vai igual até 4 minutos; depois disso, só a hora muda.
+ */
+const RETAIL_ISSUE_HOUR_MAX_AGE_MS = 4 * 60_000;
+
+/** O dia de emissão escrito no corpo guardado (AAAA-MM-DD, no fuso da nota); `null` = o corpo não o traz. */
+export function issueDayInBody(document: Readonly<Record<string, unknown>> | null): string | null {
+  const issuedAt = record(document?.identificacao)?.dhEmi;
+  return typeof issuedAt === 'string' && Number.isFinite(Date.parse(issuedAt)) ? issuedAt.slice(0, 10) : null;
+}
+
+/**
+ * Corpo do reenvio com a mesma referência. A referência não muda, então o emissor que já tiver a primeira transmissão recusa esta, e o
+ * serviço consulta em vez de emitir outra.
+ *
+ * O cupom emitido antes de `startsOn` (início da Reforma) guarda a hora dele: com a data nova, o conteúdo de um regime sairia com a data do outro.
+ */
+export function resendBody(type: DocumentKind, document: Readonly<Record<string, unknown>>, now: Date, startsOn: string): Readonly<Record<string, unknown>> {
+  const identification = record(document.identificacao);
+  const issuedAt = identification?.dhEmi;
+  if (type !== 'nfce' || typeof issuedAt !== 'string' || now.getTime() - Date.parse(issuedAt) <= RETAIL_ISSUE_HOUR_MAX_AGE_MS) return document;
+  const dhEmi = dhEmiAtSameOffset(issuedAt, now);
+  if (issuedAt.slice(0, 10) < startsOn && dhEmi.slice(0, 10) >= startsOn) return document;
+  return { ...document, identificacao: { ...identification, dhEmi } };
 }
 
 export function sameReferenceResendMessage(reason: SameReferenceResendReason): string {

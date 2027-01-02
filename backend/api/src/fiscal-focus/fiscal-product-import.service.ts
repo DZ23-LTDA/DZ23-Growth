@@ -1,4 +1,4 @@
-import { NO_REFORM_TAXES, outsideTaxesCents, usesReformCost } from '../../../shared/src/acquisition-reform.js';
+import { NO_REFORM_TAXES, outsideTaxesCents } from '../../../shared/src/acquisition-reform.js';
 import { InventoryMathError, parseQuantityMachine } from '../../../shared/src/quantity.js';
 import { xmlItemCosts } from '../purchases/xml-entry/xml-entry-lines.js';
 import { PurchaseXmlError } from '../purchases/xml-entry/xml-entry.errors.js';
@@ -11,6 +11,7 @@ import type {
   FiscalProductImportResult,
   FiscalReceivedInvoiceClient,
 } from './fiscal-product-import.types.js';
+import { reformCharges } from '../fiscal/tax-rules/index.js';
 import type { FiscalActorContext, FiscalProviderCredential } from './fiscal-focus.types.js';
 
 /** F5-L1 (R-F5-01, ADR-0007 P-06): o que a resposta da importação diz sobre o estoque (nada entra por aqui). */
@@ -69,7 +70,7 @@ export interface FiscalImportedStockInfo {
    * `allocatePurchaseCosts`): vProd − vDesc + frete + seguro + outras + IPI + ST, com a parte do cabeçalho (o que o total da
    * nota tem a mais que a soma dos itens). Algum valor fora do formato, total que não fecha com os itens ou rateio impossível
    * → null em TODA a nota (entra 0 com custo desconhecido, ADR-0007 §2.6; nunca o vProd bruto).
-   * FIX-CUSTO-2027: na nota emitida de 01/01/2027 em diante soma CBS, IBS, monofásico e Imposto Seletivo, que vêm por fora. A importação
+   * FIX-CUSTO-2027: na nota emitida desde o início da cobrança da CBS soma CBS, IBS, monofásico e Imposto Seletivo, que vêm por fora. A importação
    * não conhece o regime da empresa, então não presume crédito (o número é só informativo; a entrada em Compras usa o perfil fiscal).
    */
   costCents: number | null;
@@ -90,7 +91,7 @@ export function parseReceivedInvoiceProducts(payload: Record<string, unknown>): 
   // FIX-F5-O4b (B2): item descartado (sem código, nome, quantidade ou preço) leva os valores dele junto: o frete, o seguro, as
   // outras despesas e o desconto que estão no total virariam "cabeçalho" e iriam para os outros itens. Algum item descartado →
   // custo desconhecido na nota TODA (entra 0, ADR-0007 §2.6), como valor fora do formato.
-  const costs = normalized.length === candidates.length ? noteCosts(normalized.map((entry) => entry.money), totals, issuedOn !== null && usesReformCost(issuedOn)) : null;
+  const costs = normalized.length === candidates.length ? noteCosts(normalized.map((entry) => entry.money), totals, issuedOn !== null && reformCharges(issuedOn)) : null;
   const products = normalized.map(({ product }) => ({ ...product, stock: { ...product.stock, costCents: costs?.get(product.stock.itemNumber) ?? null } }));
   const consolidated = new Map<string, FiscalImportedStockProduct>();
   for (const product of products) {

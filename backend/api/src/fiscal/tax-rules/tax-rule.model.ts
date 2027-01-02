@@ -7,6 +7,7 @@ import { assertMvaPpm, assertRatePpm, FiscalMathError } from '../../../../shared
 import { UFS } from '../../../../shared/src/state-registration.js';
 import {
   CATALOG_SCOPE_KINDS,
+  ENDED_TAX_TAG,
   RECIPIENT_ICMS_TAXPAYER,
   TAX_DOCUMENT_TYPES,
   TAX_KINDS,
@@ -276,6 +277,19 @@ export function normalizeRuleContent(raw: unknown, options: { catalog: boolean }
   return { taxKind: rule.taxKind, scope, match, ratePpm, baseReductionPpm, mvaPpm, cst, csosn, cstIbsCbs, validFrom: rule.validFrom,
     validTo, source, scenarios: [...(scenarios as string[])], notes };
 }
+
+/** Regra do catálogo que diz que o tributo acabou. */
+export const isEndedTaxRule = (rule: Pick<TaxRule, 'scope' | 'ratePpm' | 'scenarios'>): boolean =>
+  rule.ratePpm === null && rule.scenarios.includes(ENDED_TAX_TAG) && (CATALOG_SCOPE_KINDS as readonly string[]).includes(rule.scope.kind);
+
+/** A regra que extingue o tributo dentro da vigência do conteúdo, entre as regras correntes do catálogo (`null`: não há). */
+export function endedTaxWithin(content: Pick<TaxRuleContent, 'taxKind' | 'validFrom' | 'validTo'>, catalog: readonly TaxRule[]): TaxRule | null {
+  return catalog.find((rule) => rule.taxKind === content.taxKind && isEndedTaxRule(rule)
+    && (content.validTo === null || rule.validFrom < content.validTo) && (rule.validTo === null || content.validFrom < rule.validTo)) ?? null;
+}
+
+/** Data de calendário como a pessoa lê (DD/MM/AAAA). */
+export const brDate = (iso: string): string => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 
 /** Mesmo conteúdo (para o loader saber se precisa de versão nova). */
 export function sameRuleContent(a: TaxRuleContent, b: TaxRuleContent): boolean {

@@ -26,7 +26,7 @@ export function UnknownSecondFactor({ proof, label = "Não fui eu que liguei est
     return (
       <p role="status" className="text-sm text-muted-foreground">
         Pedido registrado. O dono da empresa ou a administração do DZ23 vai conferir se a conta é sua antes de retirar a verificação. Até lá, a
-        entrada continua pedindo o código. O pedido vale 7 dias e deixa de valer se você entrar com o código. Se for
+        entrada continua pedindo o código. O pedido deixa de valer se você entrar com o código; se passarem 7 dias sem resposta, peça de novo. Se for
         aceito, a senha atual cai e você volta criando outra pelo link do e-mail ou entrando com o Google.
       </p>
     );

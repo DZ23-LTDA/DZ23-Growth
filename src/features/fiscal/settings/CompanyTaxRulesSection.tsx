@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAccess } from "@/features/access/useAccess";
 
+import { formatFiscalCode } from "../../../../backend/shared/src/fiscal-codes";
 import { fiscalErrorInfo } from "../api";
 import { dateBr } from "../format";
 import { ppmToPercent } from "../reforma/format";
@@ -69,10 +70,13 @@ function scopeLabel(scope: CompanyTaxRule["scope"]): string {
   }
 }
 
-function matchText(match: CompanyTaxRule["match"]): string {
-  return Object.entries(match)
-    .filter(([, value]) => value !== undefined && value !== "")
-    .map(([key, value]) => `${MATCH_LABEL[key] ?? key}: ${typeof value === "boolean" ? (value ? "sim" : "não") : String(value)}`)
+/** PEND-257: critério reservado da escolha por estado sobre a base do ICMS (a explicação do servidor já diz o que é). */
+const isIcmsBaseChoice = (rule: CompanyTaxRule): boolean => rule.match.operationId === "base-do-icms:cbs-ibs";
+
+function matchText(rule: CompanyTaxRule): string {
+  return Object.entries(rule.match)
+    .filter(([key, value]) => value !== undefined && value !== "" && !(key === "operationId" && isIcmsBaseChoice(rule)))
+    .map(([key, value]) => `${MATCH_LABEL[key] ?? key}: ${typeof value === "boolean" ? (value ? "sim" : "não") : key === "lc116" ? formatFiscalCode("lc116", String(value)) : String(value)}`)
     .join(" · ");
 }
 
@@ -153,7 +157,7 @@ function ExplanationFromMembers({ rule }: { rule: CompanyTaxRule }) {
 }
 
 function RuleItem({ rule, onValidate }: { rule: CompanyTaxRule; onValidate: (() => void) | null }) {
-  const criteria = matchText(rule.match);
+  const criteria = matchText(rule);
   const serverName = rule.validatedByName?.trim() || null;
   const label = taxLabel(rule);
   return (
@@ -171,7 +175,7 @@ function RuleItem({ rule, onValidate }: { rule: CompanyTaxRule; onValidate: (() 
         {rule.ratePpm !== null ? ` · Alíquota ${ppmToPercent(rule.ratePpm)}` : ""}
       </p>
       {criteria ? <p className="text-muted-foreground">{criteria}</p> : null}
-      {rule.source.validatedBy ? <p>Validada por <ActorLabel name={serverName} id={rule.source.validatedBy} /></p> : null}
+      {rule.source.validatedBy ? <p>{isIcmsBaseChoice(rule) ? "Registrada" : "Validada"} por <ActorLabel name={serverName} id={rule.source.validatedBy} /></p> : null}
       <div className="flex flex-wrap items-center gap-3">
         {isWebLink(rule.source.url) ? (
           <a href={rule.source.url} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline-offset-2 hover:underline">

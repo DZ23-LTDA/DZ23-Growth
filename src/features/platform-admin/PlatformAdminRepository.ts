@@ -31,6 +31,7 @@ import type {
   PlatformSecondFactorResolution,
   PlatformSettings,
   PlatformTenant,
+  PlatformUnknownRefunds,
   PlatformUnreleasedPayments,
   PlatformUser,
   PlatformWebhook,
@@ -59,6 +60,8 @@ export interface PlatformAdminRepository {
   listWebhooks(): Promise<PlatformWebhook[]>;
   retryWebhook(id: string): Promise<{ ok: boolean; reason?: string }>;
   listUnreleasedPayments(page: number): Promise<PlatformUnreleasedPayments>;
+  listUnknownRefunds(): Promise<PlatformUnknownRefunds>;
+  closeUnknownRefund(id: string, reason: string): Promise<{ id: string }>;
   closeUnreleasedPayment(id: string, closure: PlatformPaymentClosure): Promise<{ id: string; outcome: PlatformPaymentClosure["outcome"] }>;
   listServices(): Promise<PlatformServiceHealth[]>;
   getSystemHealth(): Promise<PlatformSystemHealth>;
@@ -125,6 +128,8 @@ export class RestPlatformAdminRepository implements PlatformAdminRepository {
   }
   async listWebhooks() { return this.get<PlatformWebhook[]>("/webhooks"); }
   async retryWebhook(id: string) { return this.post<{ ok: boolean; reason?: string }>(`/webhooks/${id}/retry`, {}); }
+  async listUnknownRefunds() { return this.get<PlatformUnknownRefunds>("/unknown-refunds"); }
+  async closeUnknownRefund(id: string, reason: string) { return this.post<{ id: string }>(`/unknown-refunds/${encodeURIComponent(id)}/close`, { reason }); }
   async listUnreleasedPayments(page: number) { return this.get<PlatformUnreleasedPayments>(`/unreleased-payments?page=${page}`); }
   async closeUnreleasedPayment(id: string, closure: PlatformPaymentClosure) {
     return this.post<{ id: string; outcome: PlatformPaymentClosure["outcome"] }>(`/unreleased-payments/${encodeURIComponent(id)}/close`, closure);

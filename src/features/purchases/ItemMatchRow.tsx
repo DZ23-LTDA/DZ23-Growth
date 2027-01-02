@@ -57,6 +57,10 @@ export function ItemMatchRow({ line, products, canPickProduct = true, choice, co
     if (parsed !== factor4) onChange({ conversionFactor4: parsed });
   };
 
+  // Só faz sentido quando a empresa tem crédito neste item (ou a pessoa já marcou).
+  const ownUse = choice?.ownUse === true;
+  const asksOwnUse = ownUse || (line.recoverableCredits?.totalCents ?? 0) > 0;
+
   return (
     <li className="space-y-3 rounded-md border border-border p-3">
       <div>
@@ -85,6 +89,13 @@ export function ItemMatchRow({ line, products, canPickProduct = true, choice, co
           {`Custo da linha ${formatCentsOrDash(line.costCents)} · custo médio depois ${formatAverageCost(line.estimatedAverageCost)}`}<EstimatedTag />
         </p>
       ) : null}
+      {asksOwnUse ? (
+        <div className="flex items-center gap-2">
+          <Checkbox id={`uso-${line.lineId}`} checked={ownUse} onCheckedChange={(checked) => onChange({ ownUse: checked === true })} disabled={!chosenProductId} />
+          <label htmlFor={`uso-${line.lineId}`} className="text-sm">É para uso da empresa (não é para revender nem produzir)</label>
+        </div>
+      ) : null}
+      {line.creditNote ? <p role="status" className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">{line.creditNote.message}</p> : null}
       <div className="flex items-center gap-2">
         <Checkbox id={`vinculo-${line.lineId}`} checked={choice?.saveLink === true} onCheckedChange={(checked) => onChange({ saveLink: checked === true })} disabled={!chosenProductId} />
         <label htmlFor={`vinculo-${line.lineId}`} className="text-sm">Salvar este vínculo para as próximas notas deste fornecedor</label>

@@ -21,13 +21,10 @@ import type {
 } from '../../fiscal-provider.port.js';
 import { FISCAL_MODEL_INFO, modelHasAccessKey } from '../../../../../../shared/src/fiscal-document-models.js';
 
-export interface OpenNotasWarning {
-  code: 'APURADO_PELA_AUTORIDADE_DIVERGENTE';
-  tag: string;
-  dz23: number;
-  autoridade: number;
-  message: string;
-}
+export type OpenNotasWarning =
+  | { code: 'APURADO_PELA_AUTORIDADE_DIVERGENTE'; tag: string; dz23: number; autoridade: number; message: string }
+  /** R27-B0: dado que o DZ23 tem e o contrato do emissor não recebe; a nota sai sem ele. */
+  | { code: 'DADO_SEM_LUGAR_NO_EMISSOR'; tag: string; message: string };
 
 /** Resultado do adaptador v2: o `ProviderOutcome` da porta + avisos (sem mudar o estado). */
 export interface OpenNotasV2Outcome extends ProviderOutcome {
@@ -74,11 +71,13 @@ function sameEmitter(type: DocumentKind, key: string, emitter: string): boolean 
   return found === expected || found === expected.padStart(14, '0');
 }
 
+export type AuthorityWarning = Extract<OpenNotasWarning, { code: 'APURADO_PELA_AUTORIDADE_DIVERGENTE' }>;
+
 /** Compara o apurado pela autoridade com o cálculo do DZ23 (só as tags presentes nos dois). */
-export function authorityDivergences(expected: Readonly<Record<string, number>>, body: Record<string, unknown>): OpenNotasWarning[] {
+export function authorityDivergences(expected: Readonly<Record<string, number>>, body: Record<string, unknown>): AuthorityWarning[] {
   const apurado = body.apurado_pela_autoridade;
   if (!isRecord(apurado)) return [];
-  const out: OpenNotasWarning[] = [];
+  const out: AuthorityWarning[] = [];
   for (const [tag, dz23] of Object.entries(expected)) {
     const autoridade = apurado[tag];
     if (typeof autoridade !== 'number' || !Number.isSafeInteger(autoridade) || autoridade === dz23) continue;
@@ -119,6 +118,11 @@ export function outcomeFromV2(
       status = 'situacao_incerta';
       rejection = undefined;
       providerStatus = 'referencia_divergente';
+    } else if (isRecord(body.rejeicao) && body.rejeicao.codigo === 'AUTORIZACAO_DE_OUTRO_XML') {
+      // A chave desta tentativa está autorizada na autoridade com outro conteúdo: existe nota, e emitir de novo poderia duplicá-la.
+      status = 'situacao_incerta';
+      rejection = undefined;
+      providerStatus = 'AUTORIZACAO_DE_OUTRO_XML';
     }
   }
 
