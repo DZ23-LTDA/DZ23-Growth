@@ -197,17 +197,19 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
   // SEG-13: a chave vem do servidor. Se o formulário abriu antes dela e ninguém mexeu, ele recarrega com o que havia. Sem rascunho, fica como está:
   // recarregar tiraria o que a tela já preencheu sozinha.
   const dirtyRef = useRef(isDirty);
+  const filterRef = useRef({ savedFields: saved, sensitiveFields: sensitive });
+  filterRef.current = { savedFields: saved, sensitiveFields: sensitive };
   dirtyRef.current = isDirty;
   useEffect(() => {
     if (!canPersist || !scope) return;
     const onOpened = (event: Event) => {
       if (!matchesScope((event as CustomEvent<DraftScope>).detail, scope) || dirtyRef.current) return;
-      if (loadDraft(scope, formKey, { savedFields: saved, sensitiveFields: sensitive })) setClearTick((tick) => tick + 1);
+      if (loadDraft(scope, formKey, filterRef.current)) setClearTick((tick) => tick + 1);
     };
     window.addEventListener(DRAFTS_OPENED_EVENT, onOpened);
     void openDrafts(scope, fetchDraftKey);
     return () => window.removeEventListener(DRAFTS_OPENED_EVENT, onOpened);
-  }, [canPersist, scope, formKey, saved, sensitive]);
+  }, [canPersist, scope, formKey]);
 
   useEffect(() => {
     if (!canPersist || !scope) {
