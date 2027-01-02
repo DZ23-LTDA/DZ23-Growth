@@ -68,6 +68,9 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
   private transactionCount = 0;
   private clock = 0;
 
+  /** `now`: o relógio do servidor; sem ele, um instante fixo que só cresce. */
+  constructor(private readonly options: { now?: () => Date } = {}) {}
+
   transaction<T>(work: (tx: InMemorySalesTransaction) => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
       this.transactionCount += 1;
@@ -226,7 +229,7 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
 
   private tick(): string {
     this.clock += 1;
-    return new Date(Date.UTC(2026, 11, 2, 12, 0, 0) + this.clock).toISOString();
+    return new Date((this.options.now?.().getTime() ?? Date.UTC(2026, 11, 2, 12, 0, 0)) + this.clock).toISOString();
   }
 }
 
@@ -242,7 +245,7 @@ function materialize(prepared: PreparedSalesDocument, id: string, createdAt: str
   return {
     ...rest,
     id,
-    items: prepared.items.map((item, index) => ({ ...item, id: keepLineIds?.[index] ?? randomUUID() })),
+    items: prepared.items.map((item, index) => ({ ...item, id: item.id ?? keepLineIds?.[index] ?? randomUUID() })),
     createdAt,
     updatedAt,
     version: versionAt(updatedAt),

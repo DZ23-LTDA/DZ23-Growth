@@ -152,10 +152,17 @@ describe('F4-C3: retenções federais', () => {
     expect(result.warnings).toEqual([]);
   });
 
-  it('INSS abaixo de R$ 10,00: retém e avisa (limite mínimo da RFB fora das fontes)', async () => {
-    const result = await calculate(nfse({ items: [item({ ncm: null, unitCents: 5000 })], header: { withholding: withholding({ inss: true }) } }), deps());
-    expect(lineOf(result, 'inss')).toBeDefined();
-    expect(result.warnings.join(' ')).toContain('art. 115, I');
+  it('INSS: 11% abaixo de R$ 10,00 na nota não retém e avisa; a partir de R$ 10,00, retém (IN RFB 2.110, arts. 115, I, e 238)', async () => {
+    const of = (...cents: number[]) => calculate(nfse({ items: cents.map((unitCents, index) => item({ itemId: `item-${index + 1}-SINTETICO`, ncm: null, unitCents })),
+      header: { withholding: withholding({ inss: true }) } }), deps());
+    const small = await of(9086); // 11% = R$ 9,99
+    expect(small.totals).toMatchObject({ withheldCents: 0, expectedNetCents: 9086 });
+    expect(small.warnings.join(' ')).toContain('dispensada (Instrução Normativa RFB nº 2.110, arts. 115, I, e 238)');
+    const limit = await of(9091); // 11% = R$ 10,00
+    expect(limit.totals).toMatchObject({ withheldCents: 1000, expectedNetCents: 8091 });
+    expect(limit.warnings).toEqual([]);
+    // O limite é da nota inteira, não do item.
+    expect((await of(5000, 5000)).totals.withheldCents).toBe(1100);
   });
 
   it('sem regra de retenção → lacuna', async () => {

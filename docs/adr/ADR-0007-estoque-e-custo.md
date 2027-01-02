@@ -629,8 +629,40 @@ citados em cada item da §2. Esta ADR não tem código: o estado dela na RTM (RE
   - **B8.** A venda de Vendas baixa `sale_output` do depósito padrão de venda da EMPRESA (a venda não tem unidade; empresa
     que guarda só nos depósitos das unidades recebe 409 — unidade na venda fica para a E4); 4ª casa decimal ≠ 0 → 422; kit
     sem componentes → 409; "reservar no pedido" sem a porta de reservas → 409. Ligada na junção com a porta Postgres de
-    reservas da B4 (`inventory/sales-inventory.wiring.ts`). Venda de contrato recorrente continua sem estoque (decisão da
-    junção). Origem `pdv` não baixa pela porta de Vendas (a `ordem_servico` entra com a E4; ver FIX-F5-O3).
+    reservas da B4 (`inventory/sales-inventory.wiring.ts`). Venda de contrato recorrente ficou sem estoque na junção,
+    até ter regra própria de depósito; a regra é a de baixo (PEND-328). Origem `pdv` não baixa pela porta de Vendas (a `ordem_servico` entra com a E4; ver FIX-F5-O3).
+  - **PEND-328 (venda de contrato recorrente; substitui a "decisão da junção").** A espera era só pela regra de depósito, e ela já
+    existe para a venda comum: o depósito padrão de venda da empresa. O gerador baixa pelo MESMO adaptador de Vendas
+    (`recurring-contracts/contract-stock.ts` → `SalesInventoryAdapter`), na mesma transação da cobrança e num savepoint: produto e
+    kit saem, serviço não, uma vez por venda (a trava da competência e a conferência das saídas da venda seguram a rotina repetida
+    ou duas ao mesmo tempo). Falta de saldo, lote vencido, kit sem componente ou cadastro incompleto não impedem a cobrança do mês:
+    nada sai, nem em parte, e abre a tarefa `estoque_sem_baixa` com cada item e a falta; corrida de estoque repete a competência
+    inteira. Vale para a venda gerada a partir da publicação. Venda antiga, ou gerada sem saldo, entra na lista "Vendas sem baixa de
+    estoque" e só sai quando a pessoa decide, uma por uma, com a data de hoje: mês fechado não muda.
+  - **PEND-328 (devolução do cliente, de qualquer venda que baixou estoque).** Cancelar já estornava pelo valor exato. A nota de
+    devolução não prova que a mercadoria voltou para a prateleira: ela entra na lista "Devoluções de clientes" e a pessoa decide por
+    produto. O que volta entra como `sale_reversal` com `returnsMovementId`, no depósito e no lote de onde saiu, pela parte exata do
+    valor da saída (a última parte leva o resto). A decisão é um evento da venda com id tirado da devolução e da venda: uma só.
+    Entrada manual, ajuste, saldo inicial ou contagem do dia da devolução em diante mudam a sugestão para não mexer.
+    Datas: o saldo e o relatório de CMV mudam no dia da decisão. Nas margens dos Indicadores, o custo do que voltou sai no dia em
+    que o FINANCEIRO lançou a devolução, o mesmo em que ela tira a venda do faturamento (com o mês da nota fechado, o dia do
+    lançamento, não o da nota); o mês da venda não muda. Até a decisão, o custo fica. O relatório usa as linhas do razão financeiro; a conferência
+    diária, os eventos contábeis e a competência do crédito. Venda cancelada é outra regra: saída e volta ficam as duas no dia da venda.
+  - **PEND-328 (nota de devolução cancelada).** A volta é desfeita na mesma transação do cancelamento, uma vez só
+    (`SaleReturnUndoService`): sai um `sale_output` com `reversesMovementId`, no mesmo depósito e lote, pelo valor exato que entrou, e o
+    custo volta para as margens no dia em que o financeiro desfez a devolução. Lote vencido sai do mesmo jeito: a mercadoria já está
+    com o cliente. O que já foi vendido de novo não sai e o saldo não fica negativo: abre a tarefa `estoque_aviso` (prioridade alta)
+    com cada item, quanto falta e quanto há, e a pessoa decide pelo ajuste de estoque. O cancelamento da nota nunca é impedido por isso.
+  - **PEND-328 (fora da regra).** O contrato não tem campo de entrega futura e a nota do ciclo sai como venda normal; o motor fiscal
+    não conhece a operação de simples faturamento com remessa depois. Quem entrega depois completa a baixa pela lista só se faltar
+    saldo no dia; com saldo, a saída é no dia da cobrança.
+  - **PEND-330 (margem com custo parcial).** As duas margens dos Indicadores usam só a parte da venda que tem custo lançado, e o
+    aviso ao lado diz quanto ficou de fora, na tela, no CSV, no Excel e no PDF. A conferência diária refaz a conta por outro caminho.
+    Kit com um componente sem custo sai inteiro, a venda e o custo dos outros componentes. Em Vendas a saída diz a linha; no caixa ela é
+    uma por produto, e cabe ao kit a parte da quantidade que ele pediu.
+    O kit vale pela composição da época da venda, para o mês passado não mudar com o cadastro: em Vendas, o que saiu pela linha e o
+    que a pessoa escolheu não mexer (`sales_document_events.kept_lines`); no caixa, com ou sem internet, a composição gravada na venda
+    (`pos_sale_items.kit_components`). Venda do caixa anterior à coluna usa a composição de hoje, e o aviso diz que é aproximada.
   - **C2.** Tolerância zero sem aceite (a mais exige `purchases.approve`); "a menos" é informativa; divergência sem aceite →
     nada entra (`409 PURCHASE_DIVERGENCE_NOT_ACCEPTED`); recebimento sem pedido = toda linha precisa de aceite; corrida
     entre recebimentos do mesmo pedido → `409 PURCHASE_RECEIPT_ORDER_CHANGED`; despesas do cabeçalho acima das do pedido

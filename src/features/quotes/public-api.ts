@@ -31,7 +31,7 @@ export interface PublicQuoteView {
     validUntil?: string;
     expiresAt: string;
     items: Array<{ description: string; quantity: string; unitPriceCents: number; discountCents: number; totalCents: number }>;
-    totals: { itemsCents: number; discountCents: number; freightCents: number; otherCostsCents: number; totalCents: number };
+    totals: { itemsCents: number; discountCents: number; freightCents: number; otherCostsCents: number; taxesOnTopCents?: number; totalCents: number };
     installments: Array<{ number: number; dueDate: string; amountCents: number; method: string }>;
     notes?: string;
     terms?: string;

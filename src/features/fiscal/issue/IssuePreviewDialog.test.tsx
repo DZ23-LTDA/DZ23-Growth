@@ -67,6 +67,21 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+describe("IssuePreviewDialog: CBS e IBS por fora (R27-D2)", () => {
+  it.each([1280, 390])("em %i px o total é o que o cliente paga, e o valor sem CBS e IBS aparece com esse nome", async (width) => {
+    setViewport(width);
+    const base = makePreview();
+    server = newIssueServer({ preview: makePreview({ preview: { ...base.preview, totals: { ...base.preview.totals, documentCents: 100_000, taxesOnTopCents: 8_610, payableCents: 108_610, expectedNetCents: 108_610, cbs: { baseCents: 82_000, amountCents: 8_528 }, ibs_uf: { baseCents: 82_000, amountCents: 41 }, ibs_mun: { baseCents: 82_000, amountCents: 41 } } } }) });
+    routeApi(mockedApi, issueRoutes(server));
+    renderDialog();
+    const totals = await screen.findByRole("group", { name: "Totais da nota" });
+    expect(within(totals).getByText("Valor sem CBS e IBS").nextSibling).toHaveTextContent(/1\.000,00/u);
+    expect(within(totals).getByText("Total que o cliente paga").nextSibling).toHaveTextContent(/1\.086,10/u);
+    expect(within(totals).queryByText("Valor da nota")).not.toBeInTheDocument();
+    await expectNoAxeViolations(totals);
+  });
+});
+
 describe("IssuePreviewDialog — prévia (F4-I3)", () => {
   it("prévia mostra impostos do servidor e nada é calculado no navegador", async () => {
     renderDialog();
@@ -350,7 +365,7 @@ describe("IssuePreviewDialog — selos, ambiente e emissor (F4-I3)", () => {
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
     expect(await within(dialog).findByText("Homologação — sem valor fiscal")).toBeInTheDocument();
-    expect(within(dialog).getByText("Emissor: Emissor fiscal (open_notas_br)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Emissor: Emissor fiscal")).toBeInTheDocument();
     expect(within(dialog).getByText("Matriz · CNPJ 11.222.333/0001-81")).toBeInTheDocument();
     expect(callsTo(server, "GET", /\/regime$|\/api\/establishments\/|\/api\/fiscal\/v2\/models/u)).toHaveLength(0);
   });
@@ -373,11 +388,22 @@ describe("IssuePreviewDialog — selos, ambiente e emissor (F4-I3)", () => {
 
   it("emissor indisponível: o aviso do servidor aparece antes de confirmar", async () => {
     server = newIssueServer({ preview: makePreview({ issuer: { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", environment: "homologacao", simulated: false, available: false,
-      message: "O Emissor fiscal (open_notas_br) está desligado neste servidor. Nada será enviado; peça ao administrador para ligar o emissor." } }) });
+      message: "O Emissor fiscal está desligado neste servidor. Nada será enviado; peça ao administrador para ligar o emissor." } }) });
     routeApi(mockedApi, issueRoutes(server));
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
     expect(await within(dialog).findByText(/está desligado neste servidor/u)).toBeInTheDocument();
+  });
+
+  it("R-27-25: nota que a trava vai recusar mostra o aviso e não oferece a confirmação", async () => {
+    const notice = "Este documento (NF-e) não vai sair pelo DZ23: a data da operação é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    const open = makePreview();
+    server = newIssueServer({ preview: { ...open, blocked: true, preview: { ...open.preview, warnings: [notice] } } });
+    routeApi(mockedApi, issueRoutes(server));
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirmar e emitir" })).toBeDisabled();
   });
 
   it("emissor em simulação mostra o selo 'Simulação — sem valor fiscal'", async () => {

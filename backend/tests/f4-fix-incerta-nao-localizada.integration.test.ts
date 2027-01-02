@@ -10,7 +10,7 @@ import { DEFAULT_OPERATION_RULES, FiscalProfileService, postgresFiscalProfileBac
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { validEnv } from './helpers/env.js';
-import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, outcome, syntheticRequestVault } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, outcome, syntheticRequestVault, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
@@ -68,7 +68,7 @@ describeWithDatabase('FIX-DS-A: nota presa, perfil coerente e regras padrão (Po
     profiles = new FiscalProfileService({ backend: postgresFiscalProfileBackend(database), clock });
     issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
-      providers: fakeResolver(provider), quota: fakeQuota(), clock,
+      providers: fakeResolver(provider), quota: fakeQuota(), clock: emissionClock,
       // F4-E5: o cofre do corpo guardado (o reenvio com a mesma referência precisa dele).
       requestVault: syntheticRequestVault(),
     });

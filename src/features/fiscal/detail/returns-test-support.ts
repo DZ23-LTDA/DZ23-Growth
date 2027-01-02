@@ -7,7 +7,7 @@ import { apiError, ok, type ApiRoutes } from "@/test/parties";
 
 import { detailRoutes, makeDetail, type DetailFake } from "./detail-test-support";
 
-import type { ComplementaryInput, ComplementaryPreview, RelatedReturns, ReturnLine, ReturnPreview } from "./returns-api";
+import type { ComplementaryInput, ComplementaryPreview, HeldReturn, RelatedReturns, ReturnLine, ReturnPreview } from "./returns-api";
 
 export const RETURN_RULE_NAME = "Devolução de venda SINTETICO";
 export const RETURN_DOCUMENT_ID = "nota-devolucao-1";
@@ -29,10 +29,22 @@ export function makeRelated(overrides: Partial<RelatedReturns> = {}): RelatedRet
   };
 }
 
+/** R27: devolução guardada, à espera da nota. Os textos são do servidor. */
+export function makeHeld(overrides: Partial<HeldReturn> = {}): HeldReturn {
+  return {
+    requestId: "pedido-guardado-1", taskId: "tarefa-SINTETICA", heldAt: "2027-01-15T12:00:00.000Z", amountCents: 30_000, settledByHandCents: 0, waiting: true, undone: null,
+    done: ["Pedido guardado, no valor de R$ 300,00.", "R$ 300,00 já entraram no financeiro."], missing: ["Conferir a mercadoria em Estoque.", "Emitir a nota de devolução."],
+    ...overrides,
+  };
+}
+
 export interface ReturnsFake {
   related: RelatedReturns;
   /** Valor da nota de devolução que o servidor falso devolve na prévia. */
   previewDocumentCents: number;
+  /** A última devolução não soma o que o cliente pagou. */
+  closing?: ReturnPreview["closing"];
+  handDiscountCents?: number;
   capability: { available: boolean; reason: string | null };
 }
 
@@ -73,6 +85,8 @@ export function returnRoutes(detail: DetailFake, fake: ReturnsFake): ApiRoutes {
         }
         const preview: ReturnPreview = {
           ...base(fake, returnHashFor(lines)),
+          ...(fake.handDiscountCents ? { handDiscountCents: fake.handDiscountCents } : {}),
+          ...(fake.closing ? { closing: fake.closing } : {}),
           preview: { purpose: "devolucao", result: { totals: { productsCents: fake.previewDocumentCents, documentCents: fake.previewDocumentCents } },
             items: lines.map((line) => ({ itemId: line.itemId, cfop: "1202", taxes: [] })), warnings: [] },
           items: lines.map((line) => {

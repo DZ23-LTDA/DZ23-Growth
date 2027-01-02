@@ -12,6 +12,7 @@ import {
 } from '../../pricing/pricing.types.js';
 import { versionSchema } from '../../database/row-version.js';
 import { MAX_MONEY_CENTS } from '../../../../shared/src/money.js';
+import { COMMISSION_TAX_BASES, PRICE_TAX_MODES } from '../../../../shared/src/price-tax.js';
 import { SALES_LIMITS } from '../../../../shared/src/sales.js';
 
 /**
@@ -137,6 +138,8 @@ export const salesSettingsBodySchema = z.object({
   defaultInstallments: INT.min(1).max(SALES_LIMITS.maxInstallments).optional(),
   defaultIntervalDays: INT.min(0).max(SALES_LIMITS.maxIntervalDays).optional(),
   quoteFooter: z.string().max(10_000).nullable().optional(),
+  priceTaxMode: z.enum(PRICE_TAX_MODES).optional(),
+  commissionTaxBase: z.enum(COMMISSION_TAX_BASES).optional(),
   nextNumbers: z.object({
     orcamento: sequenceNumber.optional(),
     pedido: sequenceNumber.optional(),
@@ -243,17 +246,22 @@ export const pricingRouteSchemas = {
   },
   getSalesSettings: {
     tags, security, summary: 'Configurações de venda e próximos números',
-    description: 'Resposta { maxDiscountBp, defaultValidityDays, defaultInstallments, defaultIntervalDays, quoteFooter?, nextNumbers: { orcamento, pedido, venda, contrato } }. Exige configurações: editar.',
+    description: 'Resposta { maxDiscountBp, defaultValidityDays, defaultInstallments, defaultIntervalDays, quoteFooter?, priceTaxMode, commissionTaxBase, nextNumbers: { orcamento, pedido, venda, contrato } }. Exige configurações: editar.',
+    response: read,
+  },
+  getPriceTaxGuide: {
+    tags, security, summary: 'O preço cadastrado já tem CBS e IBS? O que muda com cada resposta',
+    description: 'Resposta { applies, onTop: { available, reason }, example: { priceCents, icmsPercent, includedTaxesCents, includedNetCents, onTopPayableCents } | null, unchanged: { openQuotes, contracts, priceLists } }, em centavos. applies = false: nada muda para o regime da empresa. Só leitura; a escolha é gravada em PUT /api/sales/settings (priceTaxMode). Exige configurações: editar.',
     response: read,
   },
   getSalesRules: {
     tags, security, summary: 'Regras de venda que o formulário e o PDF do orçamento usam',
-    description: 'Resposta { rules: { maxDiscountBp, defaultValidityDays, quoteFooter? } }. Não traz a numeração nem as outras configurações. Exige vendas: ver.',
+    description: 'Resposta { rules: { maxDiscountBp, defaultValidityDays, quoteFooter?, priceTaxMode? } }; priceTaxMode só vem ("sem") quando o preço é cadastrado sem CBS e IBS. Não traz a numeração nem as outras configurações. Exige vendas: ver.',
     response: read,
   },
   updateSalesSettings: {
     tags, security, summary: 'Altera configurações de venda e a numeração (só para frente)',
-    description: 'Corpo { maxDiscountBp? (0 a 10 000), defaultValidityDays? (1 a 3 650), defaultInstallments? (1 a 120), defaultIntervalDays? (0 a 365), quoteFooter? (null limpa), nextNumbers?: { orcamento?, pedido?, venda?, contrato? } }. Número menor que o próximo → 409 SEQUENCE_CANNOT_GO_BACK. Exige configurações: editar.',
+    description: 'Corpo { maxDiscountBp? (0 a 10 000), defaultValidityDays? (1 a 3 650), defaultInstallments? (1 a 120), defaultIntervalDays? (0 a 365), quoteFooter? (null limpa), priceTaxMode? (inclui = o preço cadastrado já tem CBS e IBS; sem = eles somam na cobrança), commissionTaxBase? (combinado | sem_cbs_ibs), nextNumbers?: { orcamento?, pedido?, venda?, contrato? } }. Número menor que o próximo → 409 SEQUENCE_CANNOT_GO_BACK. priceTaxMode sem, enquanto não estiver liberado para o regime da empresa → 409 SALES_PRICE_MODE_LOCKED com o motivo; venda, orçamento e contrato que já existem não mudam. Exige configurações: editar.',
     response: write,
   },
 } as const;

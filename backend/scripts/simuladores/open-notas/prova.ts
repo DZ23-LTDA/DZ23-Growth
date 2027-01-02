@@ -7,7 +7,6 @@
  *    colidir com faixa real;
  *  - NFS-e Nacional: chave de 50 posições na forma do XSD v1.02 (`TSChaveNFSe`), DV SINTÉTICO (o algoritmo oficial não
  *    foi baixado — PEND-51) + nNFSe + dhProc;
- *  - NFS-e municipal: número + código de verificação SINTÉTICOS;
  *  - `tpAmb` 2 sempre (simulação nunca é produção), XML com a marca SIMULADOR-DZ23 e PDF com a faixa
  *    "SIMULAÇÃO — SEM VALOR FISCAL".
  */
@@ -63,10 +62,6 @@ export function chave50Sintetica(municipio: string, cnpj: string, numero: number
   return `${first49}${dvSintetico(first49)}`;
 }
 
-export function codigoVerificacaoSintetico(): string {
-  return `SIM${digits(5)}`;
-}
-
 export function sha256Hex(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -97,15 +92,15 @@ export function xmlAutorizadoSintetico(input: { procRoot: string; docRoot: strin
 }
 
 /** XML do evento SINTÉTICO com o protocolo do evento. */
-export function xmlEventoSintetico(input: { chave: string; prova: Record<string, unknown> }): string {
+export function xmlEventoSintetico(input: { tagChave: string; chave: string; prova: Record<string, unknown> }): string {
   const p = input.prova;
   const field = (name: string) => (p[name] === undefined || p[name] === null ? '' : `<${name}>${escapeXml(String(p[name]))}</${name}>`);
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<procEvento versao="SIMULADOR-DZ23"><evento><infEvento>',
-    `<tpAmb>2</tpAmb><chave>${escapeXml(input.chave)}</chave>${field('tpEvento')}${field('nSeqEvento')}`,
-    '</infEvento></evento><retEvento><infEvento><tpAmb>2</tpAmb>',
-    `${field('cStat')}${field('xMotivo')}${field('nProt')}${field('dhRegEvento')}${field('dhProc')}`,
+    `<tpAmb>2</tpAmb><${input.tagChave}>${escapeXml(input.chave)}</${input.tagChave}>${field('tpEvento')}${field('nSeqEvento')}`,
+    `</infEvento></evento><retEvento><infEvento><tpAmb>2</tpAmb><${input.tagChave}>${escapeXml(input.chave)}</${input.tagChave}>`,
+    `${field('cStat')}${field('xMotivo')}${field('nProt')}${field('dhRegEvento')}`,
     '<xObs>SIMULADOR-DZ23 SINTETICO - SEM VALOR FISCAL</xObs></infEvento></retEvento></procEvento>',
   ].join('');
 }

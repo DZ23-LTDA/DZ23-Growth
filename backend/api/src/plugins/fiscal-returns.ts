@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { PUBLIC_BUYER_CODES } from '../../../shared/src/public-buyer.js';
 import { AccessContextError } from '../access-control/access.service.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
@@ -37,7 +38,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { FiscalAccountingPort } from '../accounting-events/index.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
-import type { FiscalReturnBackend, FiscalReturnServiceDeps, ReceivedReturnSource } from '../fiscal/events/returns/index.js';
+import type { FiscalReturnBackend, FiscalReturnServiceDeps, HeldReturnEffectsPort, ReceivedReturnSource } from '../fiscal/events/returns/index.js';
 import type {
   FiscalActorContext,
   FiscalArchiveAfterTransitionPort,
@@ -64,6 +65,9 @@ import type { FiscalPreviewService } from '../fiscal/tax-engine/preview.service.
  *   POST /api/fiscal/v2/documents/:id/returns                   fiscal: criar   + { previewHash, idempotencyKey }
  *   POST /api/fiscal/v2/documents/:id/complementary/preview     fiscal: criar   { kind: 'valor', itemId, amountCents > 0, reason, operationRuleId? }
  *   POST /api/fiscal/v2/documents/:id/complementary             fiscal: criar   + { previewHash, idempotencyKey }
+ *   POST /api/fiscal/v2/returns/:id/preview                     fiscal: criar   devolução guardada (`:id` = pedido): a nota dela, com a conta de agora
+ *   POST /api/fiscal/v2/returns/:id/issue                       fiscal: criar   { previewHash, idempotencyKey }
+ *   POST /api/fiscal/v2/returns/:id/cancel                      fiscal: excluir { reason }   desfaz a guardada (dinheiro e estoque)
  *   POST /api/fiscal/v2/received/:id/returns/preview            fiscal: criar + notas recebidas: ver   (devolução de compra)
  *   POST /api/fiscal/v2/received/:id/returns                    fiscal: criar + notas recebidas: ver
  *
@@ -92,6 +96,8 @@ export type FiscalReturnPluginDependencies = {
   cancellation?: FiscalCancellationEffectsPort;
   /** H4: efeito financeiro da devolução autorizada. Padrão: nenhum (a H4 liga). */
   returnEffects?: FiscalReturnEffectsPort;
+  /** R27: dinheiro e estoque da devolução guardada. Sem ele, a devolução que a trava recusa não é guardada (503). */
+  effects?: HeldReturnEffectsPort<unknown>;
   /** F4-H3: AccountingEvent da devolução/complementar autorizada. Padrão: o gravador com `calculations`; a junção passa o MESMO da emissão. */
   accounting?: FiscalAccountingPort;
   /** Notas recebidas + XML guardado. Padrão: Postgres + `app.storage`. */
@@ -114,7 +120,12 @@ const confirm = {
   previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'previewHash: 64 caracteres hexadecimais da prévia.'),
   idempotencyKey: z.string().trim().min(16).max(128),
 };
-const returnIssueBody = returnPreviewBody.extend(confirm).strict();
+const receivedIssueBody = returnPreviewBody.extend(confirm).strict();
+/** `settledByHandCents`: quanto do valor já foi descontado ou devolvido por fora. */
+const returnIssueBody = receivedIssueBody.extend({ settledByHandCents: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() }).strict();
+const heldIssueBody = z.object(confirm).strict();
+const heldCancelBody = z.object({ reason: z.string().trim().min(5, 'Conte em poucas palavras por que está desfazendo.').max(500) }).strict();
+const emptyBody = z.object({}).strict();
 const complementaryPreviewBody = z.object({
   kind: z.enum(['valor', 'imposto', 'frete']),
   itemId: z.string().trim().min(1).max(60),
@@ -151,11 +162,11 @@ const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite devolver/complementar (notas fiscais: criar) ou ver a nota (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, [...returnCodes(404), ...issueCodes(404)], 'Nota original ou estabelecimento não encontrado nesta empresa');
-const E409 = errorEnvelope(409, [...returnCodes(409), ...issueCodes(409), 'FISCAL_PROVIDER_NOT_CONNECTED'],
+const E409 = errorEnvelope(409, [...returnCodes(409), ...issueCodes(409), 'FISCAL_RELEASE_BLOCKED', ...PUBLIC_BUYER_CODES, 'FISCAL_PROVIDER_NOT_CONNECTED'],
   'Conflito (nota não autorizada, modelo sem devolução, saldo excedido, prévia velha, chave reusada, emissor sem a finalidade)');
 const E422 = errorEnvelope(422, [...returnCodes(422), 'TAX_CALCULATION_GAPS', 'FISCAL_CALCULATION_DRAFT_MISSING'],
   'Falta regra de operação, o cálculo recusou ou o complemento não é suportado');
-const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED', ...issueCodes(503)], 'Trilha ou emissor fora do ar');
+const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED', ...returnCodes(503), ...issueCodes(503)], 'Trilha ou emissor fora do ar');
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const security = [{ bearerAuth: [] }];
 const tags = ['Fiscal'];
@@ -170,8 +181,14 @@ const schemas = {
     description: 'Impostos da C5 na data da devolução (IBS/CBS com as regras da data da original), saldo por item, regra de operação "Devolução", se o emissor oferece a devolução (com o motivo quando não), consequências e o previewHash. Exige notas fiscais: criar.',
     response: { 200: ok('Prévia'), ...write } },
   returnIssue: { tags, security, params, summary: 'Emite a NF-e de devolução referenciando a original',
-    description: 'Mesmo corpo da prévia + previewHash e idempotencyKey (16–128). Mesma chave + mesmo pedido = a mesma nota. Exige notas fiscais: criar.',
+    description: 'Mesmo corpo da prévia + previewHash e idempotencyKey (16–128). Mesma chave + mesmo pedido = a mesma nota. Nota travada pela Reforma: a devolução fica guardada (409 FISCAL_RELEASE_BLOCKED com details.held: o que já foi feito e o que falta). settledByHandCents: quanto já foi acertado por fora. Exige notas fiscais: criar.',
     response: { 200: ok('Nota de devolução (estado canônico da D4)'), ...write } },
+  heldPreview: { tags, security, params, summary: 'Prévia da nota de uma devolução guardada',
+    description: 'O pedido é o que foi guardado; a conta e a trava são as de agora. Traz o previewHash da emissão. Exige notas fiscais: criar.', response: { 200: ok('Prévia'), ...write } },
+  heldIssue: { tags, security, params, summary: 'Emite a nota de uma devolução guardada',
+    description: 'previewHash e idempotencyKey (16–128). O dinheiro que já entrou não entra de novo. Exige notas fiscais: criar.', response: { 200: ok('Nota de devolução'), ...write } },
+  heldCancel: { tags, security, params, summary: 'Desfaz uma devolução guardada, antes de a nota sair',
+    description: 'Estorna o dinheiro e a mercadoria que já tinham entrado e devolve o saldo da nota. Repetir devolve o mesmo. Exige notas fiscais: excluir.', response: { 200: ok('Devolução desfeita'), ...write } },
   complementaryPreview: { tags, security, params, summary: 'Prévia da nota complementar (só aumenta valor)',
     description: 'Complemento de preço de um item da original (amountCents > 0). Imposto ou frete sozinhos: 422 FISCAL_COMPLEMENTARY_KIND_NOT_SUPPORTED. Exige notas fiscais: criar.',
     response: { 200: ok('Prévia'), ...write } },
@@ -193,7 +210,7 @@ function sessionOf(request: FastifyRequest, permission: 'workspace:data:read' | 
 }
 
 /** Barreiras antes do corpo: sessão → empresa → RBAC → perfil. */
-const accessFirst = (action: 'view' | 'create', received = false) => async (request: FastifyRequest) => {
+const accessFirst = (action: 'view' | 'create' | 'delete', received = false) => async (request: FastifyRequest) => {
   sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
   await requireAccess(request, { resource: 'fiscal', action });
   // F4-H6: a recebida não tem dono na empresa — "só os seus" não devolve nota de fornecedor (403 ACCESS_OWN_ONLY).
@@ -246,6 +263,7 @@ function servicesOf(app: FastifyInstance, dependencies: FiscalReturnPluginDepend
   const storage = app.hasDecorator('storage') ? app.storage : undefined;
   const deps: FiscalReturnServiceDeps = {
     backend, documents, originals: emittedReturnOriginals({ documents, origins, drafts, calculations }),
+    ...(dependencies.effects ? { effects: dependencies.effects } : {}),
     received: dependencies.received ?? postgresReceivedReturnSource(app.database, storage),
     drafts, preview: dependencies.preview ?? previewNotReady, issuance, providers, clock,
   };
@@ -303,6 +321,27 @@ export async function registerFiscalReturnRoutes(app: FastifyInstance, dependenc
     return successResponse(await complementary.issue(await contextOf(request, session, 'create'), id, body), request.id);
   });
 
+  app.post('/api/fiscal/v2/returns/:id/preview', { schema: schemas.heldPreview, preValidation: accessFirst('create') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const id = idOf(request);
+    emptyBody.parse(request.body ?? {});
+    return successResponse({ preview: await returns.previewHeld(await contextOf(request, session, 'create'), id) }, request.id);
+  });
+
+  app.post('/api/fiscal/v2/returns/:id/issue', { schema: schemas.heldIssue, preValidation: accessFirst('create') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const id = idOf(request);
+    const body = heldIssueBody.parse(request.body);
+    return successResponse(await returns.issueHeld(await contextOf(request, session, 'create'), id, body), request.id);
+  });
+
+  app.post('/api/fiscal/v2/returns/:id/cancel', { schema: schemas.heldCancel, preValidation: accessFirst('delete') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const id = idOf(request);
+    const body = heldCancelBody.parse(request.body);
+    return successResponse({ held: await returns.undoHeld(await contextOf(request, session, 'delete'), id, body.reason) }, request.id);
+  });
+
   app.post('/api/fiscal/v2/received/:id/returns/preview', { schema: schemas.receivedPreview, preValidation: accessFirst('create', true) }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
@@ -313,7 +352,7 @@ export async function registerFiscalReturnRoutes(app: FastifyInstance, dependenc
   app.post('/api/fiscal/v2/received/:id/returns', { schema: schemas.receivedIssue, preValidation: accessFirst('create', true) }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
-    const body = returnIssueBody.parse(request.body);
+    const body = receivedIssueBody.parse(request.body);
     return successResponse(await returns.issue(await contextOf(request, session, 'create'), { source: 'recebida', receivedId: id }, body), request.id);
   });
 }

@@ -113,6 +113,10 @@ export function ReportResultBody({ result, catalog: givenCatalog, loading = fals
         </div>
       ) : null}
 
+      {(result.notices ?? []).map((text) => (
+        <p key={text} role="note" className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">{text}</p>
+      ))}
+
       {Object.entries(METRIC_NOTICES).filter(([key]) => typeof result.totals[key] === "number").map(([key, text]) => (
         <p key={key} role="note" className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">{text}</p>
       ))}

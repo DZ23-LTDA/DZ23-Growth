@@ -4,12 +4,16 @@ import { useFiscalCompanyId } from "../hooks";
 
 import { useRefreshFiscalViews } from "./hooks";
 import {
+  cancelHeldReturn,
   getRelatedReturns,
   issueComplementary,
+  issueHeldReturn,
   issueReturn,
   previewComplementary,
+  previewHeldReturn,
   previewReturn,
   type ComplementaryInput,
+  type ReturnInput,
   type ReturnLine,
 } from "./returns-api";
 
@@ -20,6 +24,7 @@ import {
 export const returnKeys = {
   related: (companyId: string, id: string) => ["fiscal", companyId, "detail", id, "returns"] as const,
   returnPreview: (companyId: string, id: string, fingerprint: string) => ["fiscal", companyId, "detail", id, "return-preview", fingerprint] as const,
+  heldPreview: (companyId: string, id: string, requestId: string) => ["fiscal", companyId, "detail", id, "held-return-preview", requestId] as const,
   complementaryPreview: (companyId: string, id: string, fingerprint: string) => ["fiscal", companyId, "detail", id, "complementary-preview", fingerprint] as const,
 };
 
@@ -56,9 +61,25 @@ export function useComplementaryPreview(id: string, input: ComplementaryInput | 
 export function useIssueReturn(id: string) {
   const refresh = useRefreshFiscalViews();
   return useMutation({
-    mutationFn: (input: { lines: ReturnLine[]; previewHash: string; idempotencyKey: string }) => issueReturn(id, input),
+    mutationFn: (input: ReturnInput) => issueReturn(id, input),
     onSettled: refresh,
   });
+}
+
+/** R27: a nota de uma devolução guardada, com a conta de agora. */
+export function useHeldReturnPreview(id: string, requestId: string) {
+  const companyId = useFiscalCompanyId();
+  return useQuery({ queryKey: returnKeys.heldPreview(companyId, id, requestId), queryFn: () => previewHeldReturn(requestId), ...PREVIEW_OPTIONS });
+}
+
+export function useIssueHeldReturn(requestId: string) {
+  const refresh = useRefreshFiscalViews();
+  return useMutation({ mutationFn: (input: { previewHash: string; idempotencyKey: string }) => issueHeldReturn(requestId, input), onSettled: refresh });
+}
+
+export function useCancelHeldReturn(requestId: string) {
+  const refresh = useRefreshFiscalViews();
+  return useMutation({ mutationFn: (reason: string) => cancelHeldReturn(requestId, reason), onSettled: refresh });
 }
 
 export function useIssueComplementary(id: string) {

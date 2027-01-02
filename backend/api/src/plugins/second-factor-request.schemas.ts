@@ -23,10 +23,11 @@ const reason = { type: 'string', minLength: 10, maxLength: 500, description: 'Mo
 export const secondFactorRequestSchema = {
   tags: ['auth'],
   summary: 'Pede a revisão do segundo fator que a pessoa não reconhece',
-  description: 'Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias. Com o link e a '
+  description: 'Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias; o que perdeu a conclusão automática não vence. Com o link e a '
     + 'senha atual, `waitUntil` diz quando a própria pessoa pode redefinir a senha por um link novo e ativar a proteção de novo; a pessoa e '
     + 'os donos são avisados, e usar a chave, o aplicativo ou um código cancela o pedido. Sem essa prova ninguém o '
-    + 'cancela: trocar a senha, ou pedir para parar, só tira a conclusão automática, e um pedido novo não a devolve.',
+    + 'cancela: trocar a senha, ou pedir para parar, só tira a conclusão automática, e um pedido novo não a devolve. '
+    + 'Depois de uma recusa porque quem pediu não era a pessoa da conta, `waitUntil` vem vazio até a prova ou a liberação.',
   body: {
     type: 'object',
     properties: {
@@ -72,6 +73,7 @@ export const secondFactorRequestListSchema = {
           origin: { type: 'string', enum: ['login', 'google', 'password_reset'], description: 'login: só a senha. google: conta Google. password_reset: link do e-mail.' },
           createdAt: { type: 'string', format: 'date-time' },
           waitUntil: { type: 'string', format: 'date-time', description: 'Presente quando a própria pessoa pode concluir depois desta hora.' },
+          contestedAt: { type: 'string', format: 'date-time', description: 'Presente quando alguém, sem provar o segundo fator, impediu a conclusão automática.' },
           email: { type: 'string' },
           phone: { type: 'string' },
           name: { type: 'string' },
@@ -115,7 +117,7 @@ export const secondFactorResolveSchema = {
           refusal: {
             type: 'string',
             enum: ['not_confirmed', 'not_recognized'],
-            description: 'not_confirmed (padrão): não deu para conferir quem pediu. not_recognized: quem pediu não é a pessoa da conta; não inicia a espera de 24 horas.',
+            description: 'not_confirmed (padrão): não deu para conferir quem pediu. not_recognized: quem pediu não é a pessoa da conta; não inicia a espera de 24 horas, e os próximos pedidos não concluem sozinhos.',
           },
         },
       },
@@ -141,7 +143,7 @@ export const teamSecondFactorPolicySchema = {
   },
   save: {
     tags: ['Access'], security: [{ bearerAuth: [] }], summary: 'Pede, ou deixa de pedir, a verificação em duas etapas de todos (exige users.edit)',
-    description: 'Dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade precisam sempre, com ou sem esta opção.',
+    description: 'Dono, administrador e quem mexe com dinheiro, contratos, notas, acessos, consulta de crédito ou pedidos de privacidade precisam sempre, com ou sem esta opção.',
     body: policy,
     response: { 200: success(policy), ...policyFailures, 400: failure('Corpo inválido.'), 403: failure('O perfil não permite, ou falta confirmar a identidade (AUTH_STEP_UP_REQUIRED).') },
   },

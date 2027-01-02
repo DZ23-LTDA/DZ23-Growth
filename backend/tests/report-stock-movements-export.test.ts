@@ -1,6 +1,3 @@
-import { inflateRawSync } from 'node:zlib';
-
-import { extractText } from 'unpdf';
 import { describe, expect, it } from 'vitest';
 
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
@@ -9,6 +6,7 @@ import { metricLookupOf, reportScopeOf } from '../api/src/reports/engine/index.j
 import { ReportExportService } from '../api/src/reports/export/export.service.js';
 import { InMemoryReportExportBackend } from '../api/src/reports/export/in-memory-export.repository.js';
 import { createStockMovementsReport } from '../api/src/reports/library/stock-movements.report.js';
+import { textOfExport as textOf } from './helpers/report-export-text.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { AuditSink } from '../api/src/audit-trail/audit-trail.service.js';
@@ -59,26 +57,6 @@ async function exportAs(format: string, actions: Array<'view' | 'approve'> = ['v
     { preset: 'personalizado', from: '2026-12-01', to: '2026-12-21' }, format);
   return out.file.body;
 }
-
-/** O texto de todas as partes do XLSX (cabeçalho local do ZIP: 30 bytes, nome, extra e o conteúdo comprimido). */
-function xlsxText(body: Uint8Array): string {
-  const zip = Buffer.from(body);
-  const parts: string[] = [];
-  for (let at = 0; zip.readUInt32LE(at) === 0x04034b50;) {
-    const size = zip.readUInt32LE(at + 18);
-    const start = at + 30 + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28);
-    const raw = zip.subarray(start, start + size);
-    parts.push((zip.readUInt16LE(at + 8) === 8 ? inflateRawSync(raw) : raw).toString('utf8'));
-    at = start + size;
-  }
-  return parts.join('\n');
-}
-
-const textOf: Record<string, (body: Uint8Array) => Promise<string>> = {
-  csv: async (body) => Buffer.from(body).toString('utf8'),
-  xlsx: async (body) => xlsxText(body),
-  pdf: async (body) => (await extractText(new Uint8Array(body), { mergePages: true })).text.replace(/\s+/gu, ' '),
-};
 
 describe('F6-C7: exportação das movimentações com contagem cega', () => {
   it('CSV: a coluna da quantidade da linha oculta sai com o texto, não vazia; a outra sai com o número', async () => {

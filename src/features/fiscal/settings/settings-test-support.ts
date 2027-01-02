@@ -8,6 +8,7 @@ import { apiError, ok } from "@/test/parties";
 import { ESTAB_MATRIZ, makeModels } from "../test-utils";
 
 import type { FiscalModelsInfo } from "../api";
+import type { PaymentNotice } from "../PaymentNoticeStrip";
 import type {
   ActivationPreview,
   AutoIssuePending,
@@ -21,7 +22,10 @@ import type {
   DeliverySettings,
   EmissionEnvironment,
   FiscalProfileVersion,
+  IcmsBaseChoice,
+  IcmsBaseView,
   OperationRule,
+  ReleaseStatus,
   SettingsEstablishment,
 } from "./api";
 
@@ -197,6 +201,30 @@ export function makeValidatedTaxRule(overrides: Partial<CompanyTaxRule> = {}): C
   });
 }
 
+export function makeIcmsBaseChoice(overrides: Partial<IcmsBaseChoice> = {}): IcmsBaseChoice {
+  return {
+    ...makeValidatedTaxRule({ id: "99999999-0000-4000-8000-0000000000b1", version: 1, ratePpm: null, match: { operationId: "base-do-icms:cbs-ibs", ufOrigin: "SP" }, validFrom: "2026-12-26", notes: "Orientação SINTETICA do contador" }),
+    validatedByName: "Dona SINTETICA",
+    answer: "fora",
+    accountantConfirmed: false,
+    ...overrides,
+  };
+}
+
+/** Exemplo com ICMS de 18%, CBS de 8,8% e IBS de 0,1% (os números vêm do servidor; aqui só para mostrar). */
+export function makeIcmsBase(overrides: Partial<IcmsBaseView> = {}): IcmsBaseView {
+  return {
+    today: "2026-12-26",
+    startsOn: "2027-01-01",
+    applies: true,
+    companyStates: ["SP"],
+    acts: [{ uf: "PR", answer: "dentro", act: "Boletim SINTETICO do estado", guidance: false, validFrom: "2027-01-01", validTo: null }],
+    choices: [],
+    example: { priceCents: 100_000, icmsPercent: 18, dentro: { icmsCents: 18_000, cbsIbsCents: 6_702, keepsCents: 75_298 }, fora: { icmsCents: 16_776, cbsIbsCents: 6_802, keepsCents: 76_422 } },
+    ...overrides,
+  };
+}
+
 export function makePendingSourceRule(overrides: Partial<CompanyTaxRule> = {}): CompanyTaxRule {
   return makeTaxRule({
     id: "99999999-0000-4000-8000-000000000003",
@@ -227,16 +255,21 @@ export interface FakeSettings {
   expectedHash: string;
   /** Emissão automática por estabelecimento (padrão: desligada). */
   autoIssue: Map<string, AutoIssueSettings>;
+  paymentNotices: PaymentNotice[];
   /** Hash que o servidor devolve na prévia da emissão automática e espera ao ligar. */
   autoHash: string;
   pendings: AutoIssuePending[];
   /** Perfil que só vê as notas que criou: a lista vem vazia com `restricted: true`. */
   pendingsRestricted: boolean;
   taxRules: CompanyTaxRules;
+  /** PEND-257: CBS e IBS na base do ICMS, por estado. */
+  icmsBase: IcmsBaseView;
   /** Tabela oficial de códigos fiscais para a busca (GET /api/lookups/fiscal-codes?type=&q=). */
   fiscalCodes: Array<{ type: string; code: string; description: string }>;
   /** Pessoas da empresa (`GET /api/users`); `null` = o perfil não tem acesso à lista (403). */
   members: Array<{ id: string; name: string }> | null;
+  /** Trava da Reforma (`GET .../release`): `true` = tudo liberado para fatos de 2027. Padrão: travado, como no arquivo entregue. */
+  releaseOpen: boolean;
 }
 
 export function newSettingsFake(partial: Partial<FakeSettings> = {}): FakeSettings {
@@ -251,12 +284,15 @@ export function newSettingsFake(partial: Partial<FakeSettings> = {}): FakeSettin
     forced: new Map(),
     expectedHash: partial.expectedHash ?? PREVIEW_HASH,
     autoIssue: partial.autoIssue ?? new Map(),
+    paymentNotices: partial.paymentNotices ?? [],
     autoHash: partial.autoHash ?? AUTO_HASH,
     pendings: partial.pendings ?? [],
     pendingsRestricted: partial.pendingsRestricted ?? false,
     taxRules: partial.taxRules ?? { companyRules: [], pendingSource: [] },
+    icmsBase: partial.icmsBase ?? makeIcmsBase(),
     fiscalCodes: partial.fiscalCodes ?? [],
     members: partial.members ?? null,
+    releaseOpen: partial.releaseOpen ?? false,
   };
 }
 
@@ -274,6 +310,59 @@ function previewFor(fake: FakeSettings, establishmentId: string, input: { emissi
     effects: input.emissionEnvironment === "producao"
       ? ["As notas emitidas a partir de 10/12/2026 passam a ter valor fiscal e vão para a SEFAZ de verdade.", "Nota autorizada em produção só se desfaz por cancelamento dentro do prazo legal."]
       : ["As notas emitidas a partir de 10/12/2026 voltam a ser de homologação, sem valor fiscal."],
+  };
+}
+
+const REGIME_MISSING = { code: "FISCAL_PROFILE_MISSING", message: "Este estabelecimento ainda não tem regime tributário. Informe o regime e a data de início." };
+const coverOf = (versions: readonly FiscalProfileVersion[], on: string) => versions.find((version) => version.validFrom <= on && (version.validTo === null || on < version.validTo)) ?? null;
+
+/**
+ * Gravação do regime como o servidor faz (`planChange`): fecha a versão que cobre a data, abre a nova até a próxima mudança, mantém a opção de
+ * CBS e IBS quando o pedido não fala dela (Simples, menos MEI) e recusa quem viu outra versão (`expectedVersionId`).
+ */
+export function applyRegimeChange(fake: FakeSettings, establishmentId: string, body: Record<string, unknown>): FiscalProfileVersion {
+  const versions = [...(fake.profiles.get(establishmentId) ?? [])].sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+  const validFrom = String(body.validFrom);
+  const cover = coverOf(versions, validFrom);
+  if (body.expectedVersionId !== undefined && body.expectedVersionId !== (cover?.id ?? null)) {
+    throw apiError(409, "FISCAL_PROFILE_VERSION_CONFLICT", "O regime ou a opção de CBS e IBS desta data mudou enquanto você preenchia. Nada foi gravado: confira a situação atual e confirme de novo.");
+  }
+  const regime = body.regime as FiscalProfileVersion["regime"];
+  const choosesOption = (value: FiscalProfileVersion["regime"]) => value === "simples_nacional" || value === "simples_excesso_sublimite";
+  const kept = choosesOption(regime) && cover && choosesOption(cover.regime) ? cover.ibsCbsRegime : null;
+  const byDefault = choosesOption(regime) || regime === "mei" ? "simples" : "regular";
+  const created = makeProfile({
+    ...(cover ?? {}),
+    id: `perfil-gravado-${versions.length + 1}`,
+    establishmentId,
+    regime,
+    ibsCbsRegime: (body.ibsCbsRegime as FiscalProfileVersion["ibsCbsRegime"] | undefined) ?? kept ?? byDefault,
+    validFrom,
+    validTo: cover ? cover.validTo : (versions.find((version) => version.validFrom > validFrom)?.validFrom ?? null),
+    reason: String(body.reason),
+  });
+  const closed = cover && cover.validFrom < validFrom ? [{ ...cover, id: `${cover.id}-ate-${validFrom}`, validTo: validFrom }] : [];
+  fake.profiles.set(establishmentId, [...versions.filter((version) => version !== cover), ...closed, created].sort((a, b) => a.validFrom.localeCompare(b.validFrom)));
+  return created;
+}
+
+/** O que `GET /api/fiscal/profile/:id/release` responde (o texto é o do servidor, `release-gates-status.ts`). */
+function releaseFor(fake: FakeSettings, profile: FiscalProfileVersion, on: string, option: string | undefined): ReleaseStatus {
+  const outside = (option ?? profile.ibsCbsRegime) === "simples_hibrido";
+  const open = on < "2027-01-01" || fake.releaseOpen;
+  // Contribuinte e texto de `release-gates.ts` (`TAXPAYER_LABELS`).
+  const [taxpayer, who] = outside
+    ? ["simples_por_fora", "empresa do Simples Nacional que paga CBS e IBS por fora da guia"]
+    : profile.ibsCbsRegime === "regular" ? [profile.regime, profile.regime === "lucro_real" ? "empresa do Lucro Real" : "empresa do Lucro Presumido"]
+      : ["simples_guia_unica", "empresa do Simples Nacional que paga tudo na guia única"];
+  return {
+    on,
+    startsOn: "2027-01-01",
+    taxpayer,
+    state: open ? "liberada" : "travada",
+    models: [],
+    message: open ? null : `Com data a partir de 01/01/2027, ainda não sai pelo DZ23 para ${who}: nenhum documento fiscal. Se você tentar emitir, o DZ23 recusa antes de usar um número da sua série e antes de enviar qualquer coisa à SEFAZ, e explica o motivo na tela.`,
+    nextStep: open ? null : "Emita a nota por outro sistema autorizado e avise o seu contador. Notas com data até 31/12/2026 continuam saindo normalmente pelo DZ23.",
   };
 }
 
@@ -310,7 +399,12 @@ export function settingsRoutes(fake: FakeSettings): { get: Handler; post: Handle
       const versions = fake.profiles.get(estabOf(path, regime)) ?? [];
       const on = query.on ?? TODAY;
       const profile = [...versions].reverse().find((version) => version.validFrom <= on && (version.validTo === null || on < version.validTo)) ?? null;
-      return ok({ profile, versions, missing: profile ? null : { code: "FISCAL_PROFILE_MISSING", message: "Este estabelecimento ainda não tem regime tributário. Informe o regime e a data de início." } });
+      return ok({ profile, versions, missing: profile ? null : REGIME_MISSING, chargeStartsOn: "2027-03-01" });
+    }
+    const release = /^\/api\/fiscal\/profile\/([^/]+)\/release$/u;
+    if (release.test(path)) {
+      const profile = coverOf(fake.profiles.get(estabOf(path, release)) ?? [], query.on ?? TODAY);
+      return ok(profile ? { release: releaseFor(fake, profile, query.on ?? TODAY, query.ibsCbsRegime), missing: null } : { release: null, missing: REGIME_MISSING });
     }
     if (path === "/api/fiscal/operation-rules") return ok({ items: fake.rules });
     const delivery = /^\/api\/fiscal\/v2\/delivery-settings\/([^/]+)$/u;
@@ -329,8 +423,9 @@ export function settingsRoutes(fake: FakeSettings): { get: Handler; post: Handle
       return ok({ settings: { establishmentId: estabOf(path, carrier), rntrc: null, rntrcConfiguredAtEmitter: false, updatedAt: null, updatedByName: null } });
     }
     const auto = /^\/api\/fiscal\/v2\/auto-issue\/([^/]+)$/u;
-    if (auto.test(path)) return ok({ settings: autoOf(estabOf(path, auto)) });
+    if (auto.test(path)) return ok({ settings: autoOf(estabOf(path, auto)), paymentNotices: fake.paymentNotices });
     if (path === "/api/fiscal/v2/tax-rules") return ok(fake.taxRules);
+    if (path === "/api/fiscal/v2/tax-rules/icms-base") return ok(fake.icmsBase);
     if (path === "/api/users") {
       if (fake.members === null) throw apiError(403, "ACCESS_ACTION_DENIED", "Sem acesso à lista de pessoas.");
       return ok({ items: fake.members.map((member) => ({ ...member, email: `${member.id}@exemplo.test`, role: "user", membershipRole: "company_admin", membershipStatus: "active" })), total: fake.members.length });
@@ -363,11 +458,7 @@ export function settingsRoutes(fake: FakeSettings): { get: Handler; post: Handle
     }
     const regime = /^\/api\/fiscal\/profile\/([^/]+)\/regime$/u;
     if (regime.test(path)) {
-      const id = estabOf(path, regime);
-      const versions = fake.profiles.get(id) ?? [];
-      const created = makeProfile({ id: `perfil-${versions.length + 1}`, establishmentId: id, regime: body.regime as FiscalProfileVersion["regime"], validFrom: String(body.validFrom), reason: String(body.reason), emissionEnvironment: versions.at(-1)?.emissionEnvironment ?? "homologacao" });
-      fake.profiles.set(id, [...versions.map((version, index) => (index === versions.length - 1 ? { ...version, validTo: created.validFrom } : version)), created]);
-      return ok({ profile: created });
+      return ok({ profile: applyRegimeChange(fake, estabOf(path, regime), body) });
     }
     const preview = /^\/api\/fiscal\/profile\/([^/]+)\/activation\/preview$/u;
     if (preview.test(path)) return ok({ preview: previewFor(fake, estabOf(path, preview), body as { emissionEnvironment: EmissionEnvironment; validFrom: string }) });
@@ -440,6 +531,11 @@ export function settingsRoutes(fake: FakeSettings): { get: Handler; post: Handle
       const saved: AutoIssuePending = { ...found, status: "resolvida", resolution: text, resolvedBy: "pessoa-1", resolvedAt: "2026-12-10T15:00:00.000Z" };
       fake.pendings = fake.pendings.map((pending) => (pending.id === id ? saved : pending));
       return ok({ pending: saved });
+    }
+    if (path === "/api/fiscal/v2/tax-rules/icms-base") {
+      const saved = makeIcmsBaseChoice({ version: 2, answer: body.answer as IcmsBaseChoice["answer"], match: { ufOrigin: String(body.uf) }, notes: String(body.reason), validFrom: String(body.validFrom), accountantConfirmed: body.accountantConfirmed === true });
+      fake.icmsBase = { ...fake.icmsBase, choices: [saved] };
+      return ok({ choices: [saved] });
     }
     const validate = /^\/api\/fiscal\/v2\/tax-rules\/([^/]+)\/validate$/u;
     if (validate.test(path)) {

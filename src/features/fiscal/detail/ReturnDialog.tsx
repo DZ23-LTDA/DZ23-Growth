@@ -1,19 +1,21 @@
 import { Loader2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
+import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { STATUS_PRESENTATION } from "../status-presentation";
-import { brl, dateBr } from "../format";
+import { brl, centsFromText, dateBr } from "../format";
 import { CertificateRemovalNext } from "../CertificateRemovalNext";
 import { fiscalDocumentPath } from "../paths";
 
 import { ActionSummary } from "./ActionSummary";
 import { detailErrorInfo, type DetailErrorInfo } from "./api";
+import { HeldReturnSteps } from "./HeldReturnSteps";
 import { useDebouncedValue } from "./hooks";
 import { noteHeading } from "./labels";
 import { useIssueReturn, useRelatedReturns, useReturnPreview } from "./returns-hooks";
@@ -112,6 +114,8 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
   const busyRef = useRef(false);
   const alertRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<DetailErrorInfo | null>(null);
+  const settledHintId = useId();
+  const [settled, setSettled] = useState("");
   const [result, setResult] = useState<ReturnIssueResult | null>(null);
 
   useEffect(() => {
@@ -119,20 +123,40 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
   }, [problem]);
 
   const current = preview.data && !preview.isError && JSON.stringify(debounced) === JSON.stringify(lines) && !invalid ? preview.data : null;
-  const canConfirm = current !== null && current.capability.available && !issue.isPending && !preview.isFetching;
+  const amountCents = current?.preview.result.totals.documentCents ?? 0;
+  const settledCents = centsFromText(settled);
+  // Vazio: nada foi acertado por fora. Com desconto à mão na conta da venda, o servidor exige o valor, nem que seja zero.
+  const handDiscountCents = current?.handDiscountCents ?? 0;
+  const settledWrong = settled.trim() !== "" && (settledCents === null || (current !== null && settledCents > amountCents));
+  const settledMissing = handDiscountCents > 0 && settled.trim() === "";
+  const canConfirm = current !== null && !settledWrong && !settledMissing && (current.capability.available || current.blocked === true) && !issue.isPending && !preview.isFetching;
 
   const confirm = async (data: ReturnPreview) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setProblem(null);
     try {
-      setResult(await issue.mutateAsync({ lines, previewHash: data.previewHash, idempotencyKey: keeper.keyFor(data.previewHash) }));
+      setResult(await issue.mutateAsync({ lines, previewHash: data.previewHash, idempotencyKey: keeper.keyFor(`${data.previewHash}:${settledCents ?? ""}`),
+        ...(settledCents === null ? {} : { settledByHandCents: settledCents }) }));
     } catch (error) {
       setProblem(detailErrorInfo(error));
     } finally {
       busyRef.current = false;
     }
   };
+
+  if (problem?.heldTaskId) {
+    return (
+      <>
+        <div role="status" aria-label="Devolução guardada" className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+          <p>{problem.message}</p>
+          {problem.held ? <HeldReturnSteps held={problem.held} /> : null}
+          <Link to="/tasks" onClick={onClose} className="font-medium underline underline-offset-4">Abrir Tarefas</Link>
+        </div>
+        <DialogFooter><Button type="button" onClick={onClose}>Fechar</Button></DialogFooter>
+      </>
+    );
+  }
 
   if (result) {
     const status = STATUS_PRESENTATION[result.document.status];
@@ -191,6 +215,20 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
         {previewProblem ? <div role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-3 font-medium text-danger">{previewProblem.message}</div> : null}
         {preview.isFetching && lines.length > 0 ? <p role="status" className="text-muted-foreground">Calculando a prévia no servidor…</p> : null}
         {current ? <PreviewSummary data={current} /> : null}
+        {current ? (
+          <div className="space-y-2 rounded-md border border-border p-3">
+            {handDiscountCents > 0 ? (
+              <p role="note" aria-label="Desconto já lançado nesta venda">
+                A conta desta venda já tem {brl(handDiscountCents)} de desconto lançado à mão. Diga quanto dele é desta devolução, para o DZ23 não abater duas vezes. Se não é desta, informe 0.
+              </p>
+            ) : null}
+            <Field label="Quanto você já descontou ou devolveu por fora (R$)">
+              <Input inputMode="decimal" autoComplete="off" className="max-w-40" value={settled} required={handDiscountCents > 0} aria-invalid={settledWrong} aria-describedby={settledHintId} onChange={(event) => setSettled(event.target.value)} />
+            </Field>
+            <p id={settledHintId} className="text-xs text-muted-foreground">Preencha só se já acertou com o cliente fora do DZ23 ou no Financeiro. O DZ23 lança só o que falta.</p>
+            {settledWrong ? <p role="alert" className="text-xs text-danger">Informe um valor em reais, como 50,00, até {brl(amountCents)}.</p> : null}
+          </div>
+        ) : null}
         {problem ? (
           <div ref={alertRef} role="alert" tabIndex={-1} className="space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3 text-danger outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <p className="font-medium">{problem.message}</p>
@@ -204,14 +242,25 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
         <Button type="button" disabled={!canConfirm} aria-busy={issue.isPending} onClick={() => current && void confirm(current)}>
           {issue.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-          Confirmar devolução
+          {current?.blocked ? "Guardar a devolução" : "Confirmar devolução"}
         </Button>
       </DialogFooter>
     </>
   );
 }
 
-function PreviewSummary({ data }: { data: ReturnPreview }) {
+function ClosingDifference({ paidCents, returnedCents, rounding }: NonNullable<ReturnPreview["closing"]>) {
+  const difference = returnedCents - paidCents;
+  return (
+    <p role="note" aria-label="Diferença para o que o cliente pagou" className="rounded-md border border-warning/40 bg-warning/10 p-3 tabular-nums">
+      O cliente pagou {brl(paidCents)}. Com esta devolução, as notas de devolução somam {brl(returnedCents)}: {brl(Math.abs(difference))} {difference > 0 ? "a mais" : "a menos"}.{" "}
+      {rounding ? "É arredondamento do imposto. Acerte essa diferença com o cliente."
+        : "O imposto calculado hoje é diferente do cobrado na venda. Confirme com o contador antes de devolver."}
+    </p>
+  );
+}
+
+export function PreviewSummary({ data }: { data: ReturnPreview }) {
   const cfops = [...new Set(data.preview.items.map((item) => item.cfop).filter((cfop): cfop is string => cfop !== null))];
   return (
     <div className="space-y-3">
@@ -239,6 +288,7 @@ function PreviewSummary({ data }: { data: ReturnPreview }) {
           ))}
         </ul>
       </div>
+      {data.closing ? <ClosingDifference {...data.closing} /> : null}
       {!data.capability.available ? (
         <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3">{data.capability.reason ?? "O emissor desta empresa não faz devolução neste modelo."}</p>
       ) : null}

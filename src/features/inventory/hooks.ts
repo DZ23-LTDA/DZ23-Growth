@@ -11,6 +11,7 @@ import {
   cancelCount,
   cancelProduction,
   closeCount,
+  completePendingSaleOutput,
   completeProduction,
   createBom,
   createProductionOrder,
@@ -50,6 +51,9 @@ import {
   listLocations,
   listLots,
   listMovements,
+  listPendingSaleOutputs,
+  listPendingSaleReturns,
+  completePendingSaleReturn,
   listReservations,
   listTransfers,
   previewReverse,
@@ -68,6 +72,7 @@ import {
   type LotFilters,
   type MovementBody,
   type MovementFilters,
+  type PendingSaleReturnKey,
   type ReservationFilters,
   type ReserveBody,
   type TransferBody,
@@ -83,6 +88,27 @@ export function useInventoryCompanyId(): string {
 export function useLocations(enabled = true) {
   const companyId = useInventoryCompanyId();
   return useQuery({ queryKey: inventoryKeys.locations(companyId), queryFn: listLocations, enabled });
+}
+
+/** PEND-278: só lê quando a pessoa pede (`enabled`). */
+export function usePendingSaleOutputs(after: string | null, enabled: boolean) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.pendingSaleOutputs(companyId, after), queryFn: () => listPendingSaleOutputs(after), enabled, staleTime: 0, gcTime: 0, retry: false });
+}
+
+export function useCompletePendingSaleOutput() {
+  const onSettled = useRefresh();
+  return useMutation({ mutationFn: completePendingSaleOutput, onSettled });
+}
+
+export function usePendingSaleReturns(after: PendingSaleReturnKey | null, enabled: boolean) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.pendingSaleReturns(companyId, after ? `${after.returnId}:${after.saleId}` : null), queryFn: () => listPendingSaleReturns(after), enabled, staleTime: 0, gcTime: 0, retry: false });
+}
+
+export function useCompletePendingSaleReturn() {
+  const onSettled = useRefresh();
+  return useMutation({ mutationFn: completePendingSaleReturn, onSettled });
 }
 
 export function useBalances(filters: BalanceFilters) {

@@ -16,7 +16,7 @@ import { establishmentsFromBackend, profilesFromService, type EstablishmentRowsS
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { FOCUS_SIMULATOR_DEFAULT_TOKEN, startFocusNfeSimulator, type FocusNfeSimulator } from '../scripts/simuladores/focus-nfe-simulador.js';
 import { validEnv } from './helpers/env.js';
-import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, syntheticOriginKind } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, syntheticOriginKind, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import {
   FOCUS_TEST_CITIES,
   cteEnvelope,
@@ -131,7 +131,7 @@ describeWithDatabase('F4-FOCUS-PONTE: Focus por estabelecimento e por modelo na 
     });
     issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
-      providers: router, quota: fakeQuota(), clock,
+      providers: router, quota: fakeQuota(), clock: emissionClock,
     });
     cancellation = new FiscalCancellationService({ backend: postgresFiscalIssuanceBackend(database), providers: router, clock });
 

@@ -46,7 +46,8 @@ describe('constantes do financeiro', () => {
     for (const origin of LOCKED_ORIGINS) expect(FINANCE_ORIGINS).toContain(origin);
     expect(FINANCE_PAYMENT_METHODS).toHaveLength(22);
     expect(new Set(FINANCE_PAYMENT_METHODS).size).toBe(22);
-    expect(DRE_GROUPS).toHaveLength(11);
+    // R27: o imposto cobrado do cliente (tributos_cobrados) é o décimo segundo.
+    expect(DRE_GROUPS).toHaveLength(12);
   });
 
   it('condições padrão: multa 2 %, juros 1 % ao mês, sem desconto nem carência', () => {
@@ -78,9 +79,9 @@ describe('computeAmountDue', () => {
     });
   });
 
-  it('vencimento no sábado pago na terça: juros contados do vencimento original', () => {
+  it('vencimento no sábado pago na terça: juros contados do próximo dia útil', () => {
     expect(computeAmountDue({ openCents: 40000, dueDate: '2027-03-13', payDate: '2027-03-16', terms: DEFAULT_CHARGE_TERMS })).toEqual({
-      principalCents: 40000, fineCents: 800, interestCents: 40, discountCents: 0, totalCents: 40840, lateDays: 3,
+      principalCents: 40000, fineCents: 800, interestCents: 13, discountCents: 0, totalCents: 40813, lateDays: 1,
     });
   });
 

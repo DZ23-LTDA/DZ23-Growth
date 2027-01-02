@@ -34,13 +34,14 @@ import {
   recordScenarioRules,
   resolverOf,
 } from './fiscal-cenarios.js';
-import { FakeFiscalProvider, authorizedOutcome, calculations, fakeQuota, fakeResolver } from './fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, authorizedOutcome, calculations, fakeQuota, fakeResolver, syntheticRequestVault } from './fiscal-issuance-fakes.js';
 import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesPort } from './sales-test-ports.js';
 
 import type { AuditEvent } from '../../api/src/audit-trail/index.js';
 import type { Establishment } from '../../api/src/establishments/establishment.types.js';
 import type { FiscalActorContext, FiscalAuditEventInput, FiscalProviderResolver, FiscalScope } from '../../api/src/fiscal/issuance/index.js';
-import type { PosSaleFiscalStatus } from '../../api/src/fiscal/origins/index.js';
+import type { PosCardCharge, PosSaleFiscalStatus } from '../../api/src/fiscal/origins/index.js';
+import type { PaymentMethod } from '../../shared/src/sales.js';
 import type { SaleFiscalDocumentSummary } from '../../api/src/sales/sales.ports.js';
 import type { SalesContext } from '../../api/src/sales/sales.service.js';
 import type { ScenarioRule } from './fiscal-cenarios.js';
@@ -69,15 +70,18 @@ export function matrizSintetica(overrides: Partial<Establishment> = {}): Establi
 }
 
 /** `providers`: o emissor da emissão (padrão: o provedor falso que autoriza); o teste ponta a ponta passa o adaptador real. */
-export async function salesFiscalHarness(scope: FiscalScope, options: { providers?: FiscalProviderResolver } = {}) {
+export async function salesFiscalHarness(scope: FiscalScope, options: { providers?: FiscalProviderResolver;
+  liveReturn?: (saleId: string) => Promise<SaleFiscalDocumentSummary | null>; /** Relógio da prévia e da emissão (padrão: `NOW`). */ now?: () => Date;
+  /** Relógio do servidor quando grava a venda (padrão: o da prévia). */ recordedNow?: () => Date } = {}) {
   const parties = new InMemoryPartiesRepository();
   const catalog = new InMemoryCatalogRepository();
   const pricing = new InMemoryPricingRepository();
-  const salesRepository = new InMemorySalesRepository();
+  const recordedNow = options.recordedNow ?? options.now ?? (() => new Date(NOW));
+  const salesRepository = new InMemorySalesRepository({ now: recordedNow });
   const contracts = new InMemoryContractsRepository();
   const fiscal = inMemoryFiscalIssuanceBackend();
   const links = new InMemoryFiscalOriginLinkRepository();
-  const clock = { now: () => new Date(NOW) };
+  const clock = { now: options.now ?? (() => new Date(NOW)) };
 
   const documentsForSale = async (_scope: FiscalScope, saleId: string): Promise<SaleFiscalDocumentSummary[]> => {
     const linked = new Set(links.rows.filter((row) => row.tenantId === scope.tenantId && row.companyId === scope.companyId && row.salesDocumentId === saleId)
@@ -88,7 +92,7 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
       attempt: row.attempt, createdAt: row.createdAt,
     }));
   };
-  const store = inMemorySalesStore(salesRepository, { fiscal: staticSaleFiscalView(documentsForSale) });
+  const store = inMemorySalesStore(salesRepository, { fiscal: staticSaleFiscalView(documentsForSale, options.liveReturn ? (_scope, saleId) => options.liveReturn!(saleId) : undefined) });
   const sales = new SalesService({
     store, lookups: { parties, catalog, pricing }, receivables: new RecordingReceivablesPort(scope), commissions: new RecordingCommissionsPort(),
     inventory: new RecordingInventoryPort(), today: () => TODAY,
@@ -96,7 +100,7 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
 
   // Cadastros SINTETICOS.
   const cliente = await parties.create(undefined, scope, {
-    kind: 'pj', roles: ['customer'], name: 'Cliente Contribuinte SINTETICO', document: { kind: 'cnpj', value: '11222333000181' },
+    kind: 'pj', roles: ['customer'], name: 'Cliente Contribuinte SINTETICO', buyerType: 'particular', document: { kind: 'cnpj', value: '11222333000181' },
     stateRegistration: '110042490114', stateRegistrationUf: 'SP', taxpayerIndicator: 'contribuinte',
     addresses: [{ kind: 'principal', street: 'Rua A', number: '10', district: 'Centro', city: 'São Paulo', cityIbge: '3550308', state: 'SP', postalCode: '01001000' }],
   }, 'user-dono');
@@ -123,7 +127,7 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
   context.state.operations.set(NFCE_RULE, operationFor({ id: NFCE_RULE, name: 'Venda ao consumidor SINTETICO', documentType: 'nfce', ibsCbs: REFORM }));
   context.state.operations.set(NFSE_RULE, operationFor({ id: NFSE_RULE, name: 'Prestação de serviço SINTETICO', documentType: 'nfse', cfopInternal: null,
     cfopInterstate: null, cfopExport: null, icms: { cst: null }, pisCofins: { cst: '01' }, iss: { lc116: '0107', ratePpm: 20000, retained: false }, ibsCbs: REFORM }));
-  const preview = new FiscalPreviewService({ context, resolver: resolverOf(taxRules), codes: () => officialCodeLookup(), clock });
+  const preview = new FiscalPreviewService({ context, resolver: resolverOf(taxRules, options.now ? '2027-12-31T23:00:00.000Z' : undefined), codes: () => officialCodeLookup(), clock });
 
   const establishments = new Map<string, Establishment>([[MATRIZ, matrizSintetica({ companyId: scope.companyId })]]);
   const drafts = {
@@ -134,9 +138,17 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
 
   // Situação das vendas no caixa (`pos_sales`): o espelho em Vendas só é cancelado depois, pela sincronização.
   const posSales = new Map<string, PosSaleFiscalStatus>();
-  const sources = inMemoryFiscalOriginSources({ sales: salesRepository, parties, catalog, contracts, posSales });
+  /** Cobranças da maquininha por venda do caixa. */
+  const posCards = new Map<string, PosCardCharge[]>();
+  /** Hora, registro, turno e fuso da venda no caixa; sem eles, vale o dia do espelho. */
+  const posMoments = new Map<string, PosSaleMoment>();
+  const sources = inMemoryFiscalOriginSources({ sales: salesRepository, parties, catalog, contracts, posSales, posCards, posMoments });
   // ONB-T18: a emissão manual com a identificação do cadastro (como no app).
   const origins = dispatchFiscalOriginReaders(salesFiscalOriginReaders(sources), withManualIdentification(manualFiscalOriginReader(), sources));
+  /** Marcação de venda sem nota pelo DZ23, por venda de Vendas ou do caixa: a que vale ou a desfeita. */
+  const marks = new Map<string, 'valendo' | 'desfeita'>();
+  const saleMarks = { of: async (_tx: unknown, _scope: FiscalScope, sale: { salesDocumentId: string; posSaleId: string | null }) =>
+    marks.get(sale.posSaleId ?? sale.salesDocumentId) ?? null };
   const provider = new FakeFiscalProvider();
   // NFS-e municipal: a prova é número + código de verificação (catálogo da D1b).
   provider.issueScript = (_reference, type) => (type === 'nfse' ? authorizedOutcome(type, 1, { verificationCode: 'VERIF-SINTETICO' }) : authorizedOutcome(type));
@@ -144,8 +156,9 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
   const issuanceComposer = withOriginDrafts(createTaxFiscalDocumentComposer(preview), drafts);
   const calculationSink = calculations();
   const quota = fakeQuota();
-  const issuance = new FiscalIssuanceService({ backend: fiscal, origins, composer: issuanceComposer, calculations: calculationSink, providers, quota, clock });
-  const service = new OriginFiscalService({ backend: fiscal, origins, drafts, preview, issuance, links });
+  const issuance = new FiscalIssuanceService({ backend: fiscal, origins, composer: issuanceComposer, calculations: calculationSink, providers, quota, clock, saleMarks,
+    requestVault: syntheticRequestVault() });
+  const service = new OriginFiscalService({ backend: fiscal, origins, drafts, preview, issuance, links, clock, saleMarks });
 
   const audits: FiscalAuditEventInput[] = [];
   const salesAudits: AuditEvent[] = [];
@@ -181,19 +194,26 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
   };
 
   /** Venda do PDV já espelhada em Vendas (o espelho é o que a ponte do PDV grava). */
-  const posSale = async (posSaleId: string, items: Array<{ itemId: string; quantity: string; unitPriceCents: number }>, partyId = posConsumerPartyId(scope)) => {
+  const posSale = async (posSaleId: string, items: Array<{ itemId: string; quantity: string; unitPriceCents: number }>, partyId = posConsumerPartyId(scope), method?: PaymentMethod) => {
     posSales.set(posSaleId.toLowerCase(), 'concluida');
-    return store.transaction(scope, (tx) => sales.createConfirmedSaleInTransaction(tx, salesContext(POS_SYSTEM_ACTOR), {
+    const mirror = await store.transaction(scope, (tx) => sales.createConfirmedSaleInTransaction(tx, salesContext(POS_SYSTEM_ACTOR), {
       idempotencyKey: `pdv-venda:${posSaleId}`, origin: 'pdv', partyId, items, overrideCreditLimit: true,
+      ...(method ? { installments: [{ number: 1, dueDate: TODAY, amountCents: items.reduce((sum, item) => sum + Number(item.quantity) * item.unitPriceCents, 0), method }] } : {}),
     }));
+    if (!posMoments.has(posSaleId.toLowerCase())) posMoments.set(posSaleId.toLowerCase(), { recordedAt: recordedNow(), soldOfflineAt: new Date(`${mirror.issueDate}T15:00:00.000Z`),
+      shiftOpenedAt: null, shiftClosedAt: null, timeZone: 'America/Sao_Paulo' });
+    return mirror;
   };
   /** Cancelamento gravado no caixa, antes de a sincronização cancelar o espelho. */
   const cancelAtCashier = (posSaleId: string) => { posSales.set(posSaleId.toLowerCase(), 'cancelada'); };
 
+  /** A venda não existe no caixa (só o espelho em Vendas). */
+  const forgetAtCashier = (posSaleId: string) => { posSales.delete(posSaleId.toLowerCase()); };
+
   return {
     scope, parties, catalog, salesRepository, contracts, store, sales, fiscal, links, preview, context, establishments, drafts, provider, providers,
-    issuance, issuanceComposer, calculationSink, quota, service, origins, audits, salesAudits, actor, salesContext, sale, contractCycle, posSale,
-    cancelAtCashier,
+    posMoments, sources, issuance, issuanceComposer, calculationSink, quota, service, origins, audits, salesAudits, actor, salesContext, sale, contractCycle, posSale,
+    cancelAtCashier, forgetAtCashier, posSales, posCards, marks, saleMarks,
     cliente, semEndereco, mesa, cadeira, semNcm, suporte,
   };
 }

@@ -22,9 +22,9 @@ import { configureFiscal, connectSecrets } from "./helpers/f4-fiscal-setup";
 import { workerClockBeforeDeadline } from "./helpers/f4-recebidas-data";
 
 /**
- * F4-J2 passo 4 — notas recebidas, contra o simulador do open_notas_br (3 documentos SINTÉTICOS por CNPJ: NF-e de
- * fornecedor em resumo, CT-e e NFS-e tomada; prazo de manifestação da NF-e = emissão + 90 dias; a emissão é a de ONTEM, fixada pelo playwright.f4.config.ts — F5-J2B-FIX):
- *   "Buscar agora" traz as 3; ciência na NF-e → o XML completo chega e é baixado; "Lançar conta a pagar" com as parcelas
+ * F4-J2 passo 4 — notas recebidas, contra o simulador do open_notas_br (2 documentos SINTÉTICOS por CNPJ: NF-e de
+ * fornecedor em resumo e CT-e; JUNCAO-R27-W1: a NFS-e tomada saiu, porque o emissor de verdade não a distribui; prazo de manifestação da NF-e = emissão + 90 dias; a emissão é a de ONTEM, fixada pelo playwright.f4.config.ts — F5-J2B-FIX):
+ *   "Buscar agora" traz as 2; ciência na NF-e → o XML completo chega e é baixado; "Lançar conta a pagar" com as parcelas
  *   do XML; "Operação não realizada" sem justificativa não sai (o botão de confirmar fica travado até a justificativa ter o
  *   mínimo); o alerta de prazo aparece depois da rotina `prazos-manifestacao` rodar com o relógio a 5 dias do prazo.
  */
@@ -59,11 +59,11 @@ test.describe("F4-J2 notas recebidas e manifestação", () => {
     await startTrace(context, `${testInfo.title} (${testInfo.project.name})`);
     const summary: Record<string, unknown> = { projeto: testInfo.project.name };
 
-    await test.step("Buscar agora traz as 3 notas SINTÉTICAS", async () => {
+    await test.step("Buscar agora traz a NF-e e o CT-e SINTÉTICOS", async () => {
       await openReceived(page);
       await page.getByRole("button", { name: "Buscar agora" }).first().click();
       await expect(page.getByRole("status").filter({ hasText: "Busca concluída" })).toBeVisible({ timeout: 60_000 });
-      await expect(receivedRows(page, isMobile)).toHaveCount(3);
+      await expect(receivedRows(page, isMobile)).toHaveCount(2);
       await expect(noteRow(page, isMobile, SUPPLIER)).toContainText(formatCents(NFE_CENTS));
       summary.buscadas = await receivedRows(page, isMobile).count();
     });

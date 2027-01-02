@@ -63,6 +63,8 @@ export interface ItemLine {
   discount: string;
   /** Custo unitário do cadastro (só mostrado a quem tem products.edit). */
   costCents?: number;
+  /** Tipo do item no catálogo: serviço sai em NFS-e, o resto em NF-e. */
+  type?: "produto" | "servico" | "kit";
   /** De onde veio o preço (lista_item, lista_percentual, variacao, item; "manual" = digitado). */
   priceSource?: string;
   /** Tabela de preço que deu o preço da linha. */
@@ -101,6 +103,8 @@ export interface SalesFormValues {
   financeCategoryId: string;
   costCenterId: string;
   items: ItemLine[];
+  /** R27: os serviços que a pessoa separou para a segunda venda, aberta quando esta for salva. */
+  later?: ItemLine[];
   discountType: "valor" | "percentual";
   discountValue: string;
   freight: string;
@@ -118,6 +122,18 @@ export interface SalesFormValues {
   fiscalOperationNature: string;
   fiscalNotes: string;
   recurrence: RecurrenceValues;
+}
+
+/**
+ * R27: a venda com mercadoria e serviço separada em duas. A mercadoria fica (com frete e outros custos); o serviço vai para `later`.
+ * `null` quando dividir pede uma decisão da pessoa: desconto em reais no total, parcelas digitadas à mão ou item sem tipo conhecido.
+ */
+export function splitByNote(values: SalesFormValues): Pick<SalesFormValues, "items" | "later"> | null {
+  if (values.kind === "recorrente" || values.customInstallments || values.items.some((line) => line.type === undefined)) return null;
+  if (values.discountType === "valor" && (parseMoneyCents(values.discountValue) ?? 0) > 0) return null;
+  const later = values.items.filter((line) => line.type === "servico");
+  if (later.length === 0 || later.length === values.items.length) return null;
+  return { items: values.items.filter((line) => line.type !== "servico"), later };
 }
 
 export function emptySalesForm(kind: SalesFormKind, options: { today: string }): SalesFormValues {

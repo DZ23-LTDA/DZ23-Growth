@@ -55,14 +55,14 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
 
   it("SEG-13: a venda fora do normal aparece com o motivo em português para quem aprova vendas, sem botão de decisão", async () => {
     server = newPosFake({ offlineSales: [
-      makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000301", state: "aceita", operatorName: "Bia SINTETICO", conflicts: [{ kind: "fora_do_normal", reasons: ["valor_alto", "aparelho_parado", "motivo_novo"] }] }),
+      makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000301", state: "aceita", operatorName: "Bia SINTETICO", conflicts: [{ kind: "fora_do_normal", reasons: ["valor_alto", "dia_da_virada", "motivo_novo"] }] }),
       makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000302", state: "aceita", conflicts: [] }),
     ] });
     installPosFake(mockedApi, server);
     const { container } = renderPos(<PendingSyncPanel />);
     const region = await screen.findByRole("region", { name: "Vendas fora do normal" });
     expect(within(region).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(region).getByText("Fora do normal: valor muito acima do costume; aparelho estava parado há dias; venda diferente do costume.")).toBeInTheDocument();
+    expect(within(region).getByText("Fora do normal: valor muito acima do costume; pela hora do aparelho foi feita antes da mudança do imposto, mas o sistema só confirmou depois: a nota sai com o dia em que a venda chegou, e quem confere isso é o contador; venda diferente do costume.")).toBeInTheDocument();
     expect(within(region).getByText(/por Bia SINTETICO/u)).toBeInTheDocument();
     expect(within(region).queryByRole("button")).toBeNull();
     await expectNoAxeViolations(container);
@@ -205,6 +205,12 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     // A recusa guardada no servidor não ganha aviso local (aparece em "Vendas que chegaram da fila").
     expect(within(local).getAllByText(/O servidor não guardou esta venda|de um turno anterior/u)).toHaveLength(2);
     await expectNoAxeViolations(container);
+  });
+
+  it("R27: venda sem internet para cliente que pode ser órgão público: a pendência diz por que a nota não sai e o que fazer", async () => {
+    server.offlineSales = [makeOfflineSale({ conflicts: [{ kind: "comprador_publico", code: "PUBLIC_BUYER_UNCONFIRMED", message: "O cadastro deste cliente não diz se ele é particular ou órgão público.", nextStep: "Responda no cadastro do cliente." }] })];
+    renderPos(<PendingSyncPanel />);
+    expect(await screen.findByText(/não diz se ele é particular ou órgão público.*a nota dela não sai assim.*Responda no cadastro do cliente/u)).toBeInTheDocument();
   });
 
   it("Enviar agora roda a sincronização", async () => {

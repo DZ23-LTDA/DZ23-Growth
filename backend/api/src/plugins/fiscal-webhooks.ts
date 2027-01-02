@@ -118,7 +118,7 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 const schema = {
   tags: ['Fiscal'],
   summary: 'Aviso (webhook) do provedor fiscal: só agenda a reconsulta da nota',
-  description: 'F4-D5. Pública: token secreto no caminho (por empresa) + autenticação do provedor no cabeçalho (open_notas_br: X-Notasbr-Signature '
+  description: 'F4-D5. Pública: token secreto no caminho (por empresa) + autenticação do provedor no cabeçalho (emissor fiscal: X-Notasbr-Signature '
     + 'HMAC-SHA256 com janela de 300 s; Focus: cabeçalho de autorização do gatilho). Corpo até 256 KB. Nunca muda o estado pela mensagem: a nota '
     + 'pendente com a referência é reconsultada pelo worker. Inválido → 400 sem detalhe; repetido → 200 sem efeito.',
   // Só descreve (quem valida é o zod, para todo erro sair como 400 FISCAL_WEBHOOK_INVALID, sem detalhe).

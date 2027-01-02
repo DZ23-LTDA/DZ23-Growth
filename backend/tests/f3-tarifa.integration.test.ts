@@ -117,6 +117,8 @@ describeWithDatabase('F3-TARIFA: tarifa do provedor no PostgreSQL', () => {
   afterAll(async () => {
     await simulator?.close().catch(() => undefined);
     const ids = [tenantId];
+    // O aviso de estorno aponta para a cobrança e só sai com a trava desligada.
+    for (const command of ['ALTER TABLE fin_refund_notices DISABLE TRIGGER USER', `DELETE FROM fin_refund_notices WHERE tenant_id = '${tenantId}'`, 'ALTER TABLE fin_refund_notices ENABLE TRIGGER USER']) await admin.query(command);
     await admin.query('DELETE FROM fin_charge_payment_rechecks WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     const tables = ['accounting_events', 'fin_reconciliation_items', 'fin_reconciliations', 'fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items',

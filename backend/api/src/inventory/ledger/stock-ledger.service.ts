@@ -159,7 +159,9 @@ function normalize(request: StockMovementRequest, index: number): Normalized {
   if (kind === 'purchase_return' && returns === null) throw invalid(index, 'devolução de compra precisa do recebimento original (returnsMovementId).');
   if (kind === 'purchase_return' && reverses !== null) throw invalid(index, 'devolução de compra usa returnsMovementId (o recebimento original).');
   if (kind === 'adjustment' && returns !== null) throw invalid(index, 'o estorno manual usa reversesMovementId.');
-  if (!isReturnKind && kind !== 'purchase_return' && kind !== 'adjustment' && (reverses !== null || returns !== null)) {
+  // `sale_output` com estorno só existe para tirar de novo o que uma devolução do cliente pôs de volta (PEND-328; a original é conferida em `checkItem`).
+  const undoesReturn = kind === 'sale_output' && reverses !== null;
+  if (!isReturnKind && kind !== 'purchase_return' && kind !== 'adjustment' && !undoesReturn && (reverses !== null || returns !== null)) {
     throw new InventoryLedgerError('INVENTORY_MOVEMENT_NOT_REVERSIBLE', `Pedido ${index + 1}: o tipo ${kind} não estorna nem devolve movimento.`, { requestIndex: index });
   }
   const direction = request.direction ?? null;
@@ -590,6 +592,11 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
           results.push(await this.applyOut(context, fixedLot.get(item.index) ?? null, quantity, { mode: 'valued', desired: Math.abs(original.valueCents) }, null, { reverses: original.id }, item.effectKey));
         }
         returned.set(original.id, { qtyMilli: quantity, valueCents: Math.abs(original.valueCents), reversed: true });
+      } else if (item.kind === 'sale_output' && original) {
+        if (totals!.reversed) throw new InventoryLedgerError('INVENTORY_MOVEMENT_ALREADY_REVERSED', undefined, { movementId: original.id });
+        const valueCents = Math.abs(original.valueCents);
+        results.push(await this.applyOut(context, fixedLot.get(item.index) ?? null, item.qtyMilli, { mode: 'valued', desired: valueCents }, null, { reverses: original.id }, item.effectKey));
+        returned.set(original.id, { qtyMilli: item.qtyMilli, valueCents, reversed: true });
       } else if (TWO_WAY_KINDS.has(item.kind) && item.direction === 'in') {
         const state = company.get(item.productId)!;
         const reference = state.qty > 0 ? { qtyMilli: state.qty, valueCents: state.value } : await this.repository.lastNonZeroPosition(tx, scope, item.productId);
@@ -672,18 +679,22 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
       const original = originals.get(originalId);
       if (!original) throw new InventoryLedgerError('INVENTORY_MOVEMENT_NOT_FOUND', undefined, { movementId: originalId, requestIndex: item.index });
       if (original.productId !== item.productId) throw invalid(item.index, 'o movimento original é de outro produto.');
-      if (original.reversesMovementId !== null || original.returnedMovementId !== null) {
+      // PEND-328: a volta de uma devolução do cliente é desfeita quando a nota dela é cancelada, inteira e pela mesma venda.
+      const undoesReturn = item.kind === 'sale_output' && original.kind === 'sale_reversal' && original.returnedMovementId !== null
+        && item.origin.kind === original.originKind && item.origin.id === original.originId;
+      if (undoesReturn && item.qtyMilli !== Math.abs(original.qtyMilli)) throw invalid(item.index, 'o estorno da devolução tira a quantidade inteira que voltou.');
+      if (!undoesReturn && (original.reversesMovementId !== null || original.returnedMovementId !== null)) {
         throw new InventoryLedgerError('INVENTORY_MOVEMENT_NOT_REVERSIBLE', 'Estorno ou devolução não se estorna nem se devolve. Para refazer, lance um movimento novo.', { movementId: original.id });
       }
       const expected = RETURN_OF[item.kind];
       const legacy = original.locationId === null;
-      const allowed = expected !== undefined
+      const allowed = undoesReturn || (expected !== undefined
         ? original.kind === expected && (!legacy || (item.reversesMovementId !== null && item.kind === 'pos_reversal'))
         : item.kind === 'purchase_return'
           ? original.kind === 'purchase_receipt' && !legacy
           : item.kind === 'adjustment' && !legacy && (MANUALLY_REVERSIBLE_KINDS.has(original.kind)
             || (DOCUMENT_REVERSIBLE_KINDS.has(original.kind) && item.reversesMovementId !== null
-              && item.origin.kind === original.originKind && item.origin.id === original.originId));
+              && item.origin.kind === original.originKind && item.origin.id === original.originId)));
       if (!allowed) throw new InventoryLedgerError('INVENTORY_MOVEMENT_NOT_REVERSIBLE', undefined, { movementId: original.id, kind: original.kind, requestIndex: item.index });
       // Junção O3 (auditoria F5-O2): o estorno total volta para o MESMO depósito e o MESMO lote da original (o valor exato da
       // saída só faz sentido no saldo de onde ela saiu). Legado sem depósito (antes da abertura) segue a regra antiga.
@@ -806,7 +817,8 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
     if (reservedAfter < 0) throw new InventoryLedgerError('INVENTORY_LEDGER_INCONSISTENT', undefined, { reservationId: reservation?.id });
     const available = balance.onHand - reservedAfter - balance.blocked;
     if (available < qtyMilli) throw insufficient(product, location, lotId, Math.max(0, available), qtyMilli);
-    if (lotId && EXPIRED_REFUSED_KINDS.has(item.kind) && isExpired(context.lots.get(lotId)?.expiresOn ?? null, context.today)) {
+    // Estorno de devolução tira do lote em que a mercadoria entrou, mesmo vencido: nada está sendo vendido.
+    if (lotId && !link?.reverses && EXPIRED_REFUSED_KINDS.has(item.kind) && isExpired(context.lots.get(lotId)?.expiresOn ?? null, context.today)) {
       throw new InventoryLedgerError('INVENTORY_LOT_EXPIRED', undefined, { productId: item.productId, locationId: item.locationId, lotId });
     }
     const state = context.company.get(item.productId)!;

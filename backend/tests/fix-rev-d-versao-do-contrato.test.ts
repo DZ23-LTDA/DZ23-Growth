@@ -14,6 +14,7 @@ import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 import { InMemoryPricingRepository } from '../api/src/pricing/index.js';
 import { InMemoryContractNotices, inMemoryAdjustmentLocks } from '../api/src/recurring-contracts/adjustment.service.js';
 import { InMemoryBillingParties, InMemoryBillingRuns, RecurringBillingJob } from '../api/src/recurring-contracts/billing.job.js';
+import { InMemoryHandCharges } from '../api/src/recurring-contracts/hand-charge.js';
 import { inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
 import { validEnv } from './helpers/env.js';
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
@@ -52,7 +53,7 @@ async function setup() {
     store, locks: inMemoryAdjustmentLocks, notices: new InMemoryContractNotices(), runs: new InMemoryBillingRuns(), parties: new InMemoryBillingParties(),
     sales: { createSale: async (_tx, _scope, input) => ({ id: randomUUID(), number: 1, totalCents: input.amountCents }) },
     indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }),
-    companies: { list: async () => [scope] },
+    handCharges: new InMemoryHandCharges(), companies: { list: async () => [scope] },
     lease: { run: async (_key, task) => ({ acquired: true, value: await task({ fencingToken: '1', holderId: 'teste', checkpoint: async () => undefined }) }) },
     audit: async () => undefined,
   });

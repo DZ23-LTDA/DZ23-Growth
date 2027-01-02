@@ -26,7 +26,7 @@ describe('o que é fora do normal', () => {
   };
   const habits: OfflineSaleHabits = { receivedToday: 3, warnedToday: false, receivedTodayCents: 20_000, warnedTotalToday: false, recentSales: 200, averageCents: 6_000 };
   const reasons = (extra: Partial<Parameters<typeof unusualReasons>[0]> & { total?: number }): OfflineUnusualReason[] => unusualReasons({
-    sale: { ...(pay(extra.total ?? 5_000) as OfflineSaleInput) }, soldAt: at(-30), now: new Date(NOW), device, window: { openedAt: OPENED_AT, closedAt: null }, habits, withoutLicense: false, ...extra,
+    sale: { ...(pay(extra.total ?? 5_000) as OfflineSaleInput) }, soldAt: at(-30), now: new Date(NOW), device, window: { openedAt: OPENED_AT, closedAt: null }, habits, withoutLicense: false, movedByTurn: false, ...extra,
   });
 
   it.each<[string, Partial<Parameters<typeof unusualReasons>[0]> & { total?: number }, OfflineUnusualReason[]]>([
@@ -57,10 +57,34 @@ describe('o que é fora do normal', () => {
     ['mais de cinco dias parado', { device: { ...device, lastHeartbeatAt: at(-5 * DAY - 1) } }, ['aparelho_parado']],
     ['aparelho novo, ainda sem sinal', { device: { ...device, lastHeartbeatAt: null, createdAt: at(-10) } }, []],
     ['empresa sem assinatura', { withoutLicense: true }, ['sem_assinatura']],
+    ['a virada do imposto mudou o dia da venda', { movedByTurn: true }, ['dia_da_virada']],
   ])('%s', (_name, extra, expected) => { expect(reasons(extra)).toEqual(expected); });
 });
 
 describe('a venda fora do normal', () => {
+  it.each([
+    ['28/02 provada só em março', { now: '2027-03-01T13:00:00.000Z', openedAt: '2027-02-28T12:00:00.000Z' }, '2027-02-28T22:00:00.000Z', ['dia_da_virada'], 'pendente'],
+    ['28/02 com o turno fechado em 28/02', { now: '2027-03-01T13:00:00.000Z', openedAt: '2027-02-28T12:00:00.000Z', closedAt: '2027-02-28T23:00:00.000Z' }, '2027-02-28T22:00:00.000Z', null, undefined],
+    ['31/12 provada só em janeiro', { now: '2027-01-01T13:00:00.000Z', openedAt: '2026-12-31T12:00:00.000Z' }, '2026-12-31T22:00:00.000Z', ['dia_da_virada'], 'pendente'],
+  ] as const)('virada do imposto: %s; a que mudou de dia entra e fica a conferir, com o motivo', async (_case, options, soldAt, reasons, approval) => {
+    const env = fakeOfflineSync(options);
+    await env.register();
+    for (const device of env.devices.values()) env.devices.set(device.deviceId, { ...device, lastHeartbeatAt: options.now });
+    const result = await env.service.submit(env.ctx(), env.deviceId, env.sale({ ...pay(5_000), offline: { soldAt } }));
+    expect(result.saleId).not.toBeNull();
+    expect(result.approval?.state).toBe(approval);
+    expect([...env.offline.values()].flatMap((row) => row.conflicts.filter((item) => item.kind === 'fora_do_normal'))).toEqual(reasons === null ? [] : [{ kind: 'fora_do_normal', reasons }]);
+  });
+
+  it('virada do imposto: o dono que vendeu no próprio turno não espera aprovação, e a venda fica na lista com o motivo', async () => {
+    const env = fakeOfflineSync({ now: '2027-03-01T13:00:00.000Z', openedAt: '2027-02-28T12:00:00.000Z' });
+    await env.register();
+    for (const device of env.devices.values()) env.devices.set(device.deviceId, { ...device, lastHeartbeatAt: '2027-03-01T12:59:00.000Z' });
+    const result = await env.service.submit(env.ctx({ isOwner: true }), env.deviceId, env.sale({ ...pay(5_000), offline: { soldAt: '2027-02-28T22:00:00.000Z' } }));
+    expect(result.approval).toBeNull();
+    expect([...env.offline.values()][0]!.conflicts).toContainEqual({ kind: 'fora_do_normal', reasons: ['dia_da_virada'] });
+  });
+
   it('entra, fica marcada para o dono e na trilha; quem enviou não vê o aviso', async () => {
     const env = fakeOfflineSync();
     await env.register();

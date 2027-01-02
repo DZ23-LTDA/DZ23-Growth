@@ -159,6 +159,9 @@ export function syntheticOriginKind(type: DocumentKind): FiscalOriginSnapshot['k
   return 'manual';
 }
 
+/** Relógio da emissão no dia da operação de `fakeOrigins`: a trava da Reforma compara as duas datas, e o teste não pode depender do dia em que roda. */
+export const emissionClock = { now: () => new Date('2026-12-10T15:00:00.000Z') };
+
 /** Origens SINTETICAS: id → dono e data do fato. */
 export function fakeOrigins(owners: Record<string, string> = {}): FiscalOriginReader & { reads: number } {
   const reader = {

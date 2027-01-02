@@ -13,14 +13,15 @@ export const DRE_GROUP_LABELS: Record<DreGroup, string> = {
   impostos_sobre_lucro: "Impostos sobre o lucro",
   investimentos: "Investimentos (compra de equipamentos)",
   retiradas: "Retirada dos sócios",
+  tributos_cobrados: "Impostos cobrados do cliente (você só repassa)",
 };
 
 export const DRE_GROUP_ORDER = Object.keys(DRE_GROUP_LABELS) as DreGroup[];
 
 /** Grupos que fazem sentido para cada tipo (o servidor aceita qualquer um; a tela guia). */
 export const GROUPS_BY_KIND: Record<"receita" | "despesa", readonly DreGroup[]> = {
-  receita: ["receita_bruta", "receitas_financeiras", "outras_receitas"],
-  despesa: ["deducoes", "custos", "despesas_operacionais", "despesas_financeiras", "outras_despesas", "impostos_sobre_lucro", "investimentos", "retiradas"],
+  receita: ["receita_bruta", "receitas_financeiras", "outras_receitas", "tributos_cobrados"],
+  despesa: ["deducoes", "custos", "despesas_operacionais", "despesas_financeiras", "outras_despesas", "impostos_sobre_lucro", "investimentos", "retiradas", "tributos_cobrados"],
 };
 
 const LOCK_REASONS: Record<string, string> = {
@@ -33,6 +34,10 @@ const LOCK_REASONS: Record<string, string> = {
   vendas_produtos: "O DZ23 lança aqui as vendas de produtos e do caixa (PDV).",
   servicos: "O DZ23 lança aqui as vendas de serviços e os contratos.",
   retiradas: "O DZ23 lança aqui a retirada dos sócios, para ela não entrar como despesa do negócio.",
+  cbs_ibs_cobrados: "O DZ23 lança aqui a CBS e o IBS que o cliente paga junto com o preço, para eles não entrarem como receita sua.",
+  cbs_ibs_recolhidos: "Use aqui a guia de CBS e IBS que você paga: é o repasse do que o cliente já pagou, não uma despesa sua.",
+  ipi_st_cobrados: "O DZ23 lança aqui o IPI e o ICMS-ST que o cliente paga junto com o preço, para eles não entrarem como receita sua.",
+  ipi_st_recolhidos: "Use aqui a guia de IPI e de ICMS-ST que você paga: é o repasse do que o cliente já pagou, não uma despesa sua.",
 };
 
 /** Por que a categoria tem cadeado (e o que ainda dá para mudar). */

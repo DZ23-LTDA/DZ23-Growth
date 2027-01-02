@@ -17,6 +17,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/establishments': 'empresa',
   'GET /api/establishments/:id': 'empresa',
   'GET /api/fiscal/profile/:establishmentId/regime': 'empresa',
+  'GET /api/fiscal/profile/:establishmentId/release': 'empresa',
   'GET /api/fiscal/operation-rules': 'empresa',
   'GET /api/fiscal/v2/certificates/:establishmentId': 'empresa',
   'POST /api/fiscal/simulation': 'empresa',
@@ -24,6 +25,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/fiscal/v2/delivery-settings/:establishmentId': 'empresa',
   'GET /api/fiscal/v2/auto-issue/:establishmentId': 'empresa',
   'GET /api/fiscal/v2/tax-rules': 'empresa',
+  'GET /api/fiscal/v2/tax-rules/icms-base': 'empresa',
   'GET /api/fiscal/v2/carrier-settings/:establishmentId': 'empresa',
   // Notas recebidas (chegam pela distribuição DF-e, sem dono na empresa).
   'GET /api/fiscal/v2/received': 'empresa',
@@ -34,6 +36,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/fiscal/v2/received/:id/payable-suggestion': 'empresa',
   'GET /api/fiscal/v2/received/:id/product-import': 'empresa',
   'GET /api/fiscal/v2/received/alerts': 'empresa',
+  'GET /api/fiscal/v2/sale-note-marks': 'empresa',
   'GET /api/fiscal/v2/documents/:id/settlement-links': 'empresa',
   // Frota, numeração, NFCom e NFGás: cadastros da empresa.
   'GET /api/fiscal/v2/fleet/vehicles': 'empresa',
@@ -74,6 +77,9 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/pos/sales/:id/fiscal-documents': 'dono',
   'GET /api/fiscal/v2/auto-issue/pendings': 'dono',
   'GET /api/fiscal/v2/alerts/sales-without-document': 'dono',
+  'GET /api/fiscal/v2/alerts/year-end-pending': 'dono',
+  'GET /api/fiscal/v2/alerts/buyers-to-identify': 'dono',
+  'GET /api/fiscal/v2/alerts/authority-divergences': 'dono',
   // Catálogo de referência.
   'GET /api/fiscal/v2/models': 'catalogo',
 });

@@ -5,6 +5,7 @@ import { expectNoAxeViolations } from "@/test/axe";
 
 import { makeDelivery, makeEvent } from "./detail-test-support";
 import { FiscalTimeline } from "./FiscalTimeline";
+import { makeHeld } from "./returns-test-support";
 
 describe("FiscalTimeline — linha do tempo (F4-I2)", () => {
   it("lista os eventos em ordem, com quem fez, quando e o resultado", () => {
@@ -91,6 +92,15 @@ describe("FiscalTimeline — linha do tempo (F4-I2)", () => {
     expect(items[1]).toHaveTextContent("Enviado");
     expect(items[2]).toHaveTextContent("Recusado pelo servidor de e-mail");
     expect(items[2]).toHaveTextContent("Envio automático");
+  });
+
+  it("R27: devolução guardada diz que espera a nota; a desfeita diz o motivo", () => {
+    const base = { kind: "devolucao" as const, factDate: "2027-01-15", createdAt: "2027-01-15T12:00:00.000Z", createdBy: "dono-1", lines: [{ itemId: "1", quantity: "3" }], complement: null, document: null };
+    render(<FiscalTimeline events={[]} deliveries={[]} returns={[{ ...base, requestId: "a", held: makeHeld() },
+      { ...base, requestId: "b", held: makeHeld({ waiting: false, undone: { at: "2027-01-16T12:00:00.000Z", reason: "O cliente desistiu" } }) }]} />);
+    const [waiting, undone] = within(screen.getByRole("list", { name: "Linha do tempo" })).getAllByRole("listitem");
+    expect(waiting).toHaveTextContent(/Guardada, esperando a nota.*R\$\s*300,00/u);
+    expect(undone).toHaveTextContent(/Desfeita.*Motivo: O cliente desistiu/u);
   });
 
   it("sem eventos diz que nada aconteceu ainda", () => {

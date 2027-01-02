@@ -23,7 +23,7 @@ export type { IcmsStRule } from './icms-st.js';
 export { difalAmount, difalApplies, resolveDifalRule, resolveFcpRule } from './difal.js';
 export { IPI_TAXED_CSTS, IPI_UNTAXED_CSTS, ipiAmount, resolveIpiRate, tipiRuleId } from './ipi.js';
 export type { IpiRate } from './ipi.js';
-export { PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
+export { PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, pisCofinsAmount, PIS_COFINS_BASE_REVIEW, pisCofinsBaseCents, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
 export { issAmount, resolveIssRate } from './iss.js';
 export { computeWithholdings, waived, WITHHOLDING_WAIVERS } from './withholdings.js';
 export type { WithholdingItem } from './withholdings.js';

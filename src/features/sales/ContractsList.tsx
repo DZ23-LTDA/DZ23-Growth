@@ -134,6 +134,20 @@ function ContractPanel({ contractId, onClose }: { contractId: string | null; onC
   );
 }
 
+/** R27-D1: com imposto por fora, a próxima cobrança é o total que o cliente paga, com o preço e o imposto ao lado. */
+function NextCharge({ next, charge }: { next: NonNullable<ContractDetail["next"]>; charge: ContractDetail["nextCharge"] }) {
+  const unknown = charge !== undefined && charge.totalCents === null;
+  return (
+    <>
+      <p className="font-medium tabular-nums">
+        {unknown ? `Próxima cobrança: ${dateBr(next.dueDate)}. O total ainda não pode ser calculado.` : `Próxima cobrança: ${dateBr(next.dueDate)} · ${brl(charge?.totalCents ?? next.amountCents)}`}
+      </p>
+      {charge?.taxesOnTopCents ? <p className="text-muted-foreground tabular-nums">{`Preço combinado ${brl(charge.agreedCents)} ${charge.taxesOnTopCents > 0 ? "+ impostos por fora" : "− ajuste de centavo da nota"} ${brl(Math.abs(charge.taxesOnTopCents))}`}</p> : null}
+      {(charge?.fiscalBlock?.reasons ?? []).map((reason) => <p key={`${reason.code}-${reason.message}`} className="text-muted-foreground">{reason.message}</p>)}
+    </>
+  );
+}
+
 function ContractBody({ contractId }: { contractId: string }) {
   const baseId = useId();
   const { can } = useAccess();
@@ -142,6 +156,8 @@ function ContractBody({ contractId }: { contractId: string }) {
   const { partyNames } = useSalesLookupAccess();
   const previewable = contract.status !== "encerrado" && contract.billing.dayOfMonth !== undefined;
   const preview = useContractPreview(contractId, previewable);
+  // O contrato em rascunho ainda não tem próxima cobrança: o que soma por fora vem com a prévia.
+  const charge = contract.nextCharge ?? preview.data?.nextCharge;
   const adjustments = useContractAdjustments(contractId);
   // O reajuste em que a pessoa está mexendo continua na tela mesmo se for aplicado ou recusado no meio: senão o que ela digitou sumiria.
   const [heldId, setHeldId] = useState<string | null>(null);
@@ -158,7 +174,7 @@ function ContractBody({ contractId }: { contractId: string }) {
         </p>
         <p>Valor de cada cobrança: <span className="font-medium tabular-nums">{brl(contract.amountCents)}</span></p>
         {contract.next ? (
-          <p className="font-medium tabular-nums">Próxima cobrança: {dateBr(contract.next.dueDate)} · {brl(contract.next.amountCents)}</p>
+          <NextCharge next={contract.next} charge={contract.nextCharge} />
         ) : contract.status === "ativo" ? null : (
           <p className="text-muted-foreground">Sem próxima cobrança: o contrato está {CONTRACT_STATUS_LABELS[contract.status].toLowerCase()}.</p>
         )}
@@ -187,7 +203,7 @@ function ContractBody({ contractId }: { contractId: string }) {
           <p role="status" className="text-muted-foreground">Calculando a prévia…</p>
         ) : preview.isError ? (
           <p>{salesErrorInfo(preview.error).message}</p>
-        ) : (preview.data ?? []).length === 0 ? (
+        ) : (preview.data?.items ?? []).length === 0 ? (
           <p className="text-muted-foreground">Nenhuma cobrança prevista.</p>
         ) : (
           <table aria-label="Próximas 12 cobranças" className="w-full text-left tabular-nums">
@@ -199,7 +215,7 @@ function ContractBody({ contractId }: { contractId: string }) {
               </tr>
             </thead>
             <tbody>
-              {(preview.data ?? []).map((entry) => (
+              {(preview.data?.items ?? []).map((entry) => (
                 <tr key={`${entry.competence}-${entry.dueDate}`} className="border-b border-border/60">
                   <td className="py-1 pr-2">{dateBr(entry.dueDate)}</td>
                   <td className="py-1 pr-2">{competenceLabel(entry.competence)}</td>
@@ -212,6 +228,12 @@ function ContractBody({ contractId }: { contractId: string }) {
             </tbody>
           </table>
         )}
+        {charge && charge.taxesOnTopCents !== 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {(charge.taxesOnTopCents ?? 0) < 0 ? "Valores sem o ajuste de centavo da nota, que entra em cada cobrança." : "Valores sem os impostos por fora, que entram em cada cobrança."}
+            {!contract.nextCharge && charge.totalCents !== null ? ` A primeira sai por ${brl(charge.totalCents)}.` : ""}
+          </p>
+        ) : null}
       </section>
     </div>
   );

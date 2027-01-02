@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { refreshSecondFactor } from "@/services/auth/second-factor-state";
 import {
   TotpApiClient,
   secretFromOtpauthUrl,
@@ -51,7 +52,8 @@ function groupSecret(secret: string): string {
   return secret.replace(/(.{4})/gu, "$1 ").trim();
 }
 
-export function SecurityTotpCard({ onEnabled }: { onEnabled?: () => void } = {}) {
+/** `gate`: dentro da tela de ativação, que sai da frente quando a situação muda; por isso ela mesma atualiza, depois dos códigos guardados. */
+export function SecurityTotpCard({ onEnabled, gate = false }: { onEnabled?: () => void; gate?: boolean } = {}) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -119,6 +121,7 @@ export function SecurityTotpCard({ onEnabled }: { onEnabled?: () => void } = {})
       const { recoveryCodes } = await TotpApiClient.confirm(value);
       resetForm();
       setView({ kind: "codes", recoveryCodes });
+      if (!gate) void refreshSecondFactor().catch(() => undefined);
       toast.success("Verificação em duas etapas ligada.");
     } catch (err) {
       showError(errorField(err) === "code" ? "code" : "form", totpErrorMessage(err));

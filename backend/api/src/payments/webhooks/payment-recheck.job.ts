@@ -41,7 +41,7 @@ export const PAYMENT_RECHECK_JOB = 'cobranca-reconsulta-pagamento';
 export const PAYMENT_RECHECK_EVERY_MS = 15 * 60 * 1000;
 
 export interface PaymentRecheckRuntime {
-  service: Pick<PaymentWebhookService<unknown>, 'recheckPending'>;
+  service: Pick<PaymentWebhookService<unknown>, 'recheckPending' | 'reapplyRefundNotices'>;
 }
 
 /** Monta a rotina com o ambiente do processo; `null` quando nenhum provedor de cobrança está ligado. */
@@ -117,7 +117,13 @@ export function createPaymentRecheckJob(build: (ctx: FinanceJobContext) => Payme
         ctx.logger.info({ job: PAYMENT_RECHECK_JOB, checked: report.checked, settled: report.settled, failed: report.failed, codes: [...new Set(report.errors)] },
           'reconsulta de pagamento');
       }
-      return { processed: report.checked, failed: report.failed };
+      // REQ-F3-020: na mesma rodada, os estornos avisados que ainda não foram registrados.
+      const refunds = await runtime.service.reapplyRefundNotices(ctx.scope, { checkpoint: ctx.checkpoint });
+      if (refunds.checked > 0 || refunds.failed > 0) {
+        ctx.logger.info({ job: PAYMENT_RECHECK_JOB, checked: refunds.checked, applied: refunds.applied, failed: refunds.failed, codes: [...new Set(refunds.errors)] },
+          'aviso de estorno');
+      }
+      return { processed: report.checked + refunds.checked, failed: report.failed + refunds.failed };
     },
   };
 }

@@ -22,6 +22,7 @@ import { fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { CPF_1, CPF_2, CTE_1, FakeMdfeProvider, NFE_1, NFE_2, registeredEvent } from './helpers/manifest-fixtures.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
 import type { FleetActorContext } from '../api/src/fiscal/fleet/index.js';
@@ -218,7 +219,7 @@ describeWithDatabase('F4-M3: manifestos e frota no PostgreSQL', () => {
     const provider = new FakeMdfeProvider();
     const providers = fakeResolver(provider);
     const documents = postgresFiscalIssuanceBackend(database);
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: documents, origins: createMdfeOriginReader(manifests), composer: createMdfeDocumentComposer(), calculations: new PostgresTaxCalculationRepository(),
       providers, quota: fakeQuota(), clock,
     });
@@ -279,7 +280,7 @@ describeWithDatabase('F4-M3: manifestos e frota no PostgreSQL', () => {
     const provider = new FakeMdfeProvider();
     const providers = fakeResolver(provider);
     const documents = postgresFiscalIssuanceBackend(database);
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: documents, origins: createMdfeOriginReader(manifests), composer: createMdfeDocumentComposer(), calculations: new PostgresTaxCalculationRepository(),
       providers, quota: fakeQuota(), clock,
     });
@@ -318,7 +319,7 @@ describeWithDatabase('F4-M3: manifestos e frota no PostgreSQL', () => {
     const provider = new FakeMdfeProvider();
     const providers = fakeResolver(provider);
     const documents = postgresFiscalIssuanceBackend(database);
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: documents, origins: createMdfeOriginReader(manifests), composer: createMdfeDocumentComposer(), calculations: new PostgresTaxCalculationRepository(),
       providers, quota: fakeQuota(), clock,
     });
@@ -376,7 +377,7 @@ describeWithDatabase('F4-M3: manifestos e frota no PostgreSQL', () => {
     const provider = new FakeMdfeProvider();
     const providers = fakeResolver(provider);
     const documents = postgresFiscalIssuanceBackend(database);
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: documents, origins: createMdfeOriginReader(manifests), composer: createMdfeDocumentComposer(), calculations: new PostgresTaxCalculationRepository(),
       providers, quota: fakeQuota(), clock,
     });

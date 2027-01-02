@@ -14,6 +14,7 @@ import { SIMULATOR_MARK, MemoryArchiveStorage, bytes } from './helpers/fiscal-ar
 import { cceFakeProvider, cceProtocol, cceRejected, cceWithoutProtocol } from './helpers/fiscal-correction-letter-fakes.js';
 import { SINTETICO_CNPJ, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, rejectedOutcome, syntheticOriginKind } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { CorrectionLetterBackend } from '../api/src/fiscal/events/index.js';
@@ -90,7 +91,7 @@ describeWithDatabase('F4-E2: carta de correção no PostgreSQL', () => {
     const composer = fakeComposer();
     const documents = postgresFiscalIssuanceBackend(database);
     const providers = fakeResolver(provider);
-    const issuance = new FiscalIssuanceService({
+    const issuance = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: documents, origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(), providers, quota: fakeQuota(), clock,
     });
     const storage = new MemoryArchiveStorage(clock);

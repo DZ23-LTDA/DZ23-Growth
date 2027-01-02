@@ -145,7 +145,7 @@ describe('F4-C5: prévia e simulação', () => {
     expect(preview.previewHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(preview.result.totals.documentCents).toBe(100000);
     const pis = preview.items[0].taxes.find((tax: { taxKind: string }) => tax.taxKind === 'pis');
-    expect(pis).toMatchObject({ amountCents: 650, rule: 'nacional.pis.cumulativo.lucro-presumido@v1', source: { kind: 'catalogo', status: 'oficial' } });
+    expect(pis).toMatchObject({ baseCents: 82000, amountCents: 533, rule: 'nacional.pis.cumulativo.lucro-presumido@v1', source: { kind: 'catalogo', status: 'oficial' } });
     expect(pis.source.label).toContain('Lei nº 9.715');
     expect(preview.input).toBeUndefined();
   });

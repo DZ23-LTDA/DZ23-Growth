@@ -38,7 +38,7 @@ const ENVIRONMENT_TEXT: Record<EmissionEnvironment, { name: string; line: string
 function providerLine(provider: FiscalModelsInfo["provider"]): string {
   if (provider.mode === "desligado") return "O emissor de notas está desligado. Conecte-o para emitir.";
   if (provider.mode === "simulador" || provider.simulated) return "Emissor em simulação: as notas não têm valor fiscal.";
-  return `Emissor fiscal conectado (${provider.id}).`;
+  return "Emissor fiscal conectado.";
 }
 
 function reserveLine(profile: FiscalProfileVersion | null): string {

@@ -31,6 +31,7 @@ import {
 import { ConfigService } from './config/config.service.js';
 import { logShutdown, logShutdownError, logStartup, logUnhandledRejection, warnMissingTrustProxy } from './core/logger.js';
 import { DatabaseService } from './database/index.js';
+import { startProductionGates } from './fiscal/homologation-replies.js';
 import { MembershipRepositoryFactory, MembershipService } from './membership/index.js';
 import { warnUntilReleased } from './privacy/retention/recovery-state.js';
 import { RedisService } from './redis/index.js';
@@ -78,6 +79,7 @@ const app = await buildApp(
   authSessionAudit,
   sessions,
 );
+startProductionGates(config.get('FISCAL_RETORNOS_HOMOLOGACAO_DIR'), app.log);
 let shuttingDown = false;
 
 try {

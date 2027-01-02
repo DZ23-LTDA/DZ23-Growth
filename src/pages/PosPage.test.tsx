@@ -114,6 +114,32 @@ describe("PosPage — caixa com turno, venda rápida, fechamento e pendências (
     expect(await screen.findByText("Este aparelho não vende sem internet: Este aparelho foi desativado por um gerente.")).toBeInTheDocument();
   });
 
+  it("aviso do cartão e do Pix: aparece com o caixa funcionando, some no Entendi e volta no dia seguinte", async () => {
+    const aviso = (day: string) => [{ uf: "GO", day, message: "TEXTO DO SERVIDOR: entram em 01/02/2027.", source: { label: "Norma SINTETICA", url: "https://exemplo.invalid/norma" } }];
+    const user = userEvent.setup();
+    const region = { name: "Cartão e Pix na nota" };
+    server.paymentNotices = aviso("2027-01-02");
+    const first = renderPos(<PosPage />);
+    const strip = await screen.findByRole("region", region);
+    expect(strip).toHaveTextContent("TEXTO DO SERVIDOR: entram em 01/02/2027.");
+    expect(within(strip).getByRole("link", { name: "Fonte oficial: Norma SINTETICA" })).toHaveAttribute("href", "https://exemplo.invalid/norma");
+    expect(await screen.findByRole("region", { name: "Turno do caixa" })).toBeInTheDocument();
+    await expectNoAxeViolations(strip);
+    await user.click(within(strip).getByRole("button", { name: "Entendi" }));
+    expect(screen.queryByRole("region", region)).toBeNull();
+    first.unmount();
+
+    const sameDay = renderPos(<PosPage />);
+    await screen.findByRole("region", { name: "Turno do caixa" });
+    await waitFor(() => expect(mockedApi.get.mock.calls.filter((call) => call[0] === "/api/pos/v2/settings").length).toBeGreaterThan(1));
+    expect(screen.queryByRole("region", region)).toBeNull();
+    sameDay.unmount();
+
+    server.paymentNotices = aviso("2027-01-03");
+    renderPos(<PosPage />);
+    expect(await screen.findByRole("region", region)).toBeInTheDocument();
+  });
+
   it("não existe interruptor manual de offline", async () => {
     renderPos(<PosPage />);
     await screen.findByRole("region", { name: "Turno do caixa" });

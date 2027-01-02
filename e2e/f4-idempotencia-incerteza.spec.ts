@@ -21,7 +21,7 @@ import {
 } from "./helpers/f4-aceite";
 import { CUSTOMER_NAME, createMesaSale, createSalesFixtures, saleDialog } from "./helpers/f4-comercio";
 import { SETTINGS_PATH, configureFiscal, connectSecrets } from "./helpers/f4-fiscal-setup";
-import { openNote, previewDialog, receiveSaleInstallment, waitNoteStatus } from "./helpers/f4-notas";
+import { openNote, previewDialog, receiveSaleInstallment, runAutoIssuePastSettlement, waitNoteStatus } from "./helpers/f4-notas";
 
 /**
  * F4-J2 passo 2 — "Reenvio idempotente não duplica", contra o simulador do open_notas_br (regras de teste por referência,
@@ -156,15 +156,15 @@ test.describe("F4-J2 reenvio idempotente não duplica", () => {
       // A rotina só lê eventos gravados há mais de 2 minutos (folga para transação lenta, AUTO_ISSUE_EVENT_GRACE_MS): o relógio
       // do processo do worker anda 3 minutos (no ar, a rotina roda a cada poucos minutos).
       const later = () => new Date(Date.now() + 3 * 60_000).toISOString();
-      const first = await runFiscalWorker(page, company, "emissao-automatica", later());
+      const first = await runAutoIssuePastSettlement(page, company, later);
       await expect.poll(async () => (await notesOf(page, company, id)).length).toBe(1);
-      const second = await runFiscalWorker(page, company, "emissao-automatica", later());
+      const second = await runAutoIssuePastSettlement(page, company, later);
       const notes = await notesOf(page, company, id);
       expect(notes).toHaveLength(1);
       expect(await postsFor(page, company, notes[0]!.reference)).toBe(1);
       const standing = await dbSelect<{ standing_approval_id: string | null }>(page, company, "SELECT standing_approval_id FROM public.fiscal_documents WHERE id = $1", [notes[0]!.id]);
       expect(standing[0]!.standing_approval_id, "a nota automática grava a autorização permanente").not.toBeNull();
-      summary.emissaoAutomatica = { venda: number, notas: notes.length, situacao: notes[0]!.canonical_status, rodadas: [first.ticks.length, second.ticks.length] };
+      summary.emissaoAutomatica = { venda: number, notas: notes.length, situacao: notes[0]!.canonical_status, rodadas: [first, second] };
     });
 
     await expect(page.locator(SCREEN_ERROR_SELECTOR)).toHaveCount(0);

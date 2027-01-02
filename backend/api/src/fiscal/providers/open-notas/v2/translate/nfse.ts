@@ -9,7 +9,8 @@
  *     toma{CNPJ|CPF, IM, xNome, end{endNac{cMun, CEP}, xLgr, nro, xCpl, xBairro}, email}
  *     valores{vServPrest{vServ_cents}, vDescCondIncond{vDescIncond_cents},
  *       trib{tribMun{tribISSQN, tpRetISSQN, pAliq_ppm}, tribFed{piscofins{CST, vBCPisCofins_cents, pAliqPis_ppm, pAliqCofins_ppm,
- *       vPis_cents, vCofins_cents, tpRetPisCofins}, vRetCP_cents, vRetIRRF_cents, vRetCSLL_cents}, totTrib{indTotTrib 0}}}
+ *       vPis_cents, vCofins_cents, tpRetPisCofins}, vRetCP_cents, vRetIRRF_cents, vRetCSLL_cents}, totTrib{vTotTrib{vTotTribFed_cents,
+ *       vTotTribEst_cents, vTotTribMun_cents} | indTotTrib 0}}}
  *     IBSCBS{indFinal, cIndOp, valores{trib{CST, cClassTrib}}}
  *   conferencia_dz23 (não vai ao emissor): vBC_cents e vISSQN_cents que o DZ23 calculou (ONB-014)
  * Número e série da DPS: do emissor (ONB-023). `tpAmb` vai pelo `ambiente` do envelope; `verAplic` é do emissor.
@@ -40,6 +41,18 @@ function foreignAddress(view: NfseForeignAddressView): Json {
   });
 }
 
+/**
+ * Tributos aproximados (Lei 12.741/2012). Sem tabela vigente, `indTotTrib` 0 ("não informado") só cabe ao MEI: a SEFIN o recusa da ME/EPP (E0712) e
+ * do não optante (E0713). Nos dois o grupo não vai, e quem decide como preencher é o emissor.
+ */
+function totTrib(view: NfseView): Json | undefined {
+  const approximate = view.values.approximateTaxes;
+  if (approximate) {
+    return { vTotTrib: { vTotTribFed_cents: approximate.federalCents, vTotTribEst_cents: approximate.stateCents, vTotTribMun_cents: approximate.cityCents } };
+  }
+  return view.emitter.opSimpNac === '2' ? { indTotTrib: '0' } : undefined;
+}
+
 /** Visão da NFS-e → `{ emitente, documento, conferencia_dz23 }` do envelope v2. */
 export function renderNfseForOpenNotas(view: NfseView): { emitente: Json; documento: Json; conferencia_dz23: Record<string, number> } {
   // ONB-120: o código do serviço vem do DZ23 (o open_notas_br não escolhe nada).
@@ -66,7 +79,8 @@ export function renderNfseForOpenNotas(view: NfseView): { emitente: Json; docume
     } : undefined,
     vRetCP_cents: values.withheld.inssCents || undefined,
     vRetIRRF_cents: values.withheld.irrfCents || undefined,
-    vRetCSLL_cents: values.withheld.csllCents || undefined,
+    // Apesar do nome, a tag leva a soma das contribuições retidas (PIS, COFINS e CSLL) que `tpRetPisCofins` indica (Anexo I v1.02, E0724).
+    vRetCSLL_cents: (values.withheld.pisCents + values.withheld.cofinsCents + values.withheld.csllCents) || undefined,
   });
   const documento = compact({
     cMun: view.model === 'nfse' ? view.emitterCityIbge : undefined,
@@ -88,7 +102,7 @@ export function renderNfseForOpenNotas(view: NfseView): { emitente: Json; docume
       trib: compact({
         tribMun: compact({ tribISSQN: '1', tpRetISSQN: values.iss.withheld ? '2' : '1', pAliq_ppm: values.iss.charged ? values.iss.ratePpm : undefined }),
         tribFed: Object.keys(tribFed).length > 0 ? tribFed : undefined,
-        totTrib: { indTotTrib: '0' },
+        totTrib: totTrib(view),
       }),
     }),
     IBSCBS: view.ibsCbs ? compact({

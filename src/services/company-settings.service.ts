@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/http/ApiError";
 
 import type { BusinessBranch, BusinessSubtype } from "../../backend/shared/src/business-branch";
 
@@ -137,6 +138,11 @@ function unwrap<T>(value: ApiEnvelope<T> | T): T {
   }
 
   return value as T;
+}
+
+/** R27 DIN-1 (R-DIN-08): o servidor recusou trocar o fuso porque há mês fechado no financeiro. */
+export function isTimezoneLocked(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.details?.serverCode === "FINANCE_PERIOD_TIMEZONE_LOCKED";
 }
 
 export const CompanySettingsApiClient = {

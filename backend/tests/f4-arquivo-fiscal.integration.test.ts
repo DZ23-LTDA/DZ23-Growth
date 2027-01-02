@@ -12,7 +12,7 @@ import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { validEnv } from './helpers/env.js';
 import { ArchiveFakeProvider, MemoryArchiveStorage, archiveResolver, bytes, eventXml, openNotasSimulatorXml, sha256, syntheticPdf } from './helpers/fiscal-archive-fakes.js';
-import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, rejectedOutcome } from './helpers/fiscal-issuance-fakes.js';
+import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, rejectedOutcome, emissionClock } from './helpers/fiscal-issuance-fakes.js';
 import { voidFakeProvider, voidProtocol } from './helpers/fiscal-number-void-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -78,7 +78,7 @@ describeWithDatabase('F4-G1: arquivo fiscal no PostgreSQL', () => {
     const composer = fakeComposer();
     const issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
-      providers: fakeResolver(issuingProvider), quota: fakeQuota(), clock: { now: () => new Date() },
+      providers: fakeResolver(issuingProvider), quota: fakeQuota(), clock: emissionClock,
     });
     const actor = (): FiscalActorContext => ({ tenantId: scope.tenantId, companyId: scope.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined });
     let seq = 0;

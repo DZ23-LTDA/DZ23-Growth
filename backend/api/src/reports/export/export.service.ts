@@ -230,6 +230,7 @@ function documentOf(result: ReportResult<unknown>, rows: readonly unknown[], com
     columns: result.columns.map((column) => ({ key: column.key, label: column.label, kind: column.kind })), rows: records,
     totals: { ...result.totals }, companyName,
     reconciliation: result.reconciliation.map((line) => ({ ...line })), limitations: [...result.limitations],
+    ...(result.notices ? { notices: [...result.notices] } : {}),
   };
 }
 

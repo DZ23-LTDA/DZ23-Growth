@@ -5,7 +5,7 @@ import { CommissionError } from './commission.types.js';
 import type { SalesDocument } from '../../../shared/src/sales.js';
 import type { CommissionRule, Salesperson } from '../pricing/index.js';
 import type { SaleReceivableStatus } from '../sales/index.js';
-import type { CommissionEntry, CommissionEntryDraft, CommissionPayoutLine } from './commission.types.js';
+import type { CommissionEntry, CommissionEntryDraft, CommissionPayoutLine, CommissionSaleTaxes } from './commission.types.js';
 
 /**
  * F2-C6: motor de comissão. Funções puras (sem banco, sem relógio); toda conta de dinheiro passa
@@ -18,7 +18,22 @@ export type CommissionContext = {
   rules: readonly CommissionRule[];
   /** Categoria do catálogo de cada item vendido (para a regra por categoria). */
   categoriesByItem: ReadonlyMap<string, string>;
+  /** R27 (D3): ausente = o preço combinado, como sempre. */
+  taxes?: CommissionSaleTaxes;
 };
+
+/**
+ * R27 (D3, PEND-142): a base da linha sem CBS e IBS. Só muda quando o preço combinado os traz dentro; quando eles somam por fora, o combinado
+ * já não os tem. A linha da conta inclui o frete, que não paga comissão: a base sai na proporção (sem frete, é o líquido exato).
+ * `null`: não há CBS nem IBS a tirar.
+ */
+function baseWithoutTaxes(agreedCents: number, saleItemId: string, taxes: CommissionSaleTaxes | undefined): number | null {
+  if (taxes?.base !== 'sem_cbs_ibs' || !taxes.split) return null;
+  const line = taxes.split.lines.find((candidate) => candidate.itemId === saleItemId);
+  const taxCents = line ? line.cbsCents + line.ibsCents : 0;
+  if (!line || taxCents <= 0) return null;
+  return taxes.split.mode === 'sem' ? agreedCents : allocateProportionally(agreedCents, [line.netCents, taxCents])[0]!;
+}
 
 /**
  * Uma entrada por linha da venda confirmada que tem regra (precedência da C1,
@@ -44,8 +59,10 @@ export function computeCommissionEntries(sale: SalesDocument, context: Commissio
       on: sale.issueDate,
     });
     if (!resolved || resolved.percentBp <= 0) continue;
-    const baseCents = item.lineTotalCents - item.allocatedDiscountCents;
-    if (!Number.isSafeInteger(baseCents) || baseCents < 0) throw new CommissionError('COMMISSION_INVALID');
+    const agreedCents = item.lineTotalCents - item.allocatedDiscountCents;
+    if (!Number.isSafeInteger(agreedCents) || agreedCents < 0) throw new CommissionError('COMMISSION_INVALID');
+    const withoutTaxes = baseWithoutTaxes(agreedCents, item.id, context.taxes);
+    const baseCents = withoutTaxes ?? agreedCents;
     const amountCents = applyBp(baseCents, resolved.percentBp);
     if (amountCents <= 0) continue;
     drafts.push({
@@ -63,6 +80,7 @@ export function computeCommissionEntries(sale: SalesDocument, context: Commissio
       amountCents,
       ownerId,
       reversedEntryId: null,
+      ...(withoutTaxes !== null ? { taxBase: 'sem_cbs_ibs' as const } : {}),
     });
   }
   return drafts;
@@ -137,6 +155,7 @@ export function planSaleCancellation(entries: readonly CommissionEntry[]): { rev
       amountCents: -entry.paidCents,
       ownerId: entry.ownerId,
       reversedEntryId: entry.id,
+      ...(entry.taxBase ? { taxBase: entry.taxBase } : {}),
     });
   }
   return { reverse, reversals };

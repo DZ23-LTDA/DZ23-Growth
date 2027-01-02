@@ -11,6 +11,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { formatBRL } from "@/lib/money";
 
 import { MAX_MONEY_CENTS } from "../../../backend/shared/src/money";
+import type { CommissionTaxBase, PriceTaxGuide, PriceTaxMode } from "../../../backend/shared/src/price-tax";
 import { SALES_LIMITS } from "../../../backend/shared/src/sales";
 
 export type PriceListKind = "percentual" | "fixa";
@@ -148,6 +149,8 @@ export interface SalesSettings {
   defaultInstallments: number;
   defaultIntervalDays: number;
   quoteFooter?: string | null;
+  priceTaxMode?: PriceTaxMode;
+  commissionTaxBase?: CommissionTaxBase;
   nextNumbers: Record<DocumentSequenceKind, number>;
 }
 
@@ -157,6 +160,8 @@ export interface SalesSettingsUpdate {
   defaultInstallments?: number;
   defaultIntervalDays?: number;
   quoteFooter?: string | null;
+  priceTaxMode?: PriceTaxMode;
+  commissionTaxBase?: CommissionTaxBase;
   nextNumbers?: Partial<Record<DocumentSequenceKind, number>>;
 }
 
@@ -239,6 +244,11 @@ export async function deleteCommissionRule(id: string): Promise<void> {
 
 export async function getSalesSettings(): Promise<SalesSettings> {
   return unwrap<{ settings: SalesSettings }>(await api.get("/api/sales/settings")).settings;
+}
+
+/** R27-C6: exemplo, trava e o que não muda, calculados no servidor. */
+export async function getPriceTaxGuide(): Promise<PriceTaxGuide> {
+  return unwrap<{ guide: PriceTaxGuide }>(await api.get("/api/sales/settings/price-tax")).guide;
 }
 
 export async function updateSalesSettings(body: SalesSettingsUpdate): Promise<SalesSettings> {

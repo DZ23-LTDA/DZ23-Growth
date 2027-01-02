@@ -4,7 +4,7 @@ Gerado do esquema do banco por `npm run privacidade:mapa` (em `backend`). Não e
 `backend/api/src/privacy/data-map/personal-data-map.ts` e gere de novo. O teste `seg-mapa-de-dados.integration.test.ts` compara este
 arquivo com o banco e reprova coluna nova sem decisão.
 
-São 357 tabelas; 317 guardam dado que identifica ou pode citar uma pessoa. Base legal e prazo são proposta técnica: a
+São 371 tabelas; 330 guardam dado que identifica ou pode citar uma pessoa. Base legal e prazo são proposta técnica: a
 validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matriz-de-guarda.md`).
 
 ## Aceite dos termos
@@ -186,6 +186,8 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `recurring_billing_runs` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `sales_contract_adjustments` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `decided_by`, `updated_by`<br>Texto livre (pode citar pessoas): `note` |
 | `sales_contract_billings` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
+| `sales_contract_hand_charges` | Pessoa do sistema (dono do registro ou quem fez): `created_by` |
+| `sales_contract_held_months` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `terms` |
 | `sales_contract_items` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Texto livre (pode citar pessoas): `description` |
 | `sales_contracts` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `owner_id`, `updated_by`<br>Texto livre (pode citar pessoas): `notes`, `search_text`, `terms` |
 
@@ -268,12 +270,14 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `fin_allocations` | Pessoa do sistema (dono do registro ou quem fez): `created_by` |
 | `fin_approval_policies` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_categories` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Texto livre (pode citar pessoas): `search_text` |
+| `fin_category_closed_groups` | Pessoa do sistema (dono do registro ou quem fez): `created_by` |
 | `fin_charge_payment_rechecks` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_charges` | Financeiro: `barcode`, `linha_digitavel`, `pix_copia_cola`<br>Texto livre (pode citar pessoas): `cancel_reason`, `description`, `failure_message`, `terms`<br>Pessoa do sistema (dono do registro ou quem fez): `cancelled_by`, `created_by`, `updated_by`<br>Nome e identificação: `payer` |
 | `fin_cost_centers` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_dda_boletos` | Documento: `beneficiary_document`<br>Nome e identificação: `beneficiary_name`<br>Pessoa do sistema (dono do registro ou quem fez): `created_by`, `decided_by`, `updated_by`<br>Texto livre (pode citar pessoas): `ignore_reason`<br>Financeiro: `linha_digitavel` |
 | `fin_document_attachments` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `file_name` |
 | `fin_documents` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `owner_id`, `updated_by`<br>Texto livre (pode citar pessoas): `description`, `notes`, `search_text` |
+| `fin_dre_closed_layouts` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `lines` |
 | `fin_dre_layouts` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_dre_lines` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_dunning_dispatches` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
@@ -281,13 +285,17 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `fin_dunning_policies` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_dunning_steps` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_installments` | Texto livre (pode citar pessoas): `cancel_reason`<br>Pessoa do sistema (dono do registro ou quem fez): `created_by`, `owner_id`, `updated_by` |
+| `fin_late_facts` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `owner_id`, `resolved_by`<br>Texto livre (pode citar pessoas): `resolution_note` |
 | `fin_party_dunning_prefs` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Texto livre (pode citar pessoas): `reason` |
 | `fin_payment_approvals` | Pessoa do sistema (dono do registro ou quem fez): `approver_id`<br>Texto livre (pode citar pessoas): `reason` |
 | `fin_payment_batch_items` | Texto livre (pode citar pessoas): `cancel_reason`, `failure_reason`<br>Pessoa do sistema (dono do registro ou quem fez): `cancelled_by`, `created_by`, `updated_by` |
 | `fin_payment_batches` | Texto livre (pode citar pessoas): `cancel_reason`, `description`<br>Pessoa do sistema (dono do registro ou quem fez): `cancelled_by`, `created_by`, `items_updated_by`, `sent_by`, `submitted_by`, `updated_by` |
+| `fin_period_lock_events` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `reason` |
+| `fin_period_locks` | Pessoa do sistema (dono do registro ou quem fez): `updated_by` |
 | `fin_pix_webhook_hooks` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `revoked_by`, `updated_by` |
 | `fin_recurrence_runs` | Pessoa do sistema (dono do registro ou quem fez): `created_by` |
 | `fin_recurrences` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `owner_id`, `updated_by`<br>Texto livre (pode citar pessoas): `description`, `template` |
+| `fin_refund_notices` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `fin_renegotiation_items` | Pessoa do sistema (dono do registro ou quem fez): `created_by` |
 | `fin_renegotiations` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `reason` |
 | `fin_settings` | Pessoa do sistema (dono do registro ou quem fez): `updated_by` |
@@ -305,6 +313,7 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | Tabela | O que guarda |
 |---|---|
 | `fiscal_audit_events` | Pessoa do sistema (dono do registro ou quem fez): `actor_id`<br>Texto livre (pode citar pessoas): `reference` |
+| `fiscal_authority_divergences` | Pessoa do sistema (dono do registro ou quem fez): `reviewed_by` |
 | `fiscal_auto_issue_pendings` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `resolved_by`<br>Texto livre (pode citar pessoas): `message` |
 | `fiscal_auto_issue_settings` | Pessoa do sistema (dono do registro ou quem fez): `enabled_by`, `updated_by` |
 | `fiscal_batch_exports` | Pessoa do sistema (dono do registro ou quem fez): `requested_by` |
@@ -335,6 +344,7 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `fiscal_nfcom_subscribers` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Contato: `main_terminal` |
 | `fiscal_number_voids` | Texto livre (pode citar pessoas): `justification`, `rejection_message`<br>Pessoa do sistema (dono do registro ou quem fez): `requested_by` |
 | `fiscal_operation_rules` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `superseded_by`, `validated_by` |
+| `fiscal_price_compositions` | Texto livre (pode citar pessoas): `correction_reason`<br>Pessoa do sistema (dono do registro ou quem fez): `created_by` |
 | `fiscal_profile_versions` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `superseded_by`<br>Texto livre (pode citar pessoas): `reason` |
 | `fiscal_provider_preference_audit` | Pessoa do sistema (dono do registro ou quem fez): `actor_id` |
 | `fiscal_quota_refunds` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Texto livre (pode citar pessoas): `reason` |
@@ -344,7 +354,9 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `fiscal_received_product_imports` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `result` |
 | `fiscal_received_settings` | Pessoa do sistema (dono do registro ou quem fez): `decided_by` |
 | `fiscal_reference_loads` | Pessoa do sistema (dono do registro ou quem fez): `loaded_by` |
+| `fiscal_return_holds` | Pessoa do sistema (dono do registro ou quem fez): `created_by`<br>Texto livre (pode citar pessoas): `reason` |
 | `fiscal_return_requests` | Endereço: `complement`<br>Pessoa do sistema (dono do registro ou quem fez): `created_by`, `owner_user_id`<br>Texto livre (pode citar pessoas): `lines`, `original` |
+| `fiscal_sale_note_marks` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `undone_by`<br>Texto livre (pode citar pessoas): `reason`, `undone_reason` |
 | `fiscal_settlement_links` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Texto livre (pode citar pessoas): `reason` |
 | `fiscal_standing_approval_revocations` | Texto livre (pode citar pessoas): `reason`<br>Pessoa do sistema (dono do registro ou quem fez): `revoked_by` |
 | `fiscal_standing_approvals` | Pessoa do sistema (dono do registro ou quem fez): `approved_by` |
@@ -439,7 +451,7 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 
 | Tabela | O que guarda |
 |---|---|
-| `pos_card_transactions` | Financeiro: `authorization_code`, `card_last4`<br>Texto livre (pode citar pessoas): `cancel_reason`<br>Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
+| `pos_card_transactions` | Documento: `acquirer_cnpj`<br>Financeiro: `authorization_code`, `card_last4`<br>Texto livre (pode citar pessoas): `cancel_reason`<br>Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `pos_cash_movements` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `operator`<br>Texto livre (pode citar pessoas): `reason` |
 | `pos_cash_registers` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `operator`, `updated_by`<br>Texto livre (pode citar pessoas): `notes` |
 | `pos_devices` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `deactivated_by`, `updated_by` |
@@ -540,6 +552,7 @@ validação é do advogado. Os prazos por classe vêm da matriz de guarda (`matr
 | `observability_incidents` | Texto livre (pode citar pessoas): `message`<br>Pessoa do sistema (dono do registro ou quem fez): `opened_by`, `resolved_by` |
 | `observability_metric_snapshots` | Pessoa do sistema (dono do registro ou quem fez): `ingested_by` |
 | `provider_health_checks` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by`<br>Texto livre (pode citar pessoas): `message` |
+| `provider_unknown_refunds` | Texto livre (pode citar pessoas): `close_reason`<br>Pessoa do sistema (dono do registro ou quem fez): `closed_by` |
 | `usage_counters` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `updated_by` |
 | `webhook_events` | Pessoa do sistema (dono do registro ou quem fez): `created_by`, `resolved_by`<br>Texto livre (pode citar pessoas): `resolution_reason` |
 

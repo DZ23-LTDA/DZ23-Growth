@@ -66,6 +66,23 @@ describe("AutoIssueSection — emissão automática (F4-H2 TELAS, item 1)", () =
     expect(within(area).queryByText(/ainda não está disponível/u)).toBeNull();
   });
 
+  it("mostra o aviso do estado sobre cartão e Pix antes de ligar, com o texto e a fonte do servidor, e não impede de ligar", async () => {
+    fake.paymentNotices = [{ uf: "GO", day: "2027-01-02", message: "TEXTO DO SERVIDOR: entram em 01/02/2027.", source: { label: "Norma SINTETICA", url: "https://exemplo.invalid/norma" } }];
+    renderSection();
+    const aviso = await within(await section()).findByRole("region", { name: "Cartão e Pix na nota" });
+    expect(aviso).toHaveTextContent("TEXTO DO SERVIDOR: entram em 01/02/2027.");
+    expect(aviso).toHaveTextContent("ninguém vê a prévia");
+    expect(within(aviso).getByRole("link", { name: "Fonte oficial: Norma SINTETICA" })).toHaveAttribute("href", "https://exemplo.invalid/norma");
+    expect(within(await section()).getByRole("button", { name: "Ligar a emissão automática" })).toBeEnabled();
+  });
+
+  it("sem aviso do servidor, nada aparece", async () => {
+    renderSection();
+    const area = await section();
+    await within(area).findByText("Emissão automática desligada.");
+    expect(within(area).queryByRole("region", { name: "Cartão e Pix na nota" })).toBeNull();
+  });
+
   it("ligada: mostra o NOME de quem ligou e de quem confirmou a autorização (a lista de pessoas da empresa), não o identificador", async () => {
     fake.autoIssue.set(ESTAB_MATRIZ, makeAutoIssueOn());
     fake.members = [{ id: "dono-1", name: "Ana Dona" }];

@@ -242,7 +242,12 @@ export interface ReceiptLine {
   costCents?: number;
   lot: ReceiptLot | null;
   stockMovementId: string | null;
+  /** Recebimento feito à mão com os dados da nota de papel: o imposto do item e o crédito que o servidor abateu do custo. */
+  invoiceTax?: ReceiptInvoice & { icmsCents: number; pisCofinsTaxed: boolean; ownUse: boolean; credits: { icmsCents: number; pisCents: number; cofinsCents: number } };
 }
+
+export type ReceiptInvoiceSupplier = "normal" | "simples" | "mei";
+export interface ReceiptInvoice { issuedOn: string; supplierRegime: ReceiptInvoiceSupplier }
 
 /**
  * FIX-F6-RISCO b: o valor cobrado no recebimento feito à mão de 2027 em diante (CBS e IBS por fora do preço). O servidor decide quando
@@ -286,9 +291,12 @@ export interface ReceiptLineBody {
   ipiCents: number;
   icmsStCents: number;
   lot?: ReceiptLot;
+  invoiceTax?: { icmsCents: number; pisCofinsTaxed: boolean; ownUse: boolean };
 }
 
 export interface ReceiptLinesBody {
+  /** Os dados da nota de papel; com eles, todo item leva `invoiceTax`. */
+  invoice?: ReceiptInvoice;
   expectedVersion: number;
   header?: { freightCents: number; insuranceCents: number; otherCents: number; discountCents: number };
   lines: ReceiptLineBody[];
@@ -330,6 +338,10 @@ export interface ReceiptPreview {
   canAcceptDivergences: boolean;
   /** FIX-F6-RISCO b: falta o valor cobrado (a mensagem é do servidor). */
   chargedAmount?: ReceiptChargedAmount;
+  /** O crédito de imposto do recebimento feito à mão (a mensagem é do servidor). Ausente = a empresa não tem crédito ou o perfil não vê custo. */
+  acquisitionCredit?: { status: "calculado" | "nao_informado" | "sem_credito"; message: string;
+    /** A nota emitida antes deste dia pede a situação do PIS e da Cofins de cada item; ausente = não perguntar. */
+    asksPisCofinsBefore?: string; items?: Array<{ lineId: string; message: string }> };
   /** FIX-O14A (R3-M-02): alguma linha veio sem o custo médio estimado por contagem cega. */
   blindCountActive?: true;
   /** FIX-O14A (R3-B-01): aviso do servidor, fora do hash. Ausente em servidor antigo ou quando não se aplica. */
@@ -370,6 +382,8 @@ export interface XmlChoice {
   conversionFactor4: number;
   saveLink?: boolean;
   newLot?: ReceiptLot;
+  /** A compra do item é para uso da empresa: nenhum crédito de imposto sai do custo. */
+  ownUse?: boolean;
 }
 
 export interface XmlEntryInput {
@@ -396,6 +410,10 @@ export interface XmlPreviewLine {
   lotMissing: boolean;
   costCents?: number;
   estimatedAverageCost?: string;
+  /** O crédito de imposto que já saiu do custo do item, só para quem vê custo. */
+  recoverableCredits?: { totalCents: number };
+  /** O item ficou sem um crédito que a compra comum daria (a mensagem é do servidor). */
+  creditNote?: { reason: string; message: string };
   /** FIX-O14A (R3-M-02): produto em contagem cega — sem o custo médio estimado. */
   blindCount?: true;
 }

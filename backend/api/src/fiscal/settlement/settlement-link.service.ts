@@ -4,6 +4,7 @@ import {
   ACCOUNTING_WITHHOLDING_KINDS,
   EVENT_TRANSIENT_MAX_ROUNDS,
   EVENT_WATERMARK_ALERT_MS,
+  dateOfInstant,
   eventConsumerState,
   eventErrorCode,
   eventScopeKey,
@@ -18,6 +19,8 @@ import type {
   AccountingEventWatermark,
   AccountingScope,
   AccountingWithholdingKind,
+  EstablishmentTimeZoneReader,
+  FiscalAccountingActor,
   FiscalAccountingPort,
   FiscalCalculationReader,
   FiscalDocumentFact,
@@ -197,6 +200,17 @@ export interface SettlementFinancePort<Tx> {
   reverseWithholding(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; reason: string }): Promise<{ reversed: number }>;
   titlesForSale(tx: Tx, scope: AccountingScope, input: { salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
   titleState(tx: Tx, scope: AccountingScope, input: { financeDocumentId: string; fiscalDocumentId: string }): Promise<FinanceTitleState | null>;
+  titleDates(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
+}
+
+/** R27 DIN-1: desfaz na F3 o efeito da nota de devolução cancelada (implementada por `FinanceReturnCancellationService`). */
+export interface ReturnCancellationPort<Tx> {
+  undoReturn(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; originalDocumentId: string; happenedOn?: string; cancelledBy: string | null }): Promise<unknown>;
+}
+
+/** PEND-328: tira de novo do estoque o que a nota de devolução cancelada tinha posto de volta (implementada por `SaleReturnUndoService`). */
+export interface ReturnStockPort<Tx> {
+  undoReturn(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; cancelledBy: string | null }): Promise<unknown>;
 }
 
 /** O que a F3 devolve do título (TitleSettlementState). */
@@ -209,6 +223,14 @@ export interface SettlementLinkServiceDeps<Tx> {
   links: SettlementLinkRepository<Tx>;
   finance: SettlementFinancePort<Tx>;
   calculations: FiscalCalculationReader<Tx>;
+  /** Obrigatório: sem ele, o cancelamento da nota de devolução diria que deu certo sem desfazer nada. */
+  returns: ReturnCancellationPort<Tx>;
+  /** Obrigatório pelo mesmo motivo: a mercadoria que voltou pela nota cancelada sai na mesma transação. */
+  stock: ReturnStockPort<Tx>;
+  /** Com que referência o dinheiro desta nota de devolução entrou na F3: a da devolução guardada, ou a própria nota. */
+  returnReference: (tx: Tx, scope: AccountingScope, note: { id: string; requestId: string }) => Promise<string>;
+  /** Fuso do estabelecimento, para o dia do cancelamento ser o mesmo do evento contábil. */
+  timeZones?: EstablishmentTimeZoneReader<Tx>;
   /** Início do split com ato oficial (K1). Padrão: nenhum ato capturado (`pendente_norma`). */
   splitStartsOn?: (scope: AccountingScope) => string | null;
 }
@@ -220,7 +242,10 @@ export type SettlementOutcome =
 const CANCEL_REASON = 'Nota fiscal cancelada (protocolo do evento de cancelamento).';
 
 export class SettlementLinkService<Tx = unknown> {
-  constructor(private readonly deps: SettlementLinkServiceDeps<Tx>) {}
+  constructor(private readonly deps: SettlementLinkServiceDeps<Tx>) {
+    if (typeof (deps.returns as Partial<ReturnCancellationPort<Tx>> | undefined)?.undoReturn !== 'function'
+      || typeof (deps.stock as Partial<ReturnStockPort<Tx>> | undefined)?.undoReturn !== 'function') throw new Error('FISCAL_RETURN_CANCELLATION_NOT_CONFIGURED');
+  }
 
   /** A nota passou a `autorizada`: retenções na F3 e o vínculo. Repetir o fato não retém de novo (idempotência da F3). */
   async onAuthorized(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact): Promise<SettlementOutcome> {
@@ -261,11 +286,34 @@ export class SettlementLinkService<Tx = unknown> {
     return { withholding: 'registrada', links: await this.recompute(tx, scope, fact.id) };
   }
 
-  /** Cancelamento homologado: estorna as retenções e recalcula (o título continua ativo). */
-  async onCancelled(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact): Promise<SettlementOutcome> {
+  /**
+   * Cancelamento homologado, na mesma transação. Nota normal: estorna as retenções e recalcula (o título continua ativo). Nota de
+   * devolução (R27 DIN-1): desfaz o abatimento e o crédito do cliente que a autorização gerou; o vínculo da nota original é
+   * recalculado pelo consumidor do log contábil.
+   */
+  async onCancelled(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact & { cancelledAt?: string | null }, actor?: FiscalAccountingActor): Promise<SettlementOutcome> {
+    const cancelledBy = actor?.actorKind === 'pessoa' || actor?.actorKind === 'user' ? actor.actorId : null;
+    // Antes do financeiro: a ordem das travas é venda, estoque, títulos. Vale em qualquer ambiente, como a lista de devoluções.
+    if (fact.purpose === 'devolucao') await this.deps.stock.undoReturn(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), cancelledBy });
+    if (fact.purpose === 'devolucao' && fact.referencedDocumentId !== null && this.hasFinancialEffect(fact)) {
+      const happenedOn = typeof fact.cancelledAt === 'string' && this.deps.timeZones
+        ? { happenedOn: dateOfInstant(fact.cancelledAt, await this.deps.timeZones.of(tx, scope, fact.establishmentId), 'Registro do cancelamento') } : {};
+      const reference = await this.deps.returnReference(tx, scope, { id: fact.id.toLowerCase(), requestId: fact.origin.id });
+      await this.deps.returns.undoReturn(tx, scope, { fiscalDocumentId: reference, originalDocumentId: fact.referencedDocumentId.toLowerCase(),
+        cancelledBy, ...happenedOn });
+      return { withholding: 'ignorada', links: 0 };
+    }
     if (!this.applies(fact)) return { withholding: 'ignorada', links: 0 };
+    // Sem data própria: o imposto retido e o evento da nota seguem a mesma regra, com a data do título (R-DIN-06, `titleDates`).
     await this.deps.finance.reverseWithholding(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), reason: CANCEL_REASON });
     return { withholding: 'registrada', links: await this.recompute(tx, scope, fact.id, { status: 'cancelada' }) };
+  }
+
+  /** A competência do título da nota de venda, para o evento contábil do cancelamento sair na mesma data da retenção (R-DIN-06). */
+  async titleDates(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact): Promise<string[]> {
+    if (!this.applies(fact)) return [];
+    const document = await this.deps.fiscal.document(tx, scope, fact.id);
+    return this.deps.finance.titleDates(tx, scope, { fiscalDocumentId: fact.id, salesDocumentId: document?.salesDocumentId ?? null, posSaleId: document?.posSaleId ?? null });
   }
 
   /** Recalcula os vínculos da nota (idempotente). Devolve quantos vínculos gravou. */
@@ -311,7 +359,11 @@ export class SettlementLinkService<Tx = unknown> {
   }
 
   private applies(fact: FiscalDocumentFact): boolean {
-    return fact.purpose === 'normal' && generatesFinancialEffect(fact.environment) && fiscalModelHasAccountingEvent(fact.type);
+    return fact.purpose === 'normal' && this.hasFinancialEffect(fact);
+  }
+
+  private hasFinancialEffect(fact: FiscalDocumentFact): boolean {
+    return generatesFinancialEffect(fact.environment) && fiscalModelHasAccountingEvent(fact.type);
   }
 
   private async pending(tx: Tx, scope: AccountingScope, fiscalDocumentId: string, code: Extract<SettlementOutcome, { code: string }>['code'], title: string | null):
@@ -331,7 +383,7 @@ export class SettlementLinkService<Tx = unknown> {
  * Embrulha a porta contábil da H3 (chamada por todo caminho que autoriza ou cancela, na transação do fato): depois do evento
  * fiscal, o efeito no financeiro e o vínculo. Falha do financeiro (que não seja "aberto insuficiente") desfaz o fato.
  */
-export function withSettlementEffects(accounting: FiscalAccountingPort, effects: Pick<SettlementLinkService<unknown>, 'onAuthorized' | 'onCancelled'>): FiscalAccountingPort {
+export function withSettlementEffects(accounting: FiscalAccountingPort, effects: Pick<SettlementLinkService<unknown>, 'onAuthorized' | 'onCancelled' | 'titleDates'>): FiscalAccountingPort {
   return {
     async onDocumentAuthorized(tx, scope, document, actor) {
       const result = await accounting.onDocumentAuthorized(tx, scope, document, actor);
@@ -339,8 +391,8 @@ export function withSettlementEffects(accounting: FiscalAccountingPort, effects:
       return result;
     },
     async onDocumentCancelled(tx, scope, document, actor) {
-      const result = await accounting.onDocumentCancelled(tx, scope, document, actor);
-      await effects.onCancelled(tx, scope, document);
+      const result = await accounting.onDocumentCancelled(tx, scope, { ...document, titleDates: await effects.titleDates(tx, scope, document) }, actor);
+      await effects.onCancelled(tx, scope, document, actor);
       return result;
     },
     onReceivedRegistered: (tx, scope, received, actor) => accounting.onReceivedRegistered(tx, scope, received, actor),

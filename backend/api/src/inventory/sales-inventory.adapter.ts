@@ -71,6 +71,10 @@ export const SALES_INVENTORY_ORIGIN_KIND = 'venda';
 export const SALES_INVENTORY_SYSTEM_ACTOR = 'sistema:vendas';
 
 export const saleOutputEffectKey = (saleId: string, lineId: string): string => `sale-output:${saleId}:${lineId}`;
+/** PEND-328: volta de uma devolução do cliente, `<prefixo>:<devolução>:<saída>`. A margem acha por ela a nota de devolução e a data dela. */
+export const SALE_RETURN_EFFECT = 'sale-return';
+/** A volta de uma devolução desfeita pelo cancelamento da nota (`sale-return-undo.service.ts`). */
+export const SALE_RETURN_UNDO_EFFECT = 'sale-return-undo';
 export const saleReversalEffectKey = (saleId: string, movementId: string): string => `sale-reversal:${saleId}:${movementId}`;
 
 /**
@@ -102,6 +106,11 @@ export interface SaleOutputRow {
   originLineId: string | null;
   effectKey: string | null;
 }
+
+/** Uma linha da venda numa nota de devolução; `earlierMilli`: o que notas anteriores já devolveram da mesma linha. */
+export interface ReturnedSaleLine { lineId: string; qtyMilli: number; earlierMilli: number }
+/** Quanto volta de cada saída da venda. */
+export interface SaleReturnPart { output: SaleOutputRow; productId: string; qtyMilli: number }
 
 /** Leituras do adaptador, todas NA transação de quem chama (sem trava; a venda já está travada em T1). */
 export interface SalesInventoryReads<Tx> extends BusinessTimeZoneSource<Tx> {
@@ -163,6 +172,9 @@ function skipsInventory(doc: Pick<SalesDocument, 'origin'>): boolean {
   return SALES_INVENTORY_SKIPPED_ORIGINS.has(doc.origin);
 }
 
+/** PEND-278: quanto a venda tira do estoque de um produto. */
+export type SaleOutputLine = { productId: string; productName: string; qtyMilli: number; /** Linhas da venda que levam o produto (o kit, pela linha dele). */ saleLineIds: string[] };
+
 type OutflowLine = { lineId: string; productId: string; productName: string; qtyMilli: number; tracksLots: boolean };
 
 /** FIX-F5-O3 (M3): linha do dono da reserva por lote — `<linha do pedido>:lote:<id do lote>` (estável na repetição). */
@@ -203,12 +215,52 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
 
   async onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void> {
     if (sale.kind !== 'venda' || sale.status !== 'confirmada' || skipsInventory(sale)) return;
+    await this.deliver(tx, sale, {});
+  }
+
+  /** PEND-278: o que a venda tira do estoque, somado por produto. Só lê. */
+  async outputOf(tx: Tx, sale: SalesDocument): Promise<SaleOutputLine[]> {
+    const { lines } = await this.plan(tx, await this.reads.scopeOf(tx), sale, 'venda');
+    const byProduct = new Map<string, SaleOutputLine>();
+    for (const { lineId, productId, productName, qtyMilli } of lines) {
+      const known = byProduct.get(productId);
+      byProduct.set(productId, { productId, productName, qtyMilli: (known?.qtyMilli ?? 0) + qtyMilli, saleLineIds: [...(known?.saleLineIds ?? []), lineId.split(':')[0]!] });
+    }
+    return [...byProduct.values()];
+  }
+
+  /** PEND-328: dos produtos da venda, os que não cabem no que há para vender no depósito padrão (lote vencido e reserva não contam). Só lê. */
+  async shortagesOf(tx: Tx, sale: SalesDocument): Promise<Array<SaleOutputLine & { availableMilli: number }>> {
     const scope = await this.reads.scopeOf(tx);
-    const plan = await this.plan(tx, scope, sale, 'venda');
+    const [lines, today] = [await this.outputOf(tx, sale), await this.todayOf(tx, scope)];
+    if (lines.length === 0) return [];
+    const location = await this.defaultLocation(tx, scope, await this.reads.actorOf(tx, scope, sale.id));
+    const short: Array<SaleOutputLine & { availableMilli: number }> = [];
+    for (const line of lines) {
+      const balances = await this.reads.lotBalances(tx, scope, location.id, line.productId);
+      const availableMilli = balances.filter((row) => row.lotId === null || !isExpired(row.lotExpiresOn, today))
+        .reduce((sum, row) => sum + Math.max(0, row.onHandMilli - row.reservedMilli - row.blockedMilli), 0);
+      if (availableMilli < line.qtyMilli) short.push({ ...line, availableMilli });
+    }
+    return short;
+  }
+
+  /**
+   * PEND-278 e PEND-328: a baixa fora da confirmação. Não olha a origem: quem chama já conferiu que nenhum outro caminho baixou esta venda.
+   * Sai hoje, porque o razão não aceita data passada (o custo médio é sequencial); `skip`: produtos em que a pessoa escolheu não mexer.
+   */
+  async completeOutput(tx: Tx, sale: SalesDocument, options: { actorId: string; reason: string; skip: ReadonlySet<string> }): Promise<void> {
+    await this.deliver(tx, sale, options);
+  }
+
+  private async deliver(tx: Tx, sale: SalesDocument, options: { actorId?: string; reason?: string; skip?: ReadonlySet<string> }): Promise<void> {
+    const scope = await this.reads.scopeOf(tx);
+    const full = await this.plan(tx, scope, sale, 'venda');
+    const plan = options.skip ? { ...full, lines: full.lines.filter((line) => !options.skip!.has(line.productId)) } : full;
     if (plan.lines.length === 0 && plan.roundedToZero.length === 0) return;
     // Repetição para a mesma venda (a venda nasce uma vez; isto é só defesa): as saídas já estão no razão.
     if ((await this.reads.saleOutputs(tx, scope, sale.id)).length > 0) return;
-    const actorId = await this.reads.actorOf(tx, scope, sale.id);
+    const actorId = options.actorId ?? await this.reads.actorOf(tx, scope, sale.id);
     const location = plan.lines.length > 0 ? await this.defaultLocation(tx, scope, actorId) : null;
 
     // Pedido faturado com reserva: cada linha consome UMA reserva ativa do pedido no mesmo produto e depósito, no `post`.
@@ -224,7 +276,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
       lower(reservation.productId) === lower(line.productId) && lower(reservation.locationId) === lower(location!.id);
     const requests: StockMovementRequest[] = plan.lines.flatMap((line) => {
       const base = { kind: 'sale_output' as const, productId: line.productId, locationId: location!.id, origin: { kind: SALES_INVENTORY_ORIGIN_KIND, id: sale.id, lineId: line.lineId },
-        reason: `Venda nº ${sale.number}` };
+        reason: options.reason ?? `Venda nº ${sale.number}` };
       if (!line.tracksLots) {
         const index = free.findIndex(matches(line));
         const reservation = index >= 0 ? free.splice(index, 1)[0]! : null;
@@ -251,7 +303,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
         effectKey: parts.length === 1 ? saleOutputEffectKey(sale.id, line.lineId) : `${saleOutputEffectKey(sale.id, line.lineId)}:parte-${index + 1}`,
       }));
     });
-    await this.post(tx, scope, actorId, requests, plan.roundedToZero, 'A venda não foi confirmada.');
+    await this.post(tx, scope, actorId, requests, plan.roundedToZero, options.reason ? 'A baixa não foi completada.' : 'A venda não foi confirmada.');
     // Reserva do pedido que a venda não usou (ou já vencida): liberada DEPOIS do `post` (T2 → T5 na ordem, ADR-0007 §2.9 (c2)).
     const leftover = [...free, ...unusable];
     if (leftover.length > 0 && this.reservations) {
@@ -260,6 +312,46 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
           `Pedido faturado na venda nº ${sale.number}: reserva não usada pela venda`);
       }
     }
+  }
+
+  /**
+   * PEND-328: o que uma devolução traz de volta das saídas da venda. Cada saída volta na proporção da linha (o kit, pelos componentes que saíram); a conta é
+   * pelo acumulado das devoluções, para a soma das partes fechar com o todo. Nunca passa do que ainda está fora. Só lê.
+   */
+  async returnOf(tx: Tx, sale: SalesDocument, returned: readonly ReturnedSaleLine[]): Promise<SaleReturnPart[]> {
+    const scope = await this.reads.scopeOf(tx);
+    const outputs = await this.reads.saleOutputs(tx, scope, sale.id);
+    if (outputs.length === 0) return [];
+    const totals = await this.reads.returnedTotals(tx, scope, outputs.map((output) => output.id));
+    const byLine = new Map(returned.map((line) => [lower(line.lineId), line]));
+    // Lotes da mesma linha e produto: a proporção é da soma deles.
+    const groups = new Map<string, SaleOutputRow[]>();
+    for (const output of outputs) {
+      const key = `${output.originLineId ?? ''}|${lower(output.productId)}`;
+      groups.set(key, [...(groups.get(key) ?? []), output]);
+    }
+    return [...groups.values()].flatMap((group) => {
+      const line = byLine.get(lower((group[0]!.originLineId ?? '').split(':')[0]!));
+      const item = line && sale.items.find((candidate) => lower(candidate.id) === lower(line.lineId));
+      if (!line || !item) return [];
+      const [whole, left] = [quantityOf(item, item.description, 'venda'), group.reduce((sum, output) => sum + output.qtyMilli, 0)];
+      const share = (qtyMilli: number) => Number((2n * BigInt(left) * BigInt(Math.min(qtyMilli, whole)) + BigInt(whole)) / (2n * BigInt(whole)));
+      let wanted = share(line.earlierMilli + line.qtyMilli) - share(line.earlierMilli);
+      return group.flatMap((output) => {
+        const done = totals.get(output.id);
+        const qtyMilli = done?.reversed ? 0 : Math.min(wanted, output.qtyMilli - (done?.qtyMilli ?? 0));
+        wanted -= Math.max(0, qtyMilli);
+        return qtyMilli > 0 ? [{ output, productId: lower(output.productId), qtyMilli }] : [];
+      });
+    });
+  }
+
+  /** PEND-328: volta ao estoque o que a pessoa confirmou, no depósito e no lote de onde saiu, pelo valor da saída (a última parte leva o resto). */
+  async completeReturn(tx: Tx, sale: SalesDocument, options: { actorId: string; reason: string; returnId: string; parts: readonly SaleReturnPart[] }): Promise<void> {
+    await this.post(tx, await this.reads.scopeOf(tx), options.actorId, options.parts.map(({ output, qtyMilli }) => ({
+      kind: 'sale_reversal', productId: output.productId, locationId: output.locationId, lotId: output.lotId, qtyMilli, returnsMovementId: output.id,
+      origin: { kind: SALES_INVENTORY_ORIGIN_KIND, id: sale.id, lineId: output.id }, effectKey: `${SALE_RETURN_EFFECT}:${options.returnId}:${output.id}`, reason: options.reason,
+    } satisfies StockMovementRequest)), [], 'A devolução não foi gravada.');
   }
 
   async onSaleCancelled(tx: Tx, saleId: string): Promise<void> {
@@ -582,7 +674,7 @@ export class PostgresSalesInventoryReads implements SalesInventoryReads<LedgerSq
         FROM public.inventory_stock_movements AS m
        WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}
          AND m.origin_kind = ${SALES_INVENTORY_ORIGIN_KIND} AND m.origin_id = ${saleId}
-         AND m.movement_type = 'sale_output' AND m.location_id IS NOT NULL
+         AND m.movement_type = 'sale_output' AND m.location_id IS NOT NULL AND m.reverses_movement_id IS NULL
        ORDER BY m.created_at, m.id
     `);
     return rowsOf(result).map((row) => ({
@@ -699,7 +791,7 @@ export class InMemorySalesInventoryReads implements SalesInventoryReads<unknown>
 
   async saleOutputs(_tx: unknown, scope: InventoryScope, saleId: string): Promise<SaleOutputRow[]> {
     return this.repository.movements(scope)
-      .filter((row) => row.kind === 'sale_output' && row.locationId !== null && row.originKind === SALES_INVENTORY_ORIGIN_KIND && row.originId === saleId)
+      .filter((row) => row.kind === 'sale_output' && row.reversesMovementId === null && row.locationId !== null && row.originKind === SALES_INVENTORY_ORIGIN_KIND && row.originId === saleId)
       .map((row) => ({
         id: row.id, productId: row.productId, locationId: row.locationId!, lotId: row.lotId, qtyMilli: Math.abs(row.qtyMilli), originLineId: row.originLineId, effectKey: row.effectKey,
       }));

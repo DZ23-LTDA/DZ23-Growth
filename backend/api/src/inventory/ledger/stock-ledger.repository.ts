@@ -600,6 +600,8 @@ export class PostgresStockLedgerRepository implements StockLedgerRepository<Ledg
         FROM public.inventory_stock_movements AS m
        WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}
          AND (m.returned_movement_id = ANY(${uuidList(ids)}) OR m.reverses_movement_id = ANY(${uuidList(ids)}))
+         -- PEND-328: a devolução desfeita (a nota dela foi cancelada) deixa de contar.
+         AND NOT EXISTS (SELECT 1 FROM public.inventory_stock_movements AS u WHERE u.tenant_id = m.tenant_id AND u.company_id = m.company_id AND u.reverses_movement_id = m.id)
        GROUP BY 1
     `);
     return new Map(rowsOf(result).map((row) => [String(row.original_id), {

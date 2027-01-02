@@ -119,6 +119,27 @@ describe("XmlEntryWizard — entrada de compra pela nota do fornecedor (F5-F1)",
     await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith("/api/purchases/xml-entries", expect.objectContaining({ acceptedReviewIds: ["TRANSICAO_ART_408:1"] }), expect.anything()));
   });
 
+  it("compra para uso da empresa: a pessoa marca o item, a prévia é refeita com a marca e o aviso do servidor aparece nos dois passos", async () => {
+    server.xmlPreview = preview({ lines: [line({ recoverableCredits: { totalCents: 9250 } })] });
+    renderWizard();
+    const panel = await goToItems();
+    const box = await within(panel).findByRole("checkbox", { name: /uso da empresa/u });
+    server.xmlPreview = preview({ lines: [line({ recoverableCredits: { totalCents: 0 }, creditNote: { reason: "uso_proprio", message: "Compra para uso da empresa: sem crédito automático." } })] });
+    await userEvent.click(box);
+    expect(await within(panel).findByText(/sem crédito automático/u)).toBeInTheDocument();
+    expect(server.last("POST", /preview/u)?.arg).toMatchObject({ choices: [{ xmlItem: 1, ownUse: true }] });
+    expect(within(panel).getByRole("checkbox", { name: /uso da empresa/u })).toBeChecked();
+    await userEvent.click(within(panel).getByRole("button", { name: "Ver o efeito no estoque" }));
+    expect(within(await within(panel).findByRole("region", { name: "Itens sem crédito de imposto" })).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("empresa sem crédito de imposto: não pergunta se é para uso da empresa", async () => {
+    renderWizard();
+    const panel = await goToItems();
+    await within(panel).findByRole("list", { name: "Itens da nota" });
+    expect(within(panel).queryByRole("checkbox", { name: /uso da empresa/u })).toBeNull();
+  });
+
   it("item sem sugestão pede o produto e bloqueia o passo seguinte", async () => {
     server.xmlPreview = preview({
       lines: [line({ suggestion: { productId: null, orderLineId: null, conversionFactor4: 10000, reason: "nenhum" }, chosen: { productId: null, orderLineId: null, conversionFactor4: 10000 }, qtyStockMilli: 2000 })],

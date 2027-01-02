@@ -136,9 +136,9 @@
           {
             "tipo": "pis",
             "cst": "01",
-            "base": 100000,
+            "base": 82000,
             "aliquotaPpm": 6500,
-            "valor": 650,
+            "valor": 533,
             "informativo": false,
             "retido": false,
             "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
@@ -146,9 +146,9 @@
           {
             "tipo": "cofins",
             "cst": "01",
-            "base": 100000,
+            "base": 82000,
             "aliquotaPpm": 30000,
-            "valor": 3000,
+            "valor": 2460,
             "informativo": false,
             "retido": false,
             "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
@@ -156,9 +156,9 @@
           {
             "tipo": "cbs",
             "cst": "000",
-            "base": 78350,
+            "base": 79007,
             "aliquotaPpm": 9000,
-            "valor": 705,
+            "valor": 711,
             "informativo": true,
             "retido": false,
             "regra": "nacional.cbs.ano-teste-2026@v1"
@@ -166,9 +166,9 @@
           {
             "tipo": "ibs_uf",
             "cst": "000",
-            "base": 78350,
+            "base": 79007,
             "aliquotaPpm": 1000,
-            "valor": 78,
+            "valor": 79,
             "informativo": true,
             "retido": false,
             "regra": "nacional.ibs-uf.ano-teste-2026@v1"
@@ -176,7 +176,7 @@
           {
             "tipo": "ibs_mun",
             "cst": "000",
-            "base": 78350,
+            "base": 79007,
             "aliquotaPpm": 0,
             "valor": 0,
             "informativo": true,
@@ -193,10 +193,10 @@
       "liquidoEsperado": 100000,
       "impostos": {
         "icms": 18000,
-        "pis": 650,
-        "cofins": 3000,
-        "cbs": 705,
-        "ibs_uf": 78,
+        "pis": 533,
+        "cofins": 2460,
+        "cbs": 711,
+        "ibs_uf": 79,
         "ibs_mun": 0
       }
     },

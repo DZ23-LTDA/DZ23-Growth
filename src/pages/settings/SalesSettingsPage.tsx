@@ -31,6 +31,7 @@ import {
 import { CommissionRulesPanel } from "@/features/pricing/CommissionRulesPanel";
 import { pricingKeys } from "@/features/pricing/keys";
 import { PriceListsPanel } from "@/features/pricing/PriceListsPanel";
+import { PriceTaxChoice } from "@/features/pricing/PriceTaxChoice";
 import { usePricingCompanyId } from "@/features/pricing/pricing-hooks";
 import { TextField } from "@/features/pricing/pricing-ui";
 import { SalespeoplePanel } from "@/features/pricing/SalespeoplePanel";
@@ -41,6 +42,7 @@ const TABS = [
   { id: "vendedores", label: "Vendedores" },
   { id: "comissoes", label: "Regras de comissão" },
   { id: "numeracao", label: "Numeração e padrões" },
+  { id: "impostos", label: "Preço e impostos" },
 ] as const;
 type SalesSettingsTab = (typeof TABS)[number]["id"];
 
@@ -152,6 +154,18 @@ export function SalesSettingsPage() {
               headingLevel="h2"
               title="Sem acesso à numeração"
               description="A numeração e os padrões de venda ficam com quem edita as configurações."
+            />
+          )}
+        </TabsContent>
+        <TabsContent value="impostos" className="mt-4">
+          {canEditSettings ? (
+            <PriceTaxChoice />
+          ) : (
+            <ScreenState
+              kind="forbidden"
+              headingLevel="h2"
+              title="Sem acesso a preço e impostos"
+              description="Esta escolha fica com quem edita as configurações."
             />
           )}
         </TabsContent>

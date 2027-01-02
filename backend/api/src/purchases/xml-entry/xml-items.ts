@@ -21,7 +21,8 @@ import type { NfeReformFacts } from '../../fiscal/received/reform-xml.js';
  * - Qualquer campo fora do formato → `valid: false` com o motivo (nada é sugerido nem entra).
  * - FIX-PEND-78 (CPC 16): os tributos que podem virar crédito do comprador, só como vieram no documento — ICMS próprio
  *   (`vICMS` do grupo ICMS normal; nos grupos `ICMSSN*` do fornecedor do Simples, o crédito permitido `vCredICMSSN`, nunca o
- *   `vICMS` do ICMSSN900), `vPIS` do grupo `PIS` e `vCOFINS` do grupo `COFINS` (PIS-ST e COFINS-ST ficam fora). Nenhum é
+ *   `vICMS` do ICMSSN900), e o CST, o `vPIS` e o `vCOFINS` dos grupos `PIS` e `COFINS` (PIS-ST e COFINS-ST ficam fora). O CST diz se a
+ *   compra dá crédito; o valor do fornecedor serve só para a conferência da nota a partir do fim do PIS e da COFINS. Nenhum é
  *   conferido com o total (o SEFAZ já validou a nota autorizada; a nota não é recusada por eles). Quem decide se abatem é o
  *   regime do estabelecimento (`acquisition-credits.ts`).
  * - FIX-CUSTO-2027: CBS, IBS, monofásico e Imposto Seletivo (`reform`, de `reform-xml.ts`) são lidos à parte. A nota de 2026 os
@@ -73,6 +74,9 @@ export interface XmlItem {
   pisCents: number;
   /** FIX-PEND-78: `COFINS/<grupo>/vCOFINS` (0 sem o campo). */
   cofinsCents: number;
+  /** `PIS/<grupo>/CST` e `COFINS/<grupo>/CST` (null sem o campo ou fora do formato: sem crédito). */
+  pisCst: string | null;
+  cofinsCst: string | null;
   lots: XmlLot[];
 }
 
@@ -187,6 +191,12 @@ function icmsOwn(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined): numbe
   return group.name.startsWith('ICMSSN') ? single(tree, group, 'vCredICMSSN') : single(tree, group, 'vICMS');
 }
 
+function contributionCst(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined, name: 'PIS' | 'COFINS'): string | null {
+  const parent = tree.child(imposto, name);
+  const cst = parent ? tree.childText(tree.children(parent)[0], 'CST') : null;
+  return cst !== null && /^\d{2}$/u.test(cst) ? cst : null;
+}
+
 function ipi(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined): number {
   const trib = tree.child(tree.child(imposto, 'IPI'), 'IPITrib');
   const value = tree.childText(trib, 'vIPI');
@@ -247,6 +257,8 @@ function readItem(tree: FiscalXmlTree, det: FiscalXmlNode): XmlItem {
     icmsCents: icmsOwn(tree, imposto),
     pisCents: single(tree, tree.child(imposto, 'PIS'), 'vPIS'),
     cofinsCents: single(tree, tree.child(imposto, 'COFINS'), 'vCOFINS'),
+    pisCst: contributionCst(tree, imposto, 'PIS'),
+    cofinsCst: contributionCst(tree, imposto, 'COFINS'),
     lots: lotsOf(tree, product),
   };
   if (item.discountCents > item.productCents) throw new XmlFieldError('vDesc_maior_que_vProd');

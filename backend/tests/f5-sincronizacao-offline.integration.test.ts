@@ -12,7 +12,7 @@ import { OfflineSyncService, postgresOfflineSyncBackend } from '../api/src/pos/o
 import { SaleV2Service, postgresSaleV2Backend } from '../api/src/pos/sales-v2/index.js';
 import { ShiftService, postgresShiftBackend } from '../api/src/pos/shifts/index.js';
 import { validEnv } from './helpers/env.js';
-import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies, createCatalogProduct } from './helpers/f5-estoque-integracao.js';
+import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies, createCatalogProduct, createKitComponent } from './helpers/f5-estoque-integracao.js';
 import { runDownAutocommitEachStatement, runDownStatementByStatement } from './helpers/f5-down-transacao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -227,6 +227,29 @@ describeWithDatabase('F5-D6: venda offline do PDV no Postgres real', () => {
     // A venda online não tem sold_at.
     const online = await sales.finalize(ctx(A), { deviceId, clientSaleId: randomUUID(), terminalId: terminal, shiftId, items: [{ productId: products.caneta, qtyMilli: 1000, unitPriceCents: 3333, discountCents: 0 }], discountCents: 0, payments: [{ method: 'pix', amountCents: 3333 }], changeCents: 0 });
     expect(await rows(A, 'SELECT sold_at FROM public.pos_sales WHERE id = $1', [online.id])).toEqual([{ sold_at: null }]);
+    await quiet(A, deviceId, terminal);
+  });
+
+  it('PEND-330: o kit vendido sem internet guarda a composição; o que ficou pendente guarda a composição que saiu de fato', async () => {
+    const shiftId = await openShift(A, terminal);
+    const deviceId = await freshDevice(A, terminal);
+    const [kit, part, other] = [await createCatalogProduct(admin, A, { name: 'Kit 330', type: 'kit', salePrice: '20.00' }), await createCatalogProduct(admin, A, { name: 'Parte 330' }), await createCatalogProduct(admin, A, { name: 'Outra parte 330' })];
+    await createKitComponent(admin, A, kit, part, '2.0000');
+    const sell = () => sync.submit(ctx(A), deviceId, sale(deviceId, shiftId, { items: [{ productId: kit, qtyMilli: 1000, unitPriceCents: 2000, discountCents: 0, name: 'Kit 330 SINTETICO' }], payments: [{ method: 'pix', amountCents: 2000 }], changeCents: 0 }));
+    const composition = async (id: string | null) => (await rows<{ kit: unknown }>(A, 'SELECT kit_components AS kit FROM public.pos_sale_items WHERE sale_id = $1', [id]))[0]!.kit;
+    await entry(A, part, 2_000, 2_000);
+    const taken = await sell();
+    expect(await composition(taken.saleId)).toEqual([{ productId: part, factor4: 20_000 }]);
+
+    const waiting = await sell();
+    expect(waiting).toMatchObject({ state: 'pendencia_estoque' });
+    await createKitComponent(admin, A, kit, other, '1.0000', 1);
+    await entry(A, part, 2_000, 2_000);
+    await entry(A, other, 1_000, 500);
+    const preview = await sync.resolvePreview(ctx(A), waiting.offlineSaleId);
+    await sync.resolvePending(ctx(A), waiting.offlineSaleId, { kind: 'baixar_agora' }, preview.stockNowPreviewHash!);
+    expect(await composition(waiting.saleId)).toEqual(expect.arrayContaining([{ productId: part, factor4: 20_000 }, { productId: other, factor4: 10_000 }]));
+    expect(await composition(taken.saleId), 'a venda que já tinha saído não muda').toEqual([{ productId: part, factor4: 20_000 }]);
     await quiet(A, deviceId, terminal);
   });
 

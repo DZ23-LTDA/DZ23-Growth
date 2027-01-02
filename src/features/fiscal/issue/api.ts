@@ -66,8 +66,11 @@ export interface PreviewTotals {
   documentCents: number;
   withheldCents: number;
   expectedNetCents: number;
+  /** R27: o que o cliente paga quando CBS e IBS são cobrados por fora de `documentCents`. Ausente = `documentCents`. */
+  payableCents?: number;
+  taxesOnTopCents?: number;
   /** Por imposto (`icms`, `pis`, `ibs_uf`…): base e valor. */
-  [taxKind: string]: number | { baseCents: number; amountCents: number };
+  [taxKind: string]: number | undefined | { baseCents: number; amountCents: number };
 }
 
 /** Emissor que vai atender a nota (escolha do servidor por estabelecimento e por modelo) e o ambiente. */
@@ -92,6 +95,8 @@ export interface OriginPreview {
   issuer?: IssueIssuer | null;
   factDate: string;
   previewHash: string;
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
   recipient: { partyId: string | null; name: string | null; identified: boolean };
   installments: Array<{ number: number; dueDate: string; amountCents: number }>;
   serviceCompetenceDate: string | null;
@@ -147,7 +152,8 @@ function unwrap<T>(value: unknown): T {
 }
 
 export const ORIGIN_DOCUMENT_TYPES: Record<IssueOrigin["kind"], IssueDocumentType[]> = {
-  venda: ["nfe", "nfse", "nfse_nacional"],
+  // NFC-e só na venda nascida de um orçamento do caixa: quem decide é o servidor.
+  venda: ["nfe", "nfce", "nfse", "nfse_nacional"],
   contrato_ciclo: ["nfse", "nfse_nacional", "nfe"],
   pdv: ["nfce", "nfe"],
 };

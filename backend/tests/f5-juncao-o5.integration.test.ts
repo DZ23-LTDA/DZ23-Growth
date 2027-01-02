@@ -22,6 +22,7 @@ import { PurchaseReceiptService } from '../api/src/purchases/receipts/receipt.se
 import { postgresReceiptBackend } from '../api/src/purchases/receipts/receipt.backend.js';
 import { createServiceOrderModule, postgresServiceOrderBackend } from '../api/src/service-orders/index.js';
 import { startTefSimulator, type TefSimulator } from '../scripts/simuladores/tef-simulador.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -39,6 +40,8 @@ import type { PosActorContext } from '../api/src/pos/shifts/index.js';
 import type { PurchaseActorContext, PurchaseScope } from '../api/src/purchases/purchases.types.js';
 import type { ServiceOrderItemInput } from '../api/src/service-orders/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+
+await awayFromMidnight();
 
 /*
  * Junção da onda 5 da F5 no Postgres real (dz23_app com RLS forçado), com TODAS as migrações da F5 aplicadas (até a 000870),

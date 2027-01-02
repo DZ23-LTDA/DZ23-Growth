@@ -23,7 +23,8 @@ import type { DashboardFinanceLoadInput, DashboardFinanceLoader, DashboardFinanc
  * - "recebido" e "pago" = Σ das linhas de CAIXA (`fin_ledger_entries`, base `caixa`) dos títulos da
  *   direção no período (baixa − estorno; multa e juros entram), pela data do lançamento;
  * - recebimentos = baixas (`fin_settlements`, `baixa`) de títulos a receber no período que não foram
- *   estornadas;
+ *   estornadas até o fim dele. É uma contagem do que o período recebeu: o estorno de uma baixa de antes dele tira o dinheiro
+ *   no dia do estorno, mas não conta como recebimento a menos (a contagem nunca é negativa);
  * - "a receber", "a pagar", vencidas e previsto = aberto (`valor − pago`) das parcelas `aberta`/`parcial`
  *   (`fin_installments`), pela lista de títulos (mesmo corte de vencida e mesmo "hoje" de São Paulo).
  *
@@ -96,12 +97,12 @@ export class PostgresDashboardSettled implements DashboardSettledReader<Database
     const counts = (await tx.execute(sql`
       SELECT s.paid_on::text AS day, pg_catalog.count(*)::text AS settlements
         FROM public.fin_settlements AS s
+        LEFT JOIN public.fin_settlements AS r ON r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.reversal_of = s.id
         JOIN public.fin_installments AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
        WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.kind = 'baixa'
          AND s.paid_on BETWEEN ${range.from}::date AND ${range.to}::date AND d.direction = ${direction}
-         AND NOT EXISTS (SELECT 1 FROM public.fin_settlements AS r
-                          WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.reversal_of = s.id)
+         AND (r.id IS NULL OR r.paid_on > ${range.to}::date)
          AND ${ownerCondition(sql`i.owner_id`, view)} AND ${accountCondition(sql`s.bank_account_id`, view)} AND ${costCenterCondition(view)}
        GROUP BY s.paid_on
     `)).rows as Array<{ day: string; settlements: string }>;
@@ -150,10 +151,12 @@ export class LedgerDashboardSettled<Tx> implements DashboardSettledReader<Tx> {
       const row = await this.ledger.findSettlement(tx, scope, id);
       if (row) settlements.push(row);
     }
-    const reversed = new Set(settlements.filter((row) => row.kind === 'estorno' && row.reversalOf).map((row) => lower(row.reversalOf!)));
+    const reversedOn = new Map(settlements.filter((row) => row.kind === 'estorno' && row.reversalOf).map((row) => [lower(row.reversalOf!), row.paidOn]));
     const counted: SettledDay[] = [];
     for (const row of settlements) {
-      if (row.kind !== 'baixa' || reversed.has(lower(row.id)) || row.paidOn < range.from || row.paidOn > range.to || !accountOk(row.bankAccountId)) continue;
+      const undone = reversedOn.get(lower(row.id));
+      if (row.kind !== 'baixa' || row.paidOn < range.from || row.paidOn > range.to || !accountOk(row.bankAccountId)) continue;
+      if (undone !== undefined && undone <= range.to) continue;
       const installment = (await this.ledger.lockInstallments(tx, scope, [row.installmentId]))[0];
       if (!installment) continue;
       const aggregate = await documentOf(installment.documentId);

@@ -4,7 +4,9 @@ import { isValidAccessKey } from '../shared/src/fiscal-keys.js';
 import { isLegallyValid } from '../api/src/fiscal/providers/index.js';
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
-import { nfgas as modeloSimulado } from '../scripts/simuladores/open-notas/modelos/nfgas.js';
+import { RecusaDeFormato } from '../scripts/simuladores/open-notas/envelope.js';
+import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/index.js';
+import { corpoPublico, nfgasCompleta, semCampo, simuladorConfere } from './helpers/open-notas-contrato.js';
 import { BARCODE, gasHarness } from './helpers/utility-fixtures.js';
 
 import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
@@ -40,9 +42,18 @@ async function composed() {
 }
 
 describe('contrato v2: NFGas contra o simulador 4680', () => {
+  it('R27-B0: como o DZ23 a monta hoje, a NFGas é recusada antes de sair, com tudo o que falta', async () => {
+    const composition = await composed();
+    const before = simulator.requests.length;
+    const error = await adapter().issue(ctx(), { type: 'nfgas', reference: ref(), document: composition.document }).then(() => null, (failure: { providerCode?: string; details?: Array<{ campo: string }> }) => failure);
+    expect(error?.providerCode).toBe('PEDIDO_INVALIDO');
+    expect(error?.details?.map((item) => item.campo)).toEqual(['documento.instalacao.latGPS', 'documento.instalacao.longGPS', 'documento.gFat.codBanco', 'documento.gAgencia']);
+    expect(simulator.requests.length).toBe(before);
+  });
+
   it('NFGas autorizada com chave modelo 76', async () => {
     const composition = await composed();
-    const outcome = await adapter().issue(ctx(), { type: 'nfgas', reference: ref(), document: composition.document });
+    const outcome = await adapter().issue(ctx(), { type: 'nfgas', reference: ref(), document: nfgasCompleta(composition.document) });
     expect(outcome.status).toBe('autorizada');
     expect(outcome).toMatchObject({ environment: 'simulacao', authority: 'simulador' });
     expect(isLegallyValid(outcome)).toBe(false);
@@ -55,16 +66,16 @@ describe('contrato v2: NFGas contra o simulador 4680', () => {
 
   it('o simulador confere a regra 520 (medidor sem tpMedidor) e os campos obrigatórios do leiaute', async () => {
     const composition = await composed();
-    const document = structuredClone(composition.document) as { documento: { gMed: Array<Record<string, unknown>> } };
-    delete document.documento.gMed[0]!.tpMedidor;
     const referencia = ref();
+    const corpo = corpoPublico(toOpenNotasV2(nfgasCompleta(composition.document), 'nfgas', { reference: referencia, replaces: null, environment: 'simulacao' }), 'nfgas');
     const response = await fetch(`${simulator.url}/v2/nfgas/documentos`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': API_KEY, 'idempotency-key': referencia },
-      body: JSON.stringify({ referencia, substitui_referencia: null, ambiente: 'simulacao', calculo: { id: '9e8d7c6b-5a49-4382-a1b0-c9d8e7f6a5b4', motor: 'fiscal-engine:v1',
-        arredondamento: 'nbr5891-half-even-v1' }, dhEmi: '2026-12-10T12:00:00-03:00', emitente: { CNPJ: EMITTER }, documento: document.documento }),
+      body: JSON.stringify(semCampo(corpo, 'documento.gMed.0.tpMedidor')),
     });
     expect(response.status).toBe(422);
     expect(JSON.stringify(await response.json())).toContain('tpMedidor');
-    expect(modeloSimulado.conferencias.obrigatoriosPorItem).toEqual(expect.arrayContaining(['prod.cClass', 'imposto.orig', 'imposto.IBSCBS']));
+    for (const campo of ['documento.det.0.prod.cClass', 'documento.det.0.imposto.IBSCBS']) {
+      expect(() => simuladorConfere(semCampo(corpo, campo), 'nfgas'), campo).toThrow(RecusaDeFormato);
+    }
   });
 });

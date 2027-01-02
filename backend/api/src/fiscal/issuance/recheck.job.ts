@@ -14,6 +14,7 @@ import { FiscalAccountingRecorder } from '../../accounting-events/index.js';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import { returnFinanceEffects } from '../events/returns/return-origin.js';
+import { PostgresReturnRequestRepository } from '../events/returns/return.repository.js';
 import { postgresFiscalFinanceContract, withSettlementEffects } from '../settlement/index.js';
 import { PostgresTaxCalculationRepository } from '../tax-engine/calculation.repository.js';
 import { workerFiscalQuota } from './billing-quota.js';
@@ -22,6 +23,7 @@ import { FiscalIssuanceService } from './issuance.service.js';
 import { notReadyFiscalComposer } from './manual-origin.js';
 import { providerRequestVaultFromSecret } from './provider-request-vault.js';
 
+import type { ReturnRequestRepository } from '../events/returns/return.types.js';
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
@@ -90,7 +92,7 @@ export async function defaultFiscalRecheckRuntime(ctx: FinanceJobContext): Promi
     requestVault: providerRequestVaultFromSecret(config.get('JWT_SECRET')),
     // F4-H3: a nota que a reconsulta autoriza ou cancela grava o AccountingEvent na mesma transação.
     accounting: withSettlementEffects(new FiscalAccountingRecorder({ calculations }), contract.settlement),
-    returnEffects: returnFinanceEffects(contract.returns),
+    returnEffects: returnFinanceEffects(contract.returns, new PostgresReturnRequestRepository() as unknown as ReturnRequestRepository<unknown>),
     // FIX-O16 (I-1): a MESMA cota da API e da emissão automática. Sem ela, a nota que a reconsulta descobre que nunca saiu
     // (`erro_envio`) não gravava a obrigação de devolução e as devoluções que ficaram para trás nunca eram cumpridas (R-F4-14).
     quota: workerFiscalQuota(config, ctx.database),

@@ -192,9 +192,9 @@ export class PostgresFiscalDeliveryRepository implements FiscalDeliveryRepositor
 
   async establishment(tx: DatabaseTransaction, scope: FiscalScope, establishmentId: string): Promise<FiscalDeliveryEstablishment | null> {
     if (!UUID.test(establishmentId)) return null;
-    const [row] = await this.rows<{ name: string; cnpj: string }>(tx, sql`SELECT e.name, e.cnpj FROM public.company_establishments AS e
+    const [row] = await this.rows<{ name: string; cnpj: string; time_zone: string }>(tx, sql`SELECT e.name, e.cnpj, e.time_zone FROM public.company_establishments AS e
       WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.id = ${establishmentId}::uuid`);
-    return row ? { name: row.name, cnpj: row.cnpj.toUpperCase().replace(/[^0-9A-Z]/gu, '') } : null;
+    return row ? { name: row.name, cnpj: row.cnpj.toUpperCase().replace(/[^0-9A-Z]/gu, ''), timeZone: row.time_zone } : null;
   }
 
   async storedFiles(tx: DatabaseTransaction, scope: FiscalScope, documentId: string): Promise<FiscalDeliveryFiles> {

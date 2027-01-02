@@ -13,6 +13,7 @@ import { validEnv } from './helpers/env.js';
 import { asPreCutLegacy } from './helpers/fiscal-legacy-rows.js';
 import { FakeFiscalProvider, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, syntheticAccessKey } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { gatesBeforeReform } from './helpers/trava-antes-da-reforma.js';
 
 import type { FocusNfeClient } from '../api/src/fiscal-focus/index.js';
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
@@ -77,7 +78,7 @@ describeWithDatabase('F4-L1: corte do caminho antigo no PostgreSQL', () => {
   function issuance(scope: Scope) {
     const provider = new FakeFiscalProvider();
     const composer = fakeComposer();
-    const service = new FiscalIssuanceService({
+    const service = new FiscalIssuanceService({ releaseGates: gatesBeforeReform,
       backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
       providers: fakeResolver(provider), quota: fakeQuota(), clock: { now: () => new Date() },
     });

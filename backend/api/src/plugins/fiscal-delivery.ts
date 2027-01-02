@@ -141,8 +141,8 @@ const schemas = {
   },
   list: { tags, security, summary: 'Histórico de envios da nota', description: 'E-mail mascarado, quando, quem (actorName: nome de exibição; null para o envio automático e para pessoa sem nome — nunca o e-mail), resultado. Exige notas fiscais: ver ("só os seus").', params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }, response: responses() },
   requestExport: {
-    tags, security, summary: 'Pede a exportação de uma competência (ZIP com XML e manifesto.csv)',
-    description: `Corpo { establishmentId, competence (AAAA-MM), environment? (padrão produção) }. O worker gera; situação: ${FISCAL_EXPORT_STATUSES.join(', ')}. Perfil "só os seus" exporta só as próprias notas. Exige notas fiscais: ver.`,
+    tags, security, summary: 'Pede a exportação de uma competência (ZIP com XML, manifesto.csv e as vendas marcadas sem nota)',
+    description: `Corpo { establishmentId, competence (AAAA-MM), environment? (padrão produção) }. O worker gera; situação: ${FISCAL_EXPORT_STATUSES.join(', ')}. O pacote leva vendas-marcadas-sem-nota.csv quando há venda do mês marcada como nota por outro sistema ou dispensada (motivo e quem marcou). Perfil "só os seus" exporta só as próprias notas, sem esse arquivo. Exige notas fiscais: ver.`,
     response: responses(),
   },
   listExports: { tags, security, summary: 'Exportações fiscais', description: 'Exige notas fiscais: ver.', response: responses() },

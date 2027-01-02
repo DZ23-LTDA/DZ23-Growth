@@ -119,6 +119,8 @@ export interface FiscalDeliveryFiles {
 export interface FiscalDeliveryEstablishment {
   name: string;
   cnpj: string;
+  /** Fuso do estabelecimento: o mês de exportação começa no relógio dele. */
+  timeZone: string;
 }
 
 /** Nota que a rotina automática deve enviar. */

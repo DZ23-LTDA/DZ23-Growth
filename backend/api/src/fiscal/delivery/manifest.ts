@@ -14,7 +14,7 @@ export interface ManifestRow {
 
 export const MANIFEST_HEADER = ['chave', 'tipo', 'situacao', 'valor', 'sha256', 'arquivo'] as const;
 
-function field(value: string): string {
+export function csvField(value: string): string {
   const safe = /^[=+\-@\t\r]/u.test(value) ? `'${value}` : value;
   return /[",\r\n]/u.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
 }
@@ -30,7 +30,7 @@ export function manifestCsv(rows: readonly ManifestRow[]): string {
   for (const row of rows) {
     // O valor é número gerado aqui (pode ser negativo); só texto livre passa pelo apóstrofo.
     const value = row.valueCents === null ? '' : centsToDecimal(row.valueCents);
-    lines.push([field(row.key ?? ''), field(row.kind), field(row.status), value, field(row.sha256), field(row.file)].join(','));
+    lines.push([csvField(row.key ?? ''), csvField(row.kind), csvField(row.status), value, csvField(row.sha256), csvField(row.file)].join(','));
   }
   return `${lines.join('\r\n')}\r\n`;
 }

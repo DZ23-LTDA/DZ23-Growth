@@ -56,6 +56,7 @@ const UNUSUAL_LABEL: Record<string, string> = {
   aparelho_nao_liberado: "aparelho não registrado ou desativado",
   aparelho_parado: "aparelho estava parado há dias",
   sem_assinatura: "chegou com a assinatura vencida",
+  dia_da_virada: "pela hora do aparelho foi feita antes da mudança do imposto, mas o sistema só confirmou depois: a nota sai com o dia em que a venda chegou, e quem confere isso é o contador",
 };
 
 function unusualText(reasons: string[]): string {
@@ -76,6 +77,8 @@ function conflictText(conflict: OfflineConflict, zone: InstantZone): string {
       return "O cliente informado não existe mais nesta empresa: a venda entrou sem cliente (o dinheiro já tinha sido recebido).";
     case "fora_do_normal":
       return unusualText(conflict.reasons);
+    case "comprador_publico":
+      return `${conflict.message} A venda entrou porque o dinheiro já tinha sido recebido, mas a nota dela não sai assim. O que fazer: ${conflict.nextStep}`;
   }
 }
 

@@ -7,7 +7,7 @@ import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { imputePayment } from '../../finance/ledger/settlement-imputation.js';
 import { ledgerProviderFeePort, providerFeeCents } from './provider-fee.js';
-import { isWebhookUuid } from './unapplied-payments.repository.js';
+import { isWebhookUuid, stoppedNoticeReason } from './unapplied-payments.repository.js';
 
 import type { AmountDue, FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { AccountingEventRecordResult } from '../../accounting-events/index.js';
@@ -27,6 +27,12 @@ import type {
   PaymentRecheckResolution,
   PaymentWebhookOwners,
   PaymentWebhookRepository,
+  RecheckFailureReason,
+  RefundNotice,
+  RefundNoticeReason,
+  StoppedNoticeReason,
+  StoppedPaymentNotice,
+  StoppedRefundNotice,
   UnappliedListFilter,
   UnappliedPayment,
   UnappliedReason,
@@ -63,9 +69,11 @@ import type {
  *      `fin_unapplied_payments` (pendente, com trilha) para uma pessoa resolver. Trilha `charge.paid`,
  *      `charge.unapplied`, `charge.refunded`, ator `sistema:cobranca`, na mesma transação, que também fecha o
  *      evento (`finishInTransaction`). Falha → evento `falhou` e 500: o provedor repete e a repetição com o
- *      mesmo corpo é aceita.
+ *      mesmo corpo é aceita. REQ-F3-020: e a cobrança entra na fila de reconsulta, para a baixa não depender só do reenvio.
  *   6. `expired`/`cancelled` só mudam a cobrança se ela não estiver 'paga' (fora de ordem não desfaz o
- *      pagamento). `refunded` não estorna sozinho: cria a pendência "Estorne a baixa no Financeiro".
+ *      pagamento). `refunded` não estorna sozinho: cria a pendência "estorno no provedor".
+ *      REQ-F3-020: o aviso de estorno é guardado (`fin_refund_notices`) antes de ser registrado e só sai da fila registrado; a pendência leva
+ *      só o que falta para o total que o provedor diz já ter estornado (parcial, segundo estorno, repetido e fora de ordem).
  *   7. Eventos `mandate.*` (E6) e `payment.*` (E8) seguem pelas portas `MandateEventsPort` e
  *      `PaymentExecutionEventsPort`; sem porta ligada → `ignorado`, guardado.
  *   8. F3-TARIFA (ADR-0001 L-10): o provedor informou o LÍQUIDO (`netCents`, da reconsulta quando houver) → a tarifa
@@ -86,6 +94,54 @@ export const PAYMENT_RECHECK_BATCH = 50;
 export function recheckDelayMs(attempts: number): number {
   return Math.min(6 * 3600_000, 15 * 60_000 * 2 ** Math.max(0, Math.min(attempts - 1, 10)));
 }
+/** REQ-F3-020: resultado de "Tentar de novo". */
+export interface NoticeRetryResult {
+  state: 'pago' | 'encerrado' | 'parado' | 'tentando';
+  reason: StoppedNoticeReason | null;
+}
+
+/** REQ-F3-020: resultado de "Tentar de novo" num aviso de estorno. */
+export interface RefundRetryResult {
+  state: 'registrado' | 'pendente';
+  reason: RefundNoticeReason | null;
+}
+
+const NOTICE_STATE: Record<PaymentRecheckResolution, NoticeRetryResult['state']> = { paga: 'pago', encerrada: 'encerrado', prazo_esgotado: 'parado' };
+
+const EXPIRED_SUMMARY: Record<StoppedNoticeReason, string> = {
+  sem_resposta: 'Aviso de pagamento sem confirmação: o provedor não respondeu às reconsultas em 30 dias. Confira a cobrança no provedor.',
+  nao_confirmado: 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
+  sem_conta: 'Pagamento sem baixa há 30 dias: a empresa não tem conta bancária ativa para recebê-lo. Cadastre a conta e tente de novo em Cobranças.',
+  sem_credencial: 'Aviso de pagamento sem confirmação em 30 dias: a conexão com o provedor está desligada. Ligue em Integrações e tente de novo em Cobranças.',
+  falha: 'Aviso de pagamento sem baixa há 30 dias por falha no processamento. Tente de novo em Cobranças.',
+};
+
+function recheckFailureReason(error: unknown): RecheckFailureReason {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'PAYMENT_WEBHOOK_NO_ACCOUNT') return 'sem_conta';
+  if (code === 'PAYMENT_PROVIDER_NOT_CONFIGURED') return 'sem_credencial';
+  return error instanceof PaymentProviderError ? 'sem_resposta' : 'falha';
+}
+
+function refundFailureReason(error: unknown): RefundNoticeReason {
+  const reason = recheckFailureReason(error);
+  return reason === 'sem_conta' ? 'falha' : reason;
+}
+
+/** Prazo do estorno parcial sem valor ou em processamento. Depois dele o aviso continua aberto e sendo conferido, e quem conferiu no provedor pode encerrar. */
+const REFUND_NOTICE_DEADLINE_MS = 7 * 24 * 3600_000;
+/** Aviso encerrado por uma pessoa sem o valor do provedor: ele ainda é perguntado, de um dia dobrando até 30, durante 180 dias. */
+const DAY_MS = 24 * 3600_000;
+const REFUND_RECHECK_MS = 180 * DAY_MS;
+const OVER_PAID = 'valor_maior_que_o_pago' satisfies RefundNoticeReason;
+
+/** O que o provedor mostra agora dos estornos da cobrança. */
+type RefundAnswer = { total?: number; pending?: boolean };
+/** Por que o aviso continua aberto depois de uma tentativa. */
+type OpenRefund = 'sem_valor' | 'em_processamento' | 'valor_maior_que_o_pago';
+
+const brl = (cents: number) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
 /** Token do caminho do webhook do Pix: 32 bytes em base64url. */
 export const PIX_HOOK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -176,10 +232,13 @@ export type PaymentWebhookErrorCode =
   | 'PAYMENT_PROVIDER_NOT_CONFIGURED'
   | 'PAYMENT_WEBHOOK_CHARGE_CONFLICT'
   | 'PAYMENT_WEBHOOK_NO_ACCOUNT'
+  | 'PAYMENT_NOTICE_NOT_FOUND'
   | 'UNAPPLIED_PAYMENT_NOT_FOUND'
   | 'UNAPPLIED_PAYMENT_ALREADY_RESOLVED'
   | 'UNAPPLIED_INSTALLMENT_REQUIRED'
   | 'UNAPPLIED_INSTALLMENT_NOT_ALLOWED'
+  | 'REFUND_NOTICE_TOO_EARLY'
+  | 'UNKNOWN_REFUND_NOT_FOUND'
   | 'UNAPPLIED_REFUND_NOT_APPLICABLE'
   | 'UNAPPLIED_AMOUNT_EXCEEDS_DUE'
   | 'FINANCE_INSTALLMENT_NOT_FOUND'
@@ -193,11 +252,14 @@ const ERRORS: Record<PaymentWebhookErrorCode, { status: number; message: string 
   PAYMENT_PROVIDER_NOT_CONFIGURED: { status: 503, message: 'Pronto, aguardando credencial: este provedor de pagamento não está ligado neste ambiente.' },
   PAYMENT_WEBHOOK_CHARGE_CONFLICT: { status: 409, message: 'A cobrança mudou enquanto o aviso era processado. O provedor vai repetir o aviso.' },
   PAYMENT_WEBHOOK_NO_ACCOUNT: { status: 409, message: 'A empresa não tem conta bancária ativa para receber a baixa da cobrança. Cadastre uma conta em Financeiro > Contas.' },
+  PAYMENT_NOTICE_NOT_FOUND: { status: 404, message: 'Aviso de pagamento não encontrado nesta empresa. Atualize a lista.' },
   UNAPPLIED_PAYMENT_NOT_FOUND: { status: 404, message: 'Pagamento sem título não encontrado nesta empresa.' },
   UNAPPLIED_PAYMENT_ALREADY_RESOLVED: { status: 409, message: 'Este pagamento sem título já foi resolvido.' },
   UNAPPLIED_INSTALLMENT_REQUIRED: { status: 422, message: 'Escolha a parcela que vai receber este pagamento.' },
   UNAPPLIED_INSTALLMENT_NOT_ALLOWED: { status: 422, message: 'A parcela só vale para "aplicar em outra parcela". Tire a parcela ou mude a resolução.' },
-  UNAPPLIED_REFUND_NOT_APPLICABLE: { status: 422, message: 'Estorno feito no provedor não tem dinheiro para aplicar: estorne a baixa no Financeiro e marque como devolvido ao cliente.' },
+  UNAPPLIED_REFUND_NOT_APPLICABLE: { status: 422, message: 'Este dinheiro já voltou ao cliente: não dá para aplicar em outra parcela. Marque como devolvido. Se voltou o valor todo, estorne também a baixa no Financeiro.' },
+  UNKNOWN_REFUND_NOT_FOUND: { status: 404, message: 'Este estorno não está mais na lista. Atualize a página.' },
+  REFUND_NOTICE_TOO_EARLY: { status: 409, message: 'O DZ23 ainda está conferindo este estorno com o provedor. Dá para encerrar à mão 7 dias depois do aviso.' },
   UNAPPLIED_AMOUNT_EXCEEDS_DUE: { status: 422, message: 'O valor recebido passa do que esta parcela deve hoje. Escolha outra parcela ou marque como crédito do cliente.' },
   FINANCE_INSTALLMENT_NOT_FOUND: { status: 404, message: 'Parcela não encontrada nesta empresa.' },
   INSTALLMENT_NOT_OPEN: { status: 409, message: 'Esta parcela não está em aberto: escolha uma parcela a receber em aberto ou paga em parte.' },
@@ -397,6 +459,12 @@ export class PaymentWebhookService<Tx = unknown> {
       const code = (error as { code?: unknown }).code;
       await this.deps.events.finish(context.key, event.eventId, 'falhou', typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'WEBHOOK_PROCESSING_FAILED')
         .catch(() => undefined);
+      if (event.type === 'charge.paid') {
+        await this.keepForRecheck(event, context).catch((failure: unknown) => {
+          this.deps.logger?.warn({ event: 'payment_webhook.recheck_enqueue_failed', provider: context.key, code: safeErrorCode(failure) },
+            'aviso de pagamento: não deu para guardar a reconsulta; fica o reenvio do provedor');
+        });
+      }
       throw error;
     }
   }
@@ -458,16 +526,26 @@ export class PaymentWebhookService<Tx = unknown> {
 
   /** F3-FIX4 (5.1): grava a reconsulta (cobrança 'criando'/'ativa' desta empresa) e fecha o aviso como `ignorado`. */
   private async scheduleRecheck(scope: FinanceScope, event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<'ignorado'> {
-    const at = this.now();
     return this.deps.transaction(scope, async (tx) => {
-      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (charge && (charge.status === 'criando' || charge.status === 'ativa')) {
-        await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
-          at: at.toISOString(), nextCheckAt: new Date(at.getTime() + PAYMENT_RECHECK_FIRST_DELAY_MS).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
-      }
+      await this.queueRecheck(tx, scope, event, context);
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'PAYMENT_NOT_CONFIRMED', scope);
       return 'ignorado' as const;
     });
+  }
+
+  /** Uma reconsulta por cobrança viva; encerrada ou paga não entra. */
+  private async queueRecheck(tx: Tx, scope: FinanceScope, event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<void> {
+    const at = this.now();
+    const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
+    if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa')) return;
+    await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
+      at: at.toISOString(), nextCheckAt: new Date(at.getTime() + PAYMENT_RECHECK_FIRST_DELAY_MS).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
+  }
+
+  /** REQ-F3-020: o aviso falhou ao ser aplicado; a rotina pergunta de novo ao provedor mesmo que ele não reenvie. */
+  private async keepForRecheck(event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<void> {
+    const scope = await this.chargeScope(event, context);
+    if (scope) await this.deps.transaction(scope, (tx) => this.queueRecheck(tx, scope, event, context));
   }
 
   /**
@@ -490,27 +568,72 @@ export class PaymentWebhookService<Tx = unknown> {
         report.failed += 1;
         const code = (error as { code?: unknown }).code;
         report.errors.push(typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'PAYMENT_RECHECK_FAILED');
-        // F3-FIX7b (1): o provedor falhando SEMPRE não pode deixar a reconsulta viva para sempre. Passado o prazo
-        // (30 dias do primeiro aviso) ela encerra como `prazo_esgotado` (estado final, com trilha), como quando o
-        // provedor responde "ativa" até o fim; antes do prazo, tenta de novo mais tarde.
-        const expired = now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS;
-        await this.deps.transaction(scope, async (tx) => {
-          if (expired) {
-            await this.expireRecheck(tx, scope, item, now, 'sem_resposta');
-            return;
-          }
-          await this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
-            attempts: item.attempts + 1, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
-          });
-        }).catch((failure: unknown) => {
-          // F3-FIX9 (6): a gravação falhou (o item segue na fila e volta na próxima rodada); fica o sinal no log, só com
-          // campos fixos (nunca id da cobrança, corpo ou mensagem do erro).
-          this.deps.logger?.warn({ event: 'payment_webhook.recheck_update_failed', step: expired ? 'expirar' : 'reagendar', code: safeErrorCode(failure) },
-            'reconsulta do pagamento: não deu para gravar o resultado da rodada');
-        });
+        await this.recheckFailed(scope, item, now, error);
       }
     }
     return report;
+  }
+
+  /**
+   * F3-FIX7b (1): o provedor falhando SEMPRE não pode deixar a reconsulta viva para sempre. Passado o prazo (30 dias do primeiro
+   * aviso) ela encerra como `prazo_esgotado` (com trilha), como quando o provedor responde "ativa" até o fim; antes do prazo, tenta
+   * de novo mais tarde. REQ-F3-020: o motivo fica gravado para quem acompanha os recebimentos.
+   */
+  private async recheckFailed(scope: FinanceScope, item: PaymentRecheck, now: Date, error: unknown): Promise<void> {
+    const expired = now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS;
+    const reason = recheckFailureReason(error);
+    await this.deps.transaction(scope, async (tx) => {
+      if (expired) {
+        await this.expireRecheck(tx, scope, item, now, reason);
+        return;
+      }
+      await this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
+        attempts: item.attempts + 1, lastProviderStatus: reason, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(),
+        actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
+      });
+    }).catch((failure: unknown) => {
+      // F3-FIX9 (6): a gravação falhou (o item segue na fila e volta na próxima rodada); fica o sinal no log, só com
+      // campos fixos (nunca id da cobrança, corpo ou mensagem do erro).
+      this.deps.logger?.warn({ event: 'payment_webhook.recheck_update_failed', step: expired ? 'expirar' : 'reagendar', code: safeErrorCode(failure) },
+        'reconsulta do pagamento: não deu para gravar o resultado da rodada');
+    });
+  }
+
+  async listStoppedNotices(scope: FinanceScope): Promise<StoppedPaymentNotice[]> {
+    return this.deps.transaction(scope, (tx) => this.deps.repository.listStoppedNotices(tx, scope));
+  }
+
+  /**
+   * REQ-F3-020/022: "Tentar de novo" de uma pessoa autorizada. Não reaplica o corpo do aviso nem lança valor: pergunta ao provedor a
+   * situação da cobrança, pelo mesmo caminho da rotina (a baixa é uma por cobrança, com clique duplo, rotina ou aviso atrasado junto).
+   * O pedido vai para a trilha antes da pergunta. Já resolvida → devolve a situação, sem perguntar de novo.
+   */
+  async retryStoppedNotice(actor: { actorId: string; audit(event: Omit<AuditEvent, 'scope'>, tx: Tx): Promise<void> }, scope: FinanceScope, chargeId: string): Promise<NoticeRetryResult> {
+    const now = this.now();
+    const item = await this.deps.transaction(scope, async (tx) => {
+      const row = await this.deps.repository.findRecheck(tx, scope, chargeId);
+      if (!row) throw new PaymentWebhookError('PAYMENT_NOTICE_NOT_FOUND');
+      if (row.resolution !== null && row.resolution !== 'prazo_esgotado') return null;
+      // Se este processo parar no meio, a rotina retoma daqui a 15 minutos.
+      await this.deps.repository.reopenRecheck(tx, scope, row.chargeId, { nextCheckAt: new Date(now.getTime() + recheckDelayMs(1)).toISOString(), actorId: actor.actorId });
+      await actor.audit({
+        action: 'charge.payment_recheck_retried', resource: 'charges', recordId: row.chargeId, summary: 'Pediu nova conferência do pagamento no provedor',
+        before: { state: row.resolution === null ? 'tentando' : 'parado', reason: stoppedNoticeReason(row.lastProviderStatus), attempts: row.attempts },
+      }, tx);
+      return row;
+    });
+    if (item) {
+      try {
+        await this.recheckOne(scope, item, now);
+      } catch (error) {
+        await this.recheckFailed(scope, item, now, error);
+      }
+    }
+    const [after, charge] = await this.deps.transaction(scope, async (tx) => [
+      await this.deps.repository.findRecheck(tx, scope, chargeId), await this.deps.repository.findCharge(tx, scope, { chargeId })] as const);
+    // Dois pedidos juntos: vale a cobrança já paga, não o motivo da tentativa que perdeu.
+    const state = charge?.status === 'paga' ? 'pago' : after?.resolution ? NOTICE_STATE[after.resolution] : 'tentando';
+    return { state, reason: state === 'parado' || state === 'tentando' ? stoppedNoticeReason(after?.lastProviderStatus ?? null) : null };
   }
 
   /**
@@ -522,9 +645,7 @@ export class PaymentWebhookService<Tx = unknown> {
       attempts: item.attempts + 1, actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
     await this.deps.audit(this.auditEvent(scope, {
       action: 'charge.payment_recheck_expired', resource: 'charges', recordId: item.chargeId,
-      summary: lastProviderStatus === 'sem_resposta'
-        ? 'Aviso de pagamento sem confirmação: o provedor não respondeu às reconsultas em 30 dias. Confira a cobrança no provedor.'
-        : 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
+      summary: EXPIRED_SUMMARY[stoppedNoticeReason(lastProviderStatus)],
       after: { attempts: item.attempts + 1, firstNoticeAt: item.firstNoticeAt, lastProviderStatus },
     }), tx);
   }
@@ -605,6 +726,7 @@ export class PaymentWebhookService<Tx = unknown> {
         const reason = (installment ? blockedReason(installment) : null) ?? 'cobranca_encerrada';
         await this.unapplied(tx, scope, { ...base, amountCents: paidCents, reason }, charge);
         await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, null, null);
+        await this.completeRefund(tx, scope, { ...base, paidCents }, charge);
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
         return 'processado';
       }
@@ -622,6 +744,7 @@ export class PaymentWebhookService<Tx = unknown> {
       if (blocked || !installment) {
         await this.unapplied(tx, scope, { ...base, amountCents: paidCents, reason: blocked ?? 'titulo_cancelado' }, charge);
         await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, null, null);
+        await this.completeRefund(tx, scope, { ...base, paidCents }, charge);
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
         return 'processado';
       }
@@ -647,6 +770,7 @@ export class PaymentWebhookService<Tx = unknown> {
         await this.unapplied(tx, scope, { ...base, amountCents: split.excessCents, reason: 'valor_maior' }, charge);
       }
       await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, settled.settlementId, account.accountId);
+      await this.completeRefund(tx, scope, { ...base, paidCents }, charge);
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
       return 'processado';
     });
@@ -706,12 +830,11 @@ export class PaymentWebhookService<Tx = unknown> {
   }
 
   /** F3-TARIFA: no estorno, a tarifa só volta se o provedor informar a devolução; senão fica e a trilha registra. */
-  private async providerFeeOnRefund(tx: Tx, scope: FinanceScope, charge: WebhookCharge, providerChargeId: string, context: EventContext,
-    event: ChargeEndEvent, refundedOn: string): Promise<void> {
-    const fee = await this.deps.ledger.findProviderFee(tx, scope, context.key, providerChargeId);
+  private async providerFeeOnRefund(tx: Tx, scope: FinanceScope, charge: WebhookCharge, providerChargeId: string, provider: string,
+    informed: number | null, refundedOn: string): Promise<void> {
+    const fee = await this.deps.ledger.findProviderFee(tx, scope, provider, providerChargeId);
     if (!fee || fee.refundSettlementId) return;
-    const informed = event.providerFeeRefundedCents;
-    if (informed === undefined || informed === 0) {
+    if (informed === null || informed === 0) {
       await this.deps.audit(this.auditEvent(scope, {
         action: 'charge.provider_fee.kept', resource: 'fin_documents', recordId: fee.documentId,
         summary: 'Pagamento estornado no provedor: a tarifa foi mantida (o provedor não informou devolução da tarifa).',
@@ -719,7 +842,7 @@ export class PaymentWebhookService<Tx = unknown> {
       }), tx);
       return;
     }
-    const result = await this.deps.ledger.refundProviderFee(tx, scope, { provider: context.key, providerChargeId, chargeId: charge.id, refundedCents: informed, refundedOn });
+    const result = await this.deps.ledger.refundProviderFee(tx, scope, { provider, providerChargeId, chargeId: charge.id, refundedCents: informed, refundedOn });
     if (result.status === 'diferente_da_tarifa') {
       await this.deps.audit(this.auditEvent(scope, {
         action: 'charge.provider_fee.refund_rejected', resource: 'fin_documents', recordId: fee.documentId,
@@ -736,8 +859,10 @@ export class PaymentWebhookService<Tx = unknown> {
     }), tx);
   }
 
-  private async unapplied(tx: Tx, scope: FinanceScope, row: Omit<NewUnappliedPayment, 'id' | 'createdBy'>, charge: WebhookCharge): Promise<void> {
-    const id = deterministicUuid('dz23:fin-unapplied:v1', [scope.tenantId, scope.companyId, row.provider, row.providerChargeId, row.reason]);
+  private async unapplied(tx: Tx, scope: FinanceScope, row: Omit<NewUnappliedPayment, 'id' | 'createdBy'>, charge: WebhookCharge, again = false): Promise<void> {
+    const key = [scope.tenantId, scope.companyId, row.provider, row.providerChargeId, row.reason];
+    // `again`: a cobrança já tem um estorno registrado; este é outro, identificado pelo total a que chegou.
+    const id = again ? deterministicUuid('dz23:fin-unapplied-refund:v1', [...key, String(row.refundTotalCents)]) : deterministicUuid('dz23:fin-unapplied:v1', key);
     const inserted = await this.deps.repository.insertUnapplied(tx, scope, { ...row, id, createdBy: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
     if (!inserted) return;
     const refund = row.reason === 'estorno_no_provedor';
@@ -753,12 +878,16 @@ export class PaymentWebhookService<Tx = unknown> {
       correlation: { causationId: row.providerChargeId },
       actor: { actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR, actorKind: 'provider' }, auditAction: refund ? 'charge.refunded' : 'charge.unapplied',
     });
+    const received = charge.paidCents ?? charge.amountCents;
     await this.deps.audit(this.auditEvent(scope, {
       action: refund ? 'charge.refunded' : 'charge.unapplied', resource: 'fin_unapplied_payments', recordId: id,
       summary: refund
-        ? 'Pagamento estornado no provedor: estorne a baixa no Financeiro e marque a pendência como devolvida ao cliente.'
+        ? (row.refundTotalCents ?? received) < received
+          ? `O provedor devolveu ao cliente ${brl(row.amountCents)} de ${brl(received)}. A baixa continua; marque a pendência como devolvida ao cliente.`
+          : `O provedor devolveu ao cliente ${brl(row.amountCents)} e completou o valor todo: estorne a baixa no Financeiro e marque a pendência como devolvida ao cliente.`
         : `Pagamento sem título: ${REASON_TEXT[row.reason]}. Resolva em Cobranças > Pagamentos sem título.`,
-      after: { chargeId: charge.id, installmentId: row.installmentId, amountCents: row.amountCents, reason: row.reason, paidOn: row.paidOn },
+      after: { chargeId: charge.id, installmentId: row.installmentId, amountCents: row.amountCents, reason: row.reason, paidOn: row.paidOn,
+        ...(row.refundTotalCents === undefined ? {} : { refundTotalCents: row.refundTotalCents }) },
     }), tx);
   }
 
@@ -788,26 +917,254 @@ export class PaymentWebhookService<Tx = unknown> {
 
   private async refunded(event: ChargeEndEvent, context: EventContext): Promise<PaymentWebhookOutcome> {
     const scope = await this.chargeScope(event, context);
-    if (!scope) return this.ignore(context, event.eventId, 'CHARGE_UNKNOWN');
-    return this.deps.transaction(scope, async (tx) => {
-      const seen = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (!seen) {
-        await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_UNKNOWN', scope);
-        return 'ignorado';
-      }
-      // FIX-F6-RISCO: como no pagamento, trava a parcela e relê a cobrança. O estorno que chega junto com o pagamento espera por
-      // ele e registra o que foi PAGO (e a tarifa que ele gravou), não o valor original da cobrança.
-      await this.deps.ledger.installment(tx, scope, seen.installmentId);
-      const charge = (await this.deps.repository.findCharge(tx, scope, { chargeId: seen.id }))!;
+    if (!scope) return this.unknownRefund(event, context);
+    const id = deterministicUuid('dz23:fin-refund-notice:v1', [scope.tenantId, scope.companyId, context.key, event.eventId]);
+    const total = event.refundedTotalCents;
+    const known = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
+    const pending = event.refundPending === true;
+    // Com estorno em processamento o valor deste aviso ainda não é conhecido: o total muda quando o provedor concluir.
+    const settled = known && !pending;
+    const fee = event.providerFeeRefundedCents;
+    // REQ-F3-020: primeiro guarda (transação própria), depois registra. Se o registro falhar, a rotina e a pessoa têm de onde retomar.
+    const kept = await this.deps.transaction(scope, async (tx) => {
+      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
+      if (!charge) return false;
       const { paidOn, paidAtIso } = paymentDay(event.occurredAt, await this.zoneOf(tx, scope));
-      await this.unapplied(tx, scope, {
-        chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
-        amountCents: charge.paidCents ?? charge.amountCents, paidAt: paidAtIso, paidOn, reason: 'estorno_no_provedor',
-      }, charge);
-      await this.providerFeeOnRefund(tx, scope, charge, charge.providerChargeId ?? event.providerChargeId, context, event, paidOn);
-      await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
-      return 'processado';
+      const now = this.now();
+      await this.deps.repository.keepRefundNotice(tx, scope, {
+        id, chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId, eventId: event.eventId, payloadSha256: context.sha,
+        refundTotalCents: settled ? total : null, totalUnknown: pending || (total !== undefined && !known), feeRefundedCents: fee !== undefined && Number.isSafeInteger(fee) && fee >= 0 ? fee : null,
+        occurredAt: paidAtIso, occurredOn: paidOn, receivedAt: now.toISOString(), nextAttemptAt: new Date(now.getTime() + recheckDelayMs(1)).toISOString(),
+        createdBy: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
+      });
+      return true;
     });
+    if (!kept) return this.unknownRefund(event, context);
+    await this.applyRefundNotice(scope, id, PAYMENT_WEBHOOK_SYSTEM_ACTOR, pending ? { pending, ...(known ? { total } : {}) } : undefined);
+    return 'processado';
+  }
+
+  /** Estorno de cobrança que o DZ23 não conhece: não há empresa a quem mostrar, então vai para a lista da administração master. */
+  private async unknownRefund(event: ChargeEndEvent, context: EventContext): Promise<'ignorado'> {
+    const total = event.refundedTotalCents;
+    await this.deps.owners.keepUnknownRefund({ provider: context.key, providerChargeId: event.providerChargeId, eventId: event.eventId,
+      refundTotalCents: typeof total === 'number' && Number.isSafeInteger(total) && total > 0 ? total : null });
+    return this.ignore(context, event.eventId, 'CHARGE_UNKNOWN');
+  }
+
+  /**
+   * Registra o aviso guardado, uma vez só: o aviso e a parcela ficam travados e só entra a diferença entre o total estornado no provedor e o que a
+   * cobrança já tem registrado. `answer`: o que o provedor mostra agora, para o aviso parcial sem valor. Falha → o aviso segue na fila com o motivo,
+   * e o erro sobe. `checked`: uma pessoa conferiu no provedor que não há mais nada (depois do prazo) ou o total maior que o pago.
+   */
+  private async applyRefundNotice(scope: FinanceScope, id: string, actorId: string, answer: RefundAnswer = {}, checked = false): Promise<'registrado' | OpenRefund> {
+    try {
+      return await this.deps.transaction(scope, async (tx) => {
+        const notice = await this.deps.repository.findRefundNotice(tx, scope, id);
+        if (!notice) throw new PaymentWebhookError('PAYMENT_NOTICE_NOT_FOUND');
+        if (notice.status === 'pendente') {
+          const open = await this.registerRefund(tx, scope, notice, answer, checked);
+          if (open && open !== 'conferido') {
+            await this.postpone(tx, scope, notice, open, actorId);
+            await this.deps.events.finishInTransaction(tx, notice.provider, notice.eventId, 'processado', undefined, scope);
+            return open;
+          }
+          const now = this.now().getTime();
+          await this.deps.repository.closeRefundNotice(tx, scope, id, { at: new Date(now).toISOString(), actorId,
+            ...(open ? { recheck: { until: new Date(now + REFUND_RECHECK_MS).toISOString(), nextAt: new Date(now + DAY_MS).toISOString() } } : {}) });
+        }
+        await this.deps.events.finishInTransaction(tx, notice.provider, notice.eventId, 'processado', undefined, scope);
+        return 'registrado';
+      });
+    } catch (error) {
+      await this.refundNoticeFailed(scope, id, error, actorId);
+      throw error;
+    }
+  }
+
+  /** Registra o que falta e diz por que o aviso ainda não pode fechar; `null` = pode, e `conferido` = pode só porque uma pessoa conferiu no provedor. */
+  private async registerRefund(tx: Tx, scope: FinanceScope, notice: RefundNotice, answer: RefundAnswer, checked: boolean): Promise<OpenRefund | 'conferido' | null> {
+    const seen = await this.deps.repository.findCharge(tx, scope, { chargeId: notice.chargeId });
+    if (!seen) throw new PaymentWebhookError('PAYMENT_NOTICE_NOT_FOUND');
+    // FIX-F6-RISCO: como no pagamento, trava a parcela e relê a cobrança. O estorno que chega junto com o pagamento espera por
+    // ele e registra o que foi PAGO (e a tarifa que ele gravou), não o valor original da cobrança.
+    await this.deps.ledger.installment(tx, scope, seen.installmentId);
+    const charge = (await this.deps.repository.findCharge(tx, scope, { chargeId: seen.id }))!;
+    const before = await this.deps.repository.refundedSoFar(tx, scope, charge.id);
+    const paid = charge.paidCents ?? charge.amountCents;
+    const informed = notice.totalUnknown ? answer.total ?? 0 : notice.lastReason === OVER_PAID ? answer.total ?? notice.refundTotalCents : notice.refundTotalCents;
+    // Acima do que foi pago nada entra sem uma pessoa: o pagamento pode ainda não ter chegado, ou o valor do provedor está errado. Quem viu o motivo e
+    // encerra confirma que tudo voltou: entra até o que foi pago.
+    if (informed !== null && informed > paid && !(checked && notice.lastReason === OVER_PAID)) return OVER_PAID;
+    const total = Math.min(informed ?? paid, paid);
+    if (total > before.cents) {
+      await this.unapplied(tx, scope, {
+        chargeId: charge.id, installmentId: charge.installmentId, provider: notice.provider, providerChargeId: notice.providerChargeId, amountCents: total - before.cents,
+        paidAt: notice.occurredAt, paidOn: notice.occurredOn, reason: 'estorno_no_provedor', ...(informed === null && before.count === 0 ? {} : { refundTotalCents: total }),
+      }, charge, before.count > 0);
+    }
+    let closing: 'conferido' | null = null;
+    if (notice.totalUnknown) {
+      if (answer.pending === true) return 'em_processamento';
+      // Só fecha com o estorno deste aviso visto: o total cresceu, ou o que estava em processamento terminou (entrou por outro aviso, ou foi cancelado).
+      const seen = total > before.cents || (notice.lastReason === 'em_processamento' && answer.pending === false);
+      if (!seen && !checked) return 'sem_valor';
+      if (!seen && before.cents < paid) closing = 'conferido';
+    }
+    await this.providerFeeOnRefund(tx, scope, charge, notice.providerChargeId, notice.provider, notice.feeRefundedCents, notice.occurredOn);
+    return closing;
+  }
+
+  /** Estorno do valor todo que chegou antes da baixa: quando o pagamento entra por um valor maior (multa, juros), completa até o que foi pago. */
+  private async completeRefund(tx: Tx, scope: FinanceScope, paid: Omit<NewUnappliedPayment, 'id' | 'createdBy' | 'amountCents' | 'reason'> & { paidCents: number },
+    charge: WebhookCharge): Promise<void> {
+    const before = await this.deps.repository.refundedSoFar(tx, scope, charge.id);
+    const { paidCents, ...row } = paid;
+    if (!before.open || paidCents <= before.cents) return;
+    await this.unapplied(tx, scope, { ...row, amountCents: paidCents - before.cents, reason: 'estorno_no_provedor', refundTotalCents: paidCents }, charge, true);
+  }
+
+  private async postpone(tx: Tx, scope: FinanceScope, notice: RefundNotice, reason: RefundNoticeReason, actorId: string): Promise<void> {
+    await this.deps.repository.postponeRefundNotice(tx, scope, notice.id, { reason, nextAttemptAt: new Date(this.now().getTime() + recheckDelayMs(notice.attempts + 1)).toISOString(), actorId });
+  }
+
+  private async refundNoticeFailed(scope: FinanceScope, id: string, error: unknown, actorId: string): Promise<void> {
+    await this.deps.transaction(scope, async (tx) => {
+      const notice = await this.deps.repository.findRefundNotice(tx, scope, id);
+      if (notice?.status === 'pendente') await this.postpone(tx, scope, notice, refundFailureReason(error), actorId);
+    }).catch((failure: unknown) => {
+      // O aviso segue guardado e pendente: aparece na tela e volta na próxima rodada. No log, só campos fixos.
+      this.deps.logger?.warn({ event: 'payment_webhook.refund_notice_update_failed', code: safeErrorCode(failure) }, 'aviso de estorno: não deu para gravar o motivo da falha');
+    });
+  }
+
+  /** O total já estornado no provedor e se há estorno esperando. */
+  private async askRefund(scope: FinanceScope, notice: RefundNotice): Promise<RefundAnswer> {
+    const handle = await this.deps.providers.forCompany(scope, notice.provider);
+    if (!handle) throw new PaymentWebhookError('PAYMENT_PROVIDER_NOT_CONFIGURED');
+    try {
+      const { refundedCents: cents, refundPending: pending } = await handle.provider.getCharge(notice.providerChargeId);
+      return { ...(cents !== undefined && Number.isSafeInteger(cents) && cents > 0 ? { total: cents } : {}), ...(pending === undefined ? {} : { pending }) };
+    } finally {
+      await handle.release().catch(() => undefined);
+    }
+  }
+
+  /** Retoma um aviso guardado (rotina ou pessoa). O aviso parcial sem valor, ou com total maior que o pago, pergunta antes ao provedor. */
+  private async resumeRefundNotice(scope: FinanceScope, notice: RefundNotice, actorId: string, checked = false): Promise<'registrado' | OpenRefund> {
+    let answer: RefundAnswer = {};
+    if (notice.totalUnknown || notice.lastReason === OVER_PAID) {
+      try {
+        answer = await this.askRefund(scope, notice);
+      } catch (error) {
+        // Conexão desligada ou provedor fora não prende o aviso de quem já conferiu lá, nem esconde o total que já se sabe maior que o pago.
+        if (!checked && notice.totalUnknown) {
+          await this.refundNoticeFailed(scope, notice.id, error, actorId);
+          throw error;
+        }
+      }
+    }
+    return this.settleRefundNotice(scope, notice, actorId, answer, checked);
+  }
+
+  private async settleRefundNotice(scope: FinanceScope, notice: RefundNotice, actorId: string, answer: RefundAnswer, checked = false): Promise<'registrado' | OpenRefund> {
+    // O evento que falhou volta a 'recebido' e fecha junto com o registro, como no reenvio do provedor.
+    await this.deps.events.record(notice.provider, notice.eventId, notice.payloadSha256);
+    try {
+      return await this.applyRefundNotice(scope, notice.id, actorId, answer, checked);
+    } catch (error) {
+      await this.deps.events.finish(notice.provider, notice.eventId, 'falhou', safeErrorCode(error)).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /**
+   * Pergunta de novo ao provedor por um aviso que uma pessoa encerrou. Apareceu valor que ainda não foi registrado: o aviso volta para a fila, com
+   * trilha, e segue o caminho de sempre. Senão, marca a próxima pergunta. Provedor fora conta como pergunta: o prazo é o mesmo.
+   */
+  private async recheckClosedRefund(scope: FinanceScope, notice: RefundNotice): Promise<'registrado' | OpenRefund | 'sem_novidade'> {
+    let answer: RefundAnswer = {};
+    let failure: unknown;
+    try { answer = await this.askRefund(scope, notice); } catch (error) { failure = error; }
+    const reopened = await this.deps.transaction(scope, async (tx) => {
+      const current = await this.deps.repository.findRefundNotice(tx, scope, notice.id);
+      if (!current?.recheckUntil) return null;
+      const now = this.now().getTime();
+      const actorId = PAYMENT_WEBHOOK_SYSTEM_ACTOR;
+      const charge = (await this.deps.repository.findCharge(tx, scope, { chargeId: current.chargeId }))!;
+      const before = await this.deps.repository.refundedSoFar(tx, scope, charge.id);
+      if (Math.min(answer.total ?? 0, charge.paidCents ?? charge.amountCents) > before.cents) {
+        await this.deps.repository.reopenRefundNotice(tx, scope, current.id, { at: new Date(now).toISOString(), actorId });
+        await this.deps.audit(this.auditEvent(scope, {
+          action: 'charge.refund_notice_reopened', resource: 'charges', recordId: charge.id,
+          summary: 'O provedor mostrou um estorno que não estava registrado: o aviso encerrado por uma pessoa voltou para a fila',
+          before: { noticeId: current.id, refundedCents: before.cents }, after: { refundTotalCents: answer.total },
+        }), tx);
+        return current;
+      }
+      const until = Date.parse(current.recheckUntil);
+      const wait = Math.min(30 * DAY_MS, Math.max(DAY_MS, now - (until - REFUND_RECHECK_MS)));
+      await this.deps.repository.scheduleRefundRecheck(tx, scope, current.id, { nextAt: now >= until ? null : new Date(now + wait).toISOString(), actorId });
+      return null;
+    });
+    if (reopened) return this.settleRefundNotice(scope, reopened, PAYMENT_WEBHOOK_SYSTEM_ACTOR, answer);
+    if (failure !== undefined) throw failure;
+    return 'sem_novidade';
+  }
+
+  /** REQ-F3-020: a rotina de 15 min registra os estornos guardados e vencidos. Sem prazo final: o aviso só sai da fila registrado. */
+  async reapplyRefundNotices(scope: FinanceScope, options: { limit?: number; checkpoint?: () => Promise<void> } = {}): Promise<{ checked: number; applied: number; failed: number; errors: string[] }> {
+    const ids = await this.deps.transaction(scope, (tx) => this.deps.repository.listDueRefundNotices(tx, scope, this.now().toISOString(), options.limit ?? PAYMENT_RECHECK_BATCH));
+    const report = { checked: 0, applied: 0, failed: 0, errors: [] as string[] };
+    for (const id of ids) {
+      await options.checkpoint?.();
+      try {
+        const notice = await this.deps.transaction(scope, (tx) => this.deps.repository.findRefundNotice(tx, scope, id));
+        if (!notice || (notice.status !== 'pendente' && notice.recheckUntil === null)) continue;
+        const outcome = await (notice.status === 'pendente' ? this.resumeRefundNotice(scope, notice, PAYMENT_WEBHOOK_SYSTEM_ACTOR) : this.recheckClosedRefund(scope, notice));
+        if (outcome === 'registrado') report.applied += 1;
+        report.checked += 1;
+      } catch (error) {
+        report.failed += 1;
+        report.errors.push(safeErrorCode(error));
+      }
+    }
+    return report;
+  }
+
+  private overdue(receivedAt: string): boolean {
+    return this.now().getTime() - Date.parse(receivedAt) >= REFUND_NOTICE_DEADLINE_MS;
+  }
+
+  /** `overdue`: passou do prazo sem o provedor dizer o valor; quem conferir lá pode encerrar. */
+  async listRefundNotices(scope: FinanceScope): Promise<Array<StoppedRefundNotice & { overdue: boolean }>> {
+    const items = await this.deps.transaction(scope, (tx) => this.deps.repository.listStoppedRefunds(tx, scope, this.now().toISOString()));
+    return items.map((item) => ({ ...item, overdue: item.amountCents === null && this.overdue(item.receivedAt) }));
+  }
+
+  /**
+   * "Tentar de novo" de uma pessoa autorizada num aviso de estorno: o mesmo caminho da rotina. Já registrado → só devolve a situação.
+   * `checked`: a pessoa conferiu no provedor que não há mais valor devolvido (depois do prazo) ou o total maior que o pago (na hora); o que o
+   * provedor mostrar ainda entra antes de fechar.
+   */
+  async retryRefundNotice(actor: { actorId: string; audit(event: Omit<AuditEvent, 'scope'>, tx: Tx): Promise<void> }, scope: FinanceScope, id: string,
+    { checked = false }: { checked?: boolean } = {}): Promise<RefundRetryResult> {
+    const notice = await this.deps.transaction(scope, async (tx) => {
+      const row = await this.deps.repository.findRefundNotice(tx, scope, id);
+      if (!row) throw new PaymentWebhookError('PAYMENT_NOTICE_NOT_FOUND');
+      if (row.status === 'pendente') {
+        const overPaid = row.lastReason === OVER_PAID;
+        if (checked && !overPaid && !(row.totalUnknown && this.overdue(row.receivedAt))) throw new PaymentWebhookError('REFUND_NOTICE_TOO_EARLY');
+        await actor.audit({ action: checked ? 'charge.refund_notice_checked' : 'charge.refund_notice_retried', resource: 'charges', recordId: row.chargeId,
+          summary: checked ? `Conferiu no provedor e pediu para encerrar um aviso de estorno ${overPaid ? 'com valor maior que o pago' : 'sem valor'}`
+            : 'Pediu novo registro de um estorno avisado pelo provedor',
+          before: { noticeId: row.id, reason: row.lastReason ?? 'falha', attempts: row.attempts, ...(overPaid ? { refundTotalCents: row.refundTotalCents } : {}) } }, tx);
+      }
+      return row;
+    });
+    if (notice.status === 'pendente') await this.resumeRefundNotice(scope, notice, actor.actorId, checked).catch(() => undefined);
+    const after = await this.deps.transaction(scope, (tx) => this.deps.repository.findRefundNotice(tx, scope, id));
+    return after?.status === 'registrado' ? { state: 'registrado', reason: null } : { state: 'pendente', reason: after?.lastReason ?? 'falha' };
   }
 
   /* ------------------------------------------------------------------------------ mandatos (E6) e lotes (E8) */
@@ -852,7 +1209,7 @@ export class PaymentWebhookService<Tx = unknown> {
         const account = await this.deps.ledger.chargesAccount(tx, scope);
         if (!account) throw new PaymentWebhookError('PAYMENT_WEBHOOK_NO_ACCOUNT');
         const charge = await this.deps.repository.findCharge(tx, scope, { chargeId: row.chargeId });
-        const settled = await this.deps.ledger.settle(tx, scope, { actorId: actor.actorId, access: actor.access, via: 'cobranca' }, {
+        const settled = await this.deps.ledger.settle(tx, scope, { actorId: actor.actorId, access: actor.access, via: 'cobranca', lateFacts: 'data_aberta' }, {
           installmentId: installment.id, paidOn: row.paidOn, bankAccountId: account.accountId, method: charge ? METHOD_BY_KIND[charge.kind] ?? 'outro' : 'outro',
           principalCents: split.principalCents, fineCents: split.fineCents, interestCents: split.interestCents, discountCents: split.discountCents,
           source: 'cobranca', sourceRef: `sem-titulo:${row.id}`, idempotencyKey: `sem-titulo:${row.id}`,

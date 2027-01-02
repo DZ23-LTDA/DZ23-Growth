@@ -37,6 +37,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 import type { PlatformEvolutionInstance, PlatformIntegration, PlatformIntegrationId, PlatformIntegrationRequirement, PlatformSecretRotationPlan, PlatformSecretRotationStatus, PlatformSystemHealth } from "@/types/platform-admin";
 import { SecondFactorRequests } from "./SecondFactorRequests";
+import { UnknownRefunds } from "./UnknownRefunds";
 import { UnreleasedPayments } from "./UnreleasedPayments";
 import { emptyRotationAttestationForm, parseRotationAttestationForm, type RotationAttestationForm } from "./rotation-attestation-form";
 
@@ -405,6 +406,14 @@ export function OverviewPage() {
         </Alert>
       )}
       {Boolean(o.unreleasedPayments) && <UnreleasedPayments />}
+      {o.unknownRefunds === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há estornos de cobrança desconhecida</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {Boolean(o.unknownRefunds) && <UnknownRefunds />}
       {o.duplicateSubscriptions === null && (
         <Alert>
           <ShieldAlert className="h-4 w-4" />

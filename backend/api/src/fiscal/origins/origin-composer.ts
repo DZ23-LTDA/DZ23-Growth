@@ -24,7 +24,9 @@
 
 import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models.js';
 import { multiplyQuantity } from '../../../../shared/src/money.js';
+import { approximateTaxesOf } from '../approximate-taxes/index.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
+import { issueDayOf } from '../issuance/issue-day.js';
 import { isDz23FiscalDocument } from '../providers/translation/dz23-document.js';
 import { manualIdentificationOf } from './manual-identification.js';
 import { identificationFor, originIdentificationOf } from './origin-identification.js';
@@ -32,6 +34,7 @@ import { withNationalTaxCodes } from './origin-mapping.js';
 import { FiscalOriginError, ORIGIN_DOCUMENT_TYPES, ORIGIN_LINKS, groupOfType, incomplete } from './origin.types.js';
 
 import type { Establishment } from '../../establishments/establishment.types.js';
+import type { ApproximateTaxTable } from '../approximate-taxes/index.js';
 import type { FiscalDocumentComposer, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { OperationRule } from '../profile/fiscal-profile.types.js';
 import type { FiscalCalculationDraft } from '../tax-engine/preview.service.js';
@@ -50,6 +53,8 @@ export interface OriginDraftDependencies {
   establishment(scope: FiscalScope, id: string, tx?: unknown): Promise<Establishment | null>;
   /** Regras de operação vigentes na data (C2). */
   operationRules(scope: FiscalScope, factDate: string, tx?: unknown): Promise<OperationRule[]>;
+  /** Tabela dos tributos aproximados (Lei 12.741/2012); ausente = a nota sai sem o valor. */
+  approximateTaxes?: ApproximateTaxTable;
 }
 
 const ESTABLISHMENT_FIELD_LABEL: Record<string, string> = {
@@ -77,9 +82,14 @@ export function originPayloadOf(origin: FiscalOriginSnapshot): OriginFiscalPaylo
   return payload;
 }
 
-/** Modelos que a origem emite (o primeiro de cada grupo é o usual). */
-export function allowedOriginTypes(kind: FiscalOriginSnapshot['kind']): readonly OriginDocumentType[] {
-  return kind === 'pdv' ? ['nfce', 'nfe'] : ['nfe', 'nfse', 'nfse_nacional'];
+/**
+ * Modelos que a origem emite (o primeiro de cada grupo é o usual). A venda nascida de um orçamento do caixa também sai em NFC-e, que é a única
+ * nota possível quando o cliente não foi identificado.
+ */
+export function allowedOriginTypes(kind: FiscalOriginSnapshot['kind'], payload?: Pick<OriginFiscalPayload, 'posQuote' | 'recipient'>): readonly OriginDocumentType[] {
+  if (kind === 'pdv') return ['nfce', 'nfe'];
+  if (payload?.posQuote) return payload.recipient === null ? ['nfce', 'nfe', 'nfse', 'nfse_nacional'] : ['nfe', 'nfce', 'nfse', 'nfse_nacional'];
+  return ['nfe', 'nfse', 'nfse_nacional'];
 }
 
 /**
@@ -132,10 +142,10 @@ async function originDraftWithEstablishment(deps: OriginDraftDependencies, scope
   establishmentId: string, tx?: unknown): Promise<{ draft: FiscalCalculationDraft; establishment: Establishment }> {
   const payload = originPayloadOf(origin);
   const typed = type as OriginDocumentType;
-  if (!(ORIGIN_DOCUMENT_TYPES as readonly string[]).includes(type) || !allowedOriginTypes(origin.kind).includes(typed)) {
+  if (!(ORIGIN_DOCUMENT_TYPES as readonly string[]).includes(type) || !allowedOriginTypes(origin.kind, payload).includes(typed)) {
     throw new FiscalOriginError('FISCAL_ORIGIN_MODEL_MISMATCH', origin.kind === 'pdv'
       ? 'A venda do PDV sai em NFC-e (ou NF-e com o cliente identificado).'
-      : 'A venda e o contrato saem em NF-e (produtos) ou NFS-e (serviços); NFC-e é a nota do caixa (PDV).', { type, allowed: allowedOriginTypes(origin.kind) });
+      : 'A venda e o contrato saem em NF-e (produtos) ou NFS-e (serviços); NFC-e é a nota do caixa (PDV).', { type, allowed: allowedOriginTypes(origin.kind, payload) });
   }
   const group = groupOfType(typed);
   const items = payload.items.filter((item) => item.group === group);
@@ -166,14 +176,14 @@ async function originDraftWithEstablishment(deps: OriginDraftDependencies, scope
     if (payload.recipient === null && groupCents + payload.freightCents + payload.otherCents >= NFCE_ANONYMOUS_LIMIT_CENTS) {
       gaps.push({ code: 'CONSUMER_IDENTIFICATION_REQUIRED', itemId: null, field: 'partyId', link: null,
         message: 'NFC-e de R$ 10.000,00 ou mais precisa identificar o consumidor pelo CPF (Ajuste SINIEF 19/16, cláusula 4ª, VII, "a"). '
-          + 'Informe o cliente na venda do PDV ou emita NF-e.' });
+          + (payload.posQuote ? 'Esta venda não tem o cliente: cancele-a e refaça com o cliente identificado.' : 'Informe o cliente na venda do PDV ou emita NF-e.') });
     }
     // Venda presencial no caixa: operação interna, consumidor final, não contribuinte.
     recipient = { kind: payload.recipient?.kind === 'pj' ? 'pj' : 'pf', uf: establishment.uf ?? '', cityIbge: establishment.cityIbge,
       icmsTaxpayer: '9', finalConsumer: true };
   } else if (payload.recipient === null) {
     gaps.push({ code: 'CUSTOMER_FISCAL_DATA_MISSING', itemId: null, field: 'partyId', link: ORIGIN_LINKS.sale(payload.salesDocumentId),
-      message: `${FISCAL_MODEL_INFO[typed].label} precisa de cliente identificado (CPF ou CNPJ). Escolha o cliente na venda.` });
+      message: `${FISCAL_MODEL_INFO[typed].label} precisa de cliente identificado (CPF ou CNPJ). ${payload.posQuote && group === 'produto' ? 'Esta venda não tem o cliente: emita a NFC-e.' : 'Escolha o cliente na venda.'}` });
     recipient = { kind: 'pf', uf: establishment.uf ?? '', cityIbge: establishment.cityIbge, icmsTaxpayer: '9', finalConsumer: true };
   } else {
     gaps.push(...payload.recipient.gaps);
@@ -210,6 +220,11 @@ async function originDraftWithEstablishment(deps: OriginDraftDependencies, scope
  * `dhEmi` aqui. As outras origens passam direto.
  */
 export function withOriginDrafts(base: FiscalDocumentComposer, deps: OriginDraftDependencies): FiscalDocumentComposer {
+  const approximate = (document: unknown, establishment: Establishment, knownAt: Date) => {
+    const tributosAproximados = deps.approximateTaxes && isDz23FiscalDocument(document)
+      ? approximateTaxesOf(deps.approximateTaxes, document, issueDayOf(knownAt, establishment.timeZone)) : null;
+    return tributosAproximados ? { tributosAproximados } : {};
+  };
   return {
     async compose(tx, input) {
       const manual = manualIdentificationOf(input.origin);
@@ -219,14 +234,14 @@ export function withOriginDrafts(base: FiscalDocumentComposer, deps: OriginDraft
         const establishment = await deps.establishment(input.scope, input.establishmentId, tx);
         if (!establishment) throw new FiscalIssuanceError('FISCAL_ESTABLISHMENT_NOT_FOUND');
         const identificacao = identificationFor(manual.parts, establishment, input.knownAt);
-        return { ...composition, document: withNationalTaxCodes({ ...composition.document, identificacao }, manual.nationalTaxCodes) };
+        return { ...composition, document: withNationalTaxCodes({ ...composition.document, identificacao, ...approximate(composition.document, establishment, input.knownAt) }, manual.nationalTaxCodes) };
       }
       if (!isSalesOriginKind(input.origin.kind)) return base.compose(tx, input);
       // O estabelecimento lido para o rascunho serve à identificação (uma leitura só, na mesma transação).
       const { draft: fiscal, establishment } = await originDraftWithEstablishment(deps, input.scope, input.origin, input.type, input.establishmentId, tx);
       const composition = await base.compose(tx, { ...input, origin: { ...input.origin, payload: { ...input.origin.payload, fiscal } } });
-      const identificacao = originIdentificationOf(input.origin, originPayloadOf(input.origin), establishment, input.knownAt);
-      return { ...composition, document: withNationalTaxCodes({ ...composition.document, identificacao }, originPayloadOf(input.origin).items) };
+      const identificacao = originIdentificationOf(input.origin, originPayloadOf(input.origin), establishment, input.knownAt, groupOfType(input.type as OriginDocumentType));
+      return { ...composition, document: withNationalTaxCodes({ ...composition.document, identificacao, ...approximate(composition.document, establishment, input.knownAt) }, originPayloadOf(input.origin).items) };
     },
   };
 }

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -398,6 +399,47 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
     expect(file).toEqual({ f: 'regras-fiscais/ato-SINTETICO.htm' });
   });
 
+  it('duas cargas ao mesmo tempo: uma espera a outra, as duas terminam bem e cada mudança é gravada uma vez', async () => {
+    const ruleId = `teste-c1-${RUN}-dupla`;
+    const arquivo = async (ratePpm: number) => {
+      const path = join(dir, `dupla-${ratePpm}.json`);
+      await writeFile(path, JSON.stringify({ formato: 'dz23-regras-fiscais/1', regras: [{
+        id: ruleId, documentFile: 'regras-fiscais/ato-SINTETICO.htm', taxKind: 'pis', scope: { kind: 'uf', uf: 'RR' }, match: { regime: 'lucro_real' },
+        ratePpm, baseReductionPpm: 0, mvaPpm: null, cst: null, csosn: null, cstIbsCbs: null, validFrom: '2026-01-01', validTo: null,
+        source: { act: `Ato SINTETICO ${RUN}`, url: 'https://www.planalto.gov.br/SINTETICO', article: 'art. 1º', publishedOn: null, capturedOn: '2026-12-10', documentSha256: DOCUMENT_SHA, status: 'oficial', validatedBy: null },
+        scenarios: [] }] }), 'utf8');
+      return path;
+    };
+    const carga = (path: string, ...extra: string[]) => new Promise<{ code: number | null; saida: string }>((done) => {
+      const processo = spawn(process.execPath, ['--import', 'tsx', 'scripts/importar-regras-fiscais.ts', '--arquivo', path, '--originais', join(dir, 'originais'), ...extra], { cwd: BACKEND, env: { ...process.env, DATABASE_MIGRATION_URL: migrationUrl } });
+      let saida = '';
+      for (const fluxo of [processo.stdout, processo.stderr]) fluxo.on('data', (parte: Buffer) => { saida += parte.toString('utf8'); });
+      processo.on('close', (code) => done({ code, saida }));
+    });
+    // Segura a fila até as duas chegarem: as duas esperam antes de começar a transação.
+    await admin.query("SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
+    const duas = Promise.all([carga(await arquivo(1000)), carga(await arquivo(2000))]);
+    const naFila = async () => Number((await admin.query<{ n: string }>("SELECT count(*) AS n FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())")).rows[0]!.n);
+    for (let vez = 0; vez < 300 && await naFila() < 2; vez += 1) await new Promise((done) => { setTimeout(done, 100); });
+    expect(await naFila()).toBe(2);
+    // Nenhuma abriu a transação antes de chegar a vez: a hora da segunda versão é sempre depois da primeira.
+    // `recorded_at` é a hora em que a transação começou, no relógio do banco: as duas têm de ser de depois de a fila abrir.
+    const filaAberta = (await admin.query<{ hora: string }>('SELECT pg_catalog.clock_timestamp()::text AS hora')).rows[0]!.hora;
+    await admin.query("SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
+    for (const { code, saida } of await duas) expect(code, saida).toBe(0);
+    const { rows } = await admin.query('SELECT version, superseded_at IS NULL AS aberta FROM fiscal_tax_rules WHERE rule_id = $1 ORDER BY version', [ruleId]);
+    expect(rows).toEqual([{ version: 1, aberta: false }, { version: 2, aberta: true }]);
+    const horas = await admin.query(`SELECT bool_and(recorded_at > $2::timestamptz) AS depois_da_fila, max(recorded_at) FILTER (WHERE version = 2) > max(recorded_at) FILTER (WHERE version = 1) AS em_ordem
+      FROM fiscal_tax_rules WHERE rule_id = $1`, [ruleId, filaAberta]);
+    expect(horas.rows).toEqual([{ depois_da_fila: true, em_ordem: true }]);
+    // Presa além do limite: para com aviso próprio, sem mudar nada.
+    await admin.query("SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
+    const presa = await carga(await arquivo(3000), '--espera', '1');
+    await admin.query("SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
+    expect(presa).toMatchObject({ code: 1, saida: expect.stringMatching(/TAX_RULE_LOAD_BUSY.*nada mudou no banco/su) });
+    expect((await admin.query('SELECT version FROM fiscal_tax_rules WHERE rule_id = $1', [ruleId])).rows).toHaveLength(2);
+  }, 90_000);
+
   async function carregaCatalogoRealEResolve(catalogPath: string, originalsDirectory: string): Promise<void> {
     const file = await readNationalTaxRulesFile(catalogPath, { originalsDirectory });
     const summary = await inAdminTransaction(() => applyNationalTaxRules(admin, file, 'teste:f4-c1'));
@@ -413,9 +455,30 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
     const difal = await resolver.resolve(companyA, { taxKind: 'icms_difal', factDate: '2026-12-10', knownAt,
       match: { recipientIcmsTaxpayer: '9', finalConsumer: true, ufDestination: 'BA' }, jurisdiction: { uf: 'BA' } });
     expect(difal).toMatchObject({ ok: false, code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE' });
-    // Fim da vigência pela LC 214/2025: em 2027 a regra de PIS não vale mais.
-    const pis2027 = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2027-01-05', knownAt, match: { regime: 'lucro_real' } });
-    expect(pis2027).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_FOUND' });
+    // LC 214/2025, art. 542: no dia em que a CBS passa a ser cobrada a regra de PIS acaba e a que vale diz que o tributo está extinto, sem alíquota (R27-B1).
+    const pis2027 = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2027-03-01', knownAt, match: { regime: 'lucro_real' } });
+    expect(pis2027).toMatchObject({ ok: true, rule: { id: 'nacional.pis.extinto-desde-2027', ratePpm: null, scenarios: expect.arrayContaining(['efeito:tributo-extinto']) } });
+    // R27-B6: o tributo extinto não é cadastrado de volta. Nova, alterada ou só "sem fim": nada é gravado. Encerrada no fim do tributo, entra.
+    for (const [taxKind, regime] of [['pis', 'lucro_real'], ['cofins', 'lucro_real'], ['pis_retido', 'lucro_real'], ['cofins_retido', 'lucro_real']] as const) {
+      const grava = (ruleId: string, expectedVersion: number | null, vigencia: { validFrom: string; validTo: string | null }) => database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
+        { ruleId, expectedVersion, content: companyContent(companyA, { taxKind, match: { regime }, cst: null, ratePpm: 6500, ...vigencia }) }, 'teste:contador-SINTETICO'));
+      const ruleId = randomUUID();
+      for (const vigencia of [{ validFrom: '2026-01-01', validTo: null }, { validFrom: '2026-01-01', validTo: '2027-03-02' }, { validFrom: '2028-01-01', validTo: null }]) {
+        await expect(grava(ruleId, null, vigencia), taxKind).rejects.toMatchObject({ code: 'TAX_RULE_INVALID', detail: expect.stringMatching(/acabou em 01\/03\/2027/u) });
+      }
+      expect(await grava(ruleId, null, { validFrom: '2026-01-01', validTo: '2027-03-01' })).toMatchObject({ version: 1, taxKind });
+      await expect(grava(ruleId, 1, { validFrom: '2026-01-01', validTo: null }), taxKind).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+      const versions = await asApp(companyA, async () => (await app.query('SELECT version, superseded_at FROM fiscal_company_tax_rules WHERE rule_id = $1', [ruleId])).rows);
+      expect(versions).toEqual([{ version: 1, superseded_at: null }]);
+    }
+    // R27-B6: base do ICMS com CBS e IBS. Onde o estado publicou a resposta, a empresa não grava outra; nos demais, só por estado e com motivo.
+    const escolha = (ufOrigin: string | undefined, notes: string | null) => database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA, { ruleId: randomUUID(), expectedVersion: null,
+      content: companyContent(companyA, { taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs', ...(ufOrigin ? { ufOrigin } : {}) }, cst: null, ratePpm: null, validFrom: '2027-01-01', validTo: null,
+        scenarios: ['efeito:cbs-ibs-fora-da-base-do-icms'], notes }) }, 'teste:contador-SINTETICO'));
+    await expect(escolha('PR', 'Motivo SINTETICO')).rejects.toMatchObject({ code: 'TAX_RULE_INVALID', detail: expect.stringMatching(/PR já respondeu/u) });
+    await expect(escolha(undefined, 'Motivo SINTETICO')).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+    await expect(escolha('MG', null)).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+    expect(await escolha('SP', 'Motivo SINTETICO')).toMatchObject({ version: 1, match: { ufOrigin: 'SP' } });
   }
 
   it('nacionais.json real (originais sintéticos) carrega, o resolvedor recusa o que ainda não tem fonte e sem o arquivo a carga é recusada', async () => {

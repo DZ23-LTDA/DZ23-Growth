@@ -1,6 +1,7 @@
 /**
  * FIX-CUSTO-2027 (R-F6-34 e R-F6-35; regra e fontes oficiais em `evidencias/F08/K1/CUSTO-2027.md`): CBS, IBS e Imposto Seletivo no
- * custo de aquisição da nota de compra EMITIDA a partir de 01/01/2027.
+ * custo de aquisição da nota de compra EMITIDA desde o início da cobrança. O dia vem do catálogo de regras
+ * (`api/src/fiscal/tax-rules/reform-calendar.ts`); antes dele a CBS e o IBS da nota são de teste e não mudam o custo.
  *
  * Os três são cobrados POR FORA (LC 214/2025, art. 12, § 2º, I): não estão no `vProd` nem no `vNF`, só no `vNFTot`. Logo:
  *
@@ -16,21 +17,12 @@
  * - Imposto Seletivo: SEMPRE soma ao custo, com aviso.
  * - Crédito do fornecedor do Simples (`gTribSN`, NT 2026.005): já está dentro do preço. Só é guardado como crédito a confirmar.
  * - "A confirmar" não é saldo disponível: a apropriação depende da extinção do débito (LC 214, arts. 47 e 48) e é da F8.
- * - Nota de 2026: nada disto vale (a CBS e o IBS de 2026 são de teste e não mudam o custo).
  *
  * Módulo puro: centavos inteiros do documento, soma exata, nada estimado por alíquota (ADR-0001).
  */
 import { ACQUISITION_TAX_REGIMES } from './acquisition-credits.js';
 
 import type { AcquisitionCreditPolicy } from './acquisition-credits.js';
-
-/** Primeiro dia de emissão com a regra nova (LC 214/2025, arts. 344 e 347; ADCT, art. 126). */
-export const REFORM_COST_SINCE = '2027-01-01';
-
-/** A nota emitida nesta data (AAAA-MM-DD) segue a regra de 2027? */
-export function usesReformCost(issuedOn: string): boolean {
-  return issuedOn >= REFORM_COST_SINCE;
-}
 
 /**
  * Primeiro dia do mês de emissão escrito na chave de acesso (posições 3 a 6, AAMM): a data de quem não tem `dhEmi` nem emissão gravada.

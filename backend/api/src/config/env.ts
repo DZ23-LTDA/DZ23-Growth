@@ -294,6 +294,10 @@ export const envSchema = z.object({
   // F5-D4: maquininha/TEF do PDV. `nenhum` (padrão) = "pronto, aguardando credencial"; `simulador` só fora de produção e
   // em loopback (4690). O provedor real entra quando a dona escolher (PEND-82).
   ...tefEnvShape,
+  // Lei 12.741/2012: pasta (fora do repositório) com a tabela de tributos aproximados por UF; vazia = a nota sai sem o valor.
+  FISCAL_TRIBUTOS_APROXIMADOS_DIR: optionalNonEmptyString,
+  // Pasta privada (fora do repositório) com os retornos da homologação que abrem a emissão em produção; vazia = produção fechada.
+  FISCAL_RETORNOS_HOMOLOGACAO_DIR: optionalNonEmptyString,
   // F4-D3: NFS-e Nacional piloto (open_notas_br, DEC-56). simulador só fora de produção e em loopback (4680).
   // F4-D3b (DEC-69): open_notas_br, emissor principal de todos os modelos. Sem MODE: simulador em desenvolvimento e
   // teste; fora deles none; real só declarado (resolveOpenNotasMode). Contrato 2 (padrão) ou 1 (piloto /v1).

@@ -1,6 +1,7 @@
 import { assertSafeCents, formatBRL } from '../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { bestEffort } from '../best-effort.js';
 import { postgresShiftCloseGuard } from '../offline-sync/shift-close-guard.js';
 import {
   approvalPreviewHash,
@@ -19,6 +20,7 @@ import { SHIFT_CLOSING_METHODS, ShiftError } from './shift.types.js';
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { SaleFiscalBlock } from '../../sales/sale-price.port.js';
 import type { InMemoryShiftOptions } from './in-memory-shift.repository.js';
 import type { ShiftRepository } from './shift.repository.js';
 import type {
@@ -116,7 +118,12 @@ function guardRefusal(guard: ShiftGuardReport): ShiftError {
   return new ShiftError('POS_SHIFT_HAS_PENDING_SYNC', undefined, { devices: guard.devices });
 }
 
-export type ShiftServiceOptions<Tx> = { guard?: ShiftCloseGuard<Tx>; now?: () => Date };
+export type ShiftServiceOptions<Tx> = {
+  guard?: ShiftCloseGuard<Tx>;
+  now?: () => Date;
+  /** R27: o que impede a nota do caixa hoje (`null` = nada). Falha ou demora não seguram a abertura. */
+  fiscalReadiness?: (scope: ShiftScope) => Promise<SaleFiscalBlock | null>;
+};
 
 export type ShiftResult = { shift: Shift; replayed: boolean };
 export type CashMovementResult = { movement: CashMovement; shift: Shift; replayed: boolean };
@@ -191,9 +198,11 @@ function requireCents(value: unknown, field: string, { positive }: { positive: b
 export class ShiftService<Tx = unknown> {
   private readonly guard: ShiftCloseGuard<Tx>;
   private readonly now: () => Date;
+  private readonly fiscalReadiness: ShiftServiceOptions<Tx>['fiscalReadiness'];
 
   constructor(private readonly backend: ShiftBackend<Tx>, options: ShiftServiceOptions<Tx> = {}) {
     this.guard = options.guard ?? backend.closeGuard ?? (allowAllShiftCloseGuard as ShiftCloseGuard<Tx>);
+    this.fiscalReadiness = options.fiscalReadiness;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -205,14 +214,21 @@ export class ShiftService<Tx = unknown> {
    * Abrir
    * ---------------------------------------------------------------------------------------- */
 
-  /** Abre turno no terminal (`pos.create`). Terminal com turno aberto ou em fechamento → 409 POS_SHIFT_ALREADY_OPEN. */
-  async open(ctx: PosActorContext, input: { terminalId: string; initialAmountCents: number; operator: string }, idempotencyKey: string): Promise<ShiftResult> {
+  /**
+   * Abre turno no terminal (`pos.create`). Terminal com turno aberto ou em fechamento → 409 POS_SHIFT_ALREADY_OPEN.
+   * R27: com a nota do caixa travada, a pessoa confirma uma vez, aqui (409 POS_SHIFT_FISCAL_NOT_READY com os motivos e o `readinessHash`);
+   * nenhuma venda do turno pergunta de novo.
+   */
+  async open(ctx: PosActorContext, input: { terminalId: string; initialAmountCents: number; operator: string; acknowledgeFiscalBlock?: { readinessHash: string } | undefined },
+    idempotencyKey: string): Promise<ShiftResult> {
     const key = requireKey(idempotencyKey);
     const initialAmountCents = requireCents(input.initialAmountCents, 'Dinheiro inicial', { positive: false });
     const operator = typeof input.operator === 'string' ? input.operator.trim() : '';
     if (operator.length === 0 || operator.length > 160) throw new ShiftError('POS_SHIFT_INVALID', 'Operador: informe o nome de quem abre o caixa (até 160 caracteres).');
     const terminalId = String(input.terminalId ?? '').toLowerCase();
     const fingerprint = shiftRequestFingerprint('abrir', { terminalId, initialAmountCents, operator });
+    const { fiscalReadiness } = this;
+    const block = fiscalReadiness ? await bestEffort(() => fiscalReadiness(ctx.scope)) : null;
     try {
       return await this.run(ctx.scope, async (tx) => {
         const prior = await this.priorEvent(tx, ctx, key, fingerprint);
@@ -221,13 +237,17 @@ export class ShiftService<Tx = unknown> {
         if (!terminal) throw new ShiftError('POS_TERMINAL_NOT_FOUND');
         if (!terminal.active) throw new ShiftError('POS_TERMINAL_INACTIVE');
         if (await this.repo.openShiftOfTerminal(tx, ctx.scope, terminal.id)) throw new ShiftError('POS_SHIFT_ALREADY_OPEN');
+        if (block && input.acknowledgeFiscalBlock?.readinessHash !== block.readinessHash) {
+          throw new ShiftError('POS_SHIFT_FISCAL_NOT_READY', undefined, { readinessHash: block.readinessHash, reasons: block.reasons });
+        }
         const row = await this.repo.insertShift(tx, ctx.scope, { terminalId: terminal.id, businessUnitId: terminal.businessUnitId, operator, initialAmountCents, actorId: ctx.actorId });
         await this.repo.insertEvent(tx, ctx.scope, {
           registerId: row.id, eventType: 'aberto', amountCents: initialAmountCents, payload: { terminalId: terminal.id, operador: operator },
           idempotencyKey: key, requestFingerprint: fingerprint, createdBy: ctx.actorId,
         });
         await this.audit(ctx, tx, { action: 'pos.shift.opened', resource: 'pos_shift_events', recordId: row.id,
-          summary: `Turno aberto no caixa com ${formatBRL(initialAmountCents)} em dinheiro`, after: { terminalId: terminal.id, initialAmountCents, operator } });
+          summary: `Turno aberto no caixa com ${formatBRL(initialAmountCents)} em dinheiro${block ? '; quem abriu está ciente de que as notas não estão saindo pelo DZ23' : ''}`,
+          after: { terminalId: terminal.id, initialAmountCents, operator, ...(block ? { notasTravadas: block.reasons.map((reason) => reason.code) } : {}) } });
         return { shift: toShift(row, 0), replayed: false };
       });
     } catch (error) {

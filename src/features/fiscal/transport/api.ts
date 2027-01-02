@@ -125,6 +125,8 @@ export interface TransportTaxPreview {
   totals: { vTPrest_cents: number; vTotDFe_cents: number; withheldCents: number; expectedNetCents: number; vTotTrib_cents: number | null };
   rules: Array<{ id: string; version: number; source: RuleSource }>;
   warnings: string[];
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -240,6 +242,10 @@ export interface ManifestIssuePreview {
   origin: { kind: "manifesto"; id: string };
   establishmentId: string;
   previewHash: string;
+  /** Por que o MDF-e não vai sair agora e o que fazer, como o servidor escreveu (trava da Reforma, R-27-25). */
+  warnings?: string[];
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
   summary: {
     emitterType?: ManifestEmitterType;
     laterLoading?: boolean;

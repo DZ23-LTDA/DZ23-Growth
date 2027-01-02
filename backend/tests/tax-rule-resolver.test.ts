@@ -177,9 +177,38 @@ describe('F4-C1: resolvedor bi-temporal das regras tributárias', () => {
     expect(outcome).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_FOUND', taxKind: 'iss' });
     if (outcome.ok) throw new Error('esperado recusa');
     expect(outcome.missing).toContain('ISS');
-    expect(outcome.missing).toContain('2026-12-10');
-    expect(outcome.missing).toContain('lc116=0107');
-    expect(outcome.missing).toContain('município da regra=3550308');
+    expect(outcome.missing).toContain('10/12/2026');
+    expect(outcome.missing).toContain('serviço 01.07 da LC 116');
+    expect(outcome.missing).toContain('município 3550308');
+  });
+
+  it('a recusa fala com o dono da empresa: sem nome de campo e sem id interno', async () => {
+    const outcome = await resolveWith(new InMemoryTaxRuleRepository(), query({ match: { operationId: '0c5a0000-0000-4000-8000-0000000000aa', regime: 'lucro_real', ufOrigin: 'MG',
+      ufDestination: 'SP', ncmPrefix: '22030000', cfop: '6102', recipientIcmsTaxpayer: '9', finalConsumer: true, documentType: 'nfe', cclasstrib: '000001' } }));
+    if (outcome.ok) throw new Error('esperado recusa');
+    expect(outcome.missing).not.toMatch(/=|operationId|0c5a0000|lucro_real|ncmPrefix|true/u);
+    expect(outcome.missing).toContain('NCM 22030000');
+    expect(outcome.missing).toContain('saída de MG, destino SP');
+    expect(outcome.missing).toContain('lucro real');
+    expect(outcome.missing).toContain('cliente não contribuinte do ICMS');
+  });
+
+  it('tributo extinto não volta por regra da empresa: o motor recusa e diz desde quando ele acabou', async () => {
+    const extinto = (match: Record<string, unknown>) => catalogRule({ taxKind: 'pis_retido', scope: { kind: 'nacional' }, match, validFrom: '2027-01-01', scenarios: ['efeito:tributo-extinto'],
+      source: { ...SOURCE_PENDENTE, status: 'oficial', url: 'https://www.planalto.gov.br/SINTETICO', documentSha256: 'a'.repeat(64) } });
+    const pergunta = (factDate: string) => query({ taxKind: 'pis_retido', factDate, match: { documentType: 'nfse', regime: 'lucro_real' } });
+    for (const scope of [{ kind: 'empresa', companyId: SCOPE.companyId }, { kind: 'estabelecimento', establishmentId: SCOPE.establishmentId }]) {
+      const repository = new InMemoryTaxRuleRepository();
+      repository.record('pis-retido-extinto', extinto({ documentType: 'nfse' }), at('2026-12-01T00:00:00Z'));
+      expect(await resolveWith(repository, pergunta('2027-01-01'))).toMatchObject({ ok: true, rule: { id: 'pis-retido-extinto', ratePpm: null } });
+      repository.record('da-empresa', companyRule({ taxKind: 'pis_retido', ratePpm: 6_500, scope }), at('2026-12-02T00:00:00Z'), OWNER);
+      expect(await resolveWith(repository, pergunta('2026-12-31'))).toMatchObject({ ok: true, rule: { id: 'da-empresa', ratePpm: 6_500 } });
+      const outcome = await resolveWith(repository, pergunta('2027-01-01'));
+      expect(outcome).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_APPLICABLE', taxKind: 'pis_retido', ruleIds: ['da-empresa@v1'] });
+      if (outcome.ok) throw new Error('esperado recusa');
+      expect(outcome.missing).toMatch(/PIS retido acabou em 01\/01\/2027/u);
+      expect(outcome.missing).not.toMatch(/[Cc]adastre/u);
+    }
   });
 
   it('duas regras empatadas montadas em memória → TAX_RULE_AMBIGUOUS com os ids (nunca escolhe calado)', () => {

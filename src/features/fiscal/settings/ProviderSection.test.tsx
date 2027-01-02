@@ -46,7 +46,7 @@ describe("ProviderSection — emissor e ambiente (F4-I5)", () => {
     renderSection();
     const section = await screen.findByRole("region", { name: "Emissor e ambiente" });
     expect(await within(section).findByText("Ambiente: Homologação — as notas não têm valor fiscal.")).toBeInTheDocument();
-    expect(within(section).getByText("Emissor fiscal conectado (open_notas_br).")).toBeInTheDocument();
+    expect(within(section).getByText("Emissor fiscal conectado.")).toBeInTheDocument();
     expect(within(section).getByText("Reserva Focus NFe desligada.")).toBeInTheDocument();
     expect(within(section).getByRole("link", { name: "Abrir as conexões do emissor" })).toHaveAttribute("href", "/dashboard/configuracoes/integracoes");
   });
@@ -176,7 +176,7 @@ describe("ProviderSection — emissor e ambiente (F4-I5)", () => {
     expect(screen.queryByRole("button", { name: "Trocar para produção" })).toBeNull();
     fake.forced.clear();
     await user.click(screen.getByRole("button", { name: "Tentar de novo" }));
-    expect(await screen.findByText("Emissor fiscal conectado (open_notas_br).")).toBeInTheDocument();
+    expect(await screen.findByText("Emissor fiscal conectado.")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Trocar para produção" })).toBeInTheDocument();
   });
 

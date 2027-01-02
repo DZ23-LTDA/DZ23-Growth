@@ -63,6 +63,22 @@ beforeEach(() => {
 });
 
 describe("sino — avisos de estoque, compras e caixa (F5-H3)", () => {
+  it("REQ-F3-022: pagamento avisado sem baixa avisa quem aprova recebimentos e leva a Cobranças; os demais perfis nem pedem", async () => {
+    const user = userEvent.setup();
+    serve({ stoppedNotices: [{ chargeId: "c1" }, { chargeId: "c2" }], refundNotices: [{ id: "e1" }] });
+    const view = mount();
+    await user.click(await screen.findByRole("button", { name: "Notificações, 2 avisos" }));
+    expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /1 estorno avisado sem registro/u })).toHaveAttribute("href", "/dashboard/cobrancas");
+    expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /2 pagamentos avisados sem baixa/u })).toHaveAttribute("href", "/dashboard/cobrancas");
+    view.unmount();
+    accessState.options = { deny: [...NO_FISCAL], denyActions: [["finance_receivables", "approve"]] };
+    serve({ stoppedNotices: [{ chargeId: "c1" }] });
+    mount();
+    await waitFor(() => expect(paths()).toContain("/api/pos/v2/overview"));
+    expect(paths()).not.toContain("/api/finance/payment-notices/stopped");
+    expect(screen.getByRole("button", { name: "Notificações" })).toBeInTheDocument();
+  });
+
   it("lista cada aviso uma vez, na ordem, com o texto do servidor e o link de quem resolve", async () => {
     const user = userEvent.setup();
     accessState.options = { deny: ["fiscal", "fiscal_setup"] };

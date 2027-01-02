@@ -34,6 +34,7 @@ import {
   type TefConnection,
   type TefShiftSummary,
 } from "./api";
+import type { PaymentNotice } from "@/features/fiscal/PaymentNoticeStrip";
 import type { DeviceReceipt } from "./offline/device-receipt";
 
 export const TERMINAL = "a1a1a1a1-0000-4000-8000-000000000001";
@@ -214,6 +215,7 @@ export interface FakePos {
   tefSummary: TefShiftSummary | null;
   /** Configurações › Caixa (`pos_settings`). */
   settings: PosSettings;
+  paymentNotices: PaymentNotice[];
   tefConnection: TefConnection;
   tef: CardTransaction[];
   /** O que a cobrança nova devolve (estado inicial). */
@@ -323,6 +325,7 @@ export function newPosFake(initial: Partial<FakePos> = {}): FakePos {
     expected: { dinheiro: 7550, pix: 1000, credito: 4990 },
     tefSummary: null,
     settings: makeSettings(),
+    paymentNotices: [],
     tefConnection: { provider: "simulador", connected: true, simulator: true, message: "Simulador de maquininha ligado (SINTETICO)." },
     tef: [],
     tefStartStatus: "aprovada",
@@ -395,7 +398,7 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
     found = m(/^\/api\/pos\/v2\/tef\/shifts\/([^/]+)\/summary$/u);
     // Contrato do Lote A (plugins/pos-tef.ts): o resumo vem dentro de `{ summary }`.
     if (found) return ok({ summary: tefSummaryOf(fake, found[1]!) });
-    if (path === "/api/pos/v2/settings") return ok({ settings: fake.settings });
+    if (path === "/api/pos/v2/settings") return ok({ settings: fake.settings, paymentNotices: fake.paymentNotices });
     found = m(/^\/api\/pos\/v2\/sales\/([^/]+)\/cancel-preview$/u);
     if (found) {
       const sale = fake.sales.find((entry) => entry.id === found![1]);

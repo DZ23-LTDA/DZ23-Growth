@@ -53,6 +53,16 @@ describe("Configurações › Estoque (F5-F2, junção da onda 7)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("PEND-278: a lista de vendas sem baixa só aparece para quem aprova o estoque", async () => {
+    const { unmount } = renderWithClient(<InventorySettingsPage />);
+    expect(await screen.findByRole("heading", { name: "Vendas sem baixa de estoque" })).toBeInTheDocument();
+    unmount();
+    accessState.options = { denyActions: [["inventory", "approve"]] };
+    renderWithClient(<InventorySettingsPage />);
+    expect(await screen.findByRole("row", { name: /Depósito principal/u })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Vendas sem baixa de estoque" })).toBeNull();
+  });
+
   it("sem inventory.view: pede acesso e não lê os depósitos", async () => {
     accessState.options = { deny: ["inventory"] };
     renderWithClient(<InventorySettingsPage />);

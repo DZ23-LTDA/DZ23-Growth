@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PasskeysSection } from "./PasskeysSection";
 import { expectNoAxeViolations } from "@/test/axe";
 import { fakeServer, type FakeReply } from "@/test/fake-account-server";
+import { useAuthStore } from "@/stores/authStore";
 
 vi.mock("@simplewebauthn/browser", () => ({
   browserSupportsWebAuthn: () => true,
@@ -75,6 +76,20 @@ describe("Chaves de acesso", () => {
     await user.click(screen.getByRole("button", { name: "Já guardei os códigos" }));
     expect(container).not.toHaveTextContent("AAAA-1111");
     await waitFor(() => expect(screen.getByRole("button", ADD)).toHaveFocus());
+  });
+
+  it("criar a chave atualiza a situação da conta na sessão: o Início para de pedir a proteção", async () => {
+    useAuthStore.getState().setSession({ secondFactor: { required: true, status: "grace", dueAt: "2027-01-08T15:00:00.000Z" } });
+    fakeServer({
+      [LIST]: { data: { passkeys: [] } },
+      "POST /api/auth/passkeys/registration/options": { data: { challenge: "r" } },
+      "POST /api/auth/passkeys/registration/verify": { data: fresh },
+      "GET /api/auth/me": { data: { secondFactor: { required: true, status: "protected", dueAt: null } } },
+    });
+    const user = userEvent.setup();
+    render(<PasskeysSection />);
+    await user.click(await screen.findByRole("button", ADD));
+    await waitFor(() => expect(useAuthStore.getState().secondFactor?.status).toBe("protected"));
   });
 
   it("sem o e-mail confirmado, explica e oferece o link no lugar de um erro seco", async () => {

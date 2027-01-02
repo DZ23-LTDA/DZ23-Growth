@@ -57,6 +57,8 @@ export type CardTransactionRow = CardTransaction & {
   idempotencyKey: string;
   requestFingerprint: string;
   cancelIdempotencyKey: string | null;
+  /** CNPJ da credenciadora, para o grupo de pagamento da nota. */
+  acquirerCnpj: string | null;
   cancelFingerprint: string | null;
   cancelReason: string | null;
   resolvedAt: string | null;
@@ -70,7 +72,7 @@ export type CardTransactionNewRow = Pick<CardTransactionRow,
 
 /** Colunas que a aplicação muda depois de criada (o GRANT UPDATE do banco é o mesmo conjunto). */
 export type CardTransactionPatch = Partial<Pick<CardTransactionRow,
-  'status' | 'pendingOperation' | 'providerRef' | 'brand' | 'nsu' | 'authorizationCode' | 'cardLast4' | 'declineReason' | 'feePpm' | 'feeCents'
+  'status' | 'pendingOperation' | 'providerRef' | 'brand' | 'nsu' | 'authorizationCode' | 'cardLast4' | 'acquirerCnpj' | 'declineReason' | 'feePpm' | 'feeCents'
   | 'saleId' | 'confirmedAt' | 'cancelIdempotencyKey' | 'cancelFingerprint' | 'cancelReason' | 'uncertainSince' | 'nextCheckAt' | 'checkAttempts'
   | 'alertedAt' | 'resolvedAt'>>;
 

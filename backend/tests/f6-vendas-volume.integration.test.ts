@@ -25,14 +25,14 @@ import { ReportScheduleService } from '../api/src/reports/schedules/schedule.ser
 import { startMessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
 import { validEnv } from './helpers/env.js';
 import { cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
-import { abrirTurno, apagarClientes, gravarClientes, gravarVendas, sementeFixa } from './helpers/f6-vendas-em-massa.js';
+import { abrirTurno, apagarBaixas, apagarClientes, gravarBaixas, gravarClientes, gravarVendas, sementeFixa } from './helpers/f6-vendas-em-massa.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { ReportScope } from '../api/src/reports/engine/index.js';
 import type { MessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
-import type { LinhaCaixa, VendaCaixa, VendaVendas } from './helpers/f6-vendas-em-massa.js';
+import type { BaixaEmMassa, LinhaCaixa, VendaCaixa, VendaVendas } from './helpers/f6-vendas-em-massa.js';
 
 /*
  * FIX-REV-A (achados A1 e A2 da revisão independente da F6), no Postgres real: a venda do caixa com 101 produtos e a loja com 25 mil
@@ -59,6 +59,9 @@ describeWithDatabase('FIX-REV-A: vendas por canal e indicadores com 101 produtos
   let tenantId = '';
   const companies: Record<'produtos' | 'volume', EstoqueScope> = {} as never;
   const expected = { produtos: { posCents: 0, posCount: 0, cents: 0, count: 0 }, volume: { posCents: 0, posCount: 0, cents: 0, count: 0 } };
+  /** Produtos vendidos sem baixa de estoque: 101 e o avulso; 300 do caixa e o de Vendas. */
+  const uncosted = { produtos: 102, volume: 301 };
+  let baixas: BaixaEmMassa[] = [];
   const objects = new Map<string, Uint8Array>();
   const lookup = metricLookupOf(METRIC_CATALOG);
   const reports = [salesReport, kpisReport];
@@ -124,6 +127,13 @@ describeWithDatabase('FIX-REV-A: vendas por canal e indicadores com 101 produtos
       lines: [{ id: random.uuid(), item_id: item, description: 'Item de Vendas SINTETICO', line_cents: random.int(1_000, 90_000), allocated_cents: 0 }],
     }));
     await gravarVendas(admin, companies.volume, { caixa, vendas });
+    // As saídas dessas vendas, com 40 % do preço de custo; algumas só acontecem dias depois. Só o último caso as grava.
+    const at = (day: string, late: boolean) => new Date(Date.parse(`${day}T15:00:00Z`) + (late ? 5 * 86_400_000 : 0)).toISOString();
+    baixas = [
+      ...caixa.flatMap((sale, index) => sale.lines.map((line): BaixaEmMassa => ({ id: random.uuid(), product_id: line.product_id, origin_kind: 'pdv_venda', origin_id: sale.id, created_at: at(sale.business_date, index % 10 === 0),
+        cost_cents: Math.round(line.unit_price_cents * 0.4) }))),
+      ...vendas.map((sale, index): BaixaEmMassa => ({ id: random.uuid(), product_id: item, origin_kind: 'venda', origin_id: sale.id, created_at: at(sale.issue_date, index % 10 === 0), cost_cents: Math.round(sale.lines[0]!.line_cents * 0.4) })),
+    ];
     const posCents = caixa.reduce((sum, sale) => sum + sale.total_cents, 0);
     const salesCents = vendas.reduce((sum, sale) => sum + sale.lines[0]!.line_cents, 0);
     expected.volume = { posCents, posCount: POS_SALES, cents: posCents + salesCents, count: POS_SALES + SALES };
@@ -141,6 +151,7 @@ describeWithDatabase('FIX-REV-A: vendas por canal e indicadores com 101 produtos
       await admin.query('COMMIT');
       await admin.query('DELETE FROM public.company_memberships WHERE tenant_id = $1', [tenantId]);
       await admin.query('DELETE FROM public.users WHERE id = $1', [dono]);
+      await apagarBaixas(admin, companies.volume);
       await cleanupEstoqueTenant(admin, tenantId, Object.values(companies).map((company) => company.companyId));
       for (const company of Object.values(companies)) await apagarClientes(admin, company);
     }
@@ -169,7 +180,9 @@ describeWithDatabase('FIX-REV-A: vendas por canal e indicadores com 101 produtos
         expect(result.totals, agruparPor).toMatchObject({ faturamentoCents: want.cents, vendas: want.count, faturamentoPdvCents: want.posCents, vendasPdv: want.posCount });
       }
       const kpis = await runReport(kpisReport, scopeOf(companies[name]), { preset: 'personalizado', ...PERIOD }, { executor: postgresReportReadExecutor(database), now: () => NOW });
-      expect(kpis.totals.margem_bruta_gerencial_bp).toBe(10_000);
+      // Nenhuma destas vendas baixou o estoque: sem custo não há margem, e o aviso diz quantos produtos faltam.
+      expect(kpis.totals).toMatchObject({ margem_bruta_gerencial_bp: null, margem_mercadoria_bp: null });
+      expect(kpis.limitations.join(' ')).toContain(`faltam custos de ${uncosted[name]} itens`);
       expect(kpis.totals.ticket_medio).toBeGreaterThan(0);
     }, 60_000);
 
@@ -215,4 +228,17 @@ describeWithDatabase('FIX-REV-A: vendas por canal e indicadores com 101 produtos
       expect(report.divergences).toEqual([]);
     }, 120_000);
   });
+
+  it('com a baixa de estoque das 36 mil vendas, a margem é a conta exata, mesmo com saídas depois do mês; a conferência chega ao mesmo número', async () => {
+    const costCents = await gravarBaixas(admin, companies.volume, randomUUID(), baixas);
+    expect(baixas.some((baixa) => baixa.created_at > '2027-01-01T03:00:00Z'), 'há saída em janeiro de venda de dezembro').toBe(true);
+    const kpis = await runReport(kpisReport, scopeOf(companies.volume), { preset: 'personalizado', ...PERIOD }, { executor: postgresReportReadExecutor(database), now: () => NOW });
+    const margin = Math.round(((expected.volume.cents - costCents) * 10_000) / expected.volume.cents);
+    expect(margin).toBeLessThan(6_100);
+    expect(kpis.totals).toMatchObject({ margem_bruta_gerencial_bp: margin, margem_mercadoria_bp: margin });
+    expect(kpis.limitations.join(' ')).not.toMatch(/falta o custo de|faltam custos de/u);
+    const report = await reconcileCompanyReports({ ...defaultReportsReconciliationRuntime({ database }) }, companies.volume, NOW);
+    expect(report.failures).toEqual([]);
+    expect(report.divergences.filter((item) => JSON.stringify(item).includes('margem'))).toEqual([]);
+  }, 180_000);
 });
