@@ -249,6 +249,11 @@ const FORWARD_MIGRATIONS = [
   '20261229000810_billing_conferencia_parada.sql', // billing-movements-trial.integration.test.ts
   '20261229000820_billing_checkout_publico_unico.sql', // billing-movements-trial.integration.test.ts
   '20261229000830_billing_inicio_da_conferencia.sql', // billing-movements-trial.integration.test.ts
+  '20261229000900_seg_eliminacao_texto_da_equipe.sql', // SEG-13: seg13-texto-da-equipe-guarda.integration.test.ts
+  '20261229000910_seg_registro_de_acessos.sql', // PEND-345: seg13-senha-e-vinculo-da-copia.integration.test.ts
+  '20261229000920_seg_preco_de_origem_do_contrato.sql', // SEG-13: recurring-contracts.integration.test.ts
+  '20261229000930_seg_dia_do_aparelho_a_conferir.sql', // SEG-13: seg13-alcada-da-venda-sem-internet.integration.test.ts
+  '20261229000940_seg_chave_de_api_espera_o_dono.sql', // SEG-13: account-access-ownership.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

@@ -110,6 +110,13 @@ export function fakeOfflineSync(options: {
       offline.set(id, { ...row, approval: { ...row.approval, state: input.state, reason: input.reason, decidedAt: NOW, decidedBy: input.actorId } });
       return true;
     },
+    holdUnusualDay: async (_tx, _scope, deviceId, since) => {
+      const day = [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since);
+      if (!day.some((row) => row.conflicts.some((item) => item.kind === 'fora_do_normal' && item.reasons.some((reason) => reason === 'soma_do_dia' || reason === 'muitas_vendas')))) return [];
+      const held = day.filter((row) => row.saleId !== null && row.approval === null && row.payload.vendidaPeloDono !== true);
+      for (const row of held) offline.set(row.id, { ...row, approval: { state: 'pendente', diffCents: 0, decidedAt: null, decidedBy: null, reason: null } });
+      return held.map((row) => row.id);
+    },
     listOfflineSales: async (_tx, _scope, query) => [...offline.values()]
       .filter((row) => (query.approval ? row.approval?.state === query.approval : true) && (query.unusualSince ? row.receivedAt >= query.unusualSince && row.conflicts.some((item) => item.kind === 'fora_do_normal') : true) && (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId)
         && (!query.cursor || row.receivedAt < query.cursor.receivedAt || (row.receivedAt === query.cursor.receivedAt && row.id < query.cursor.id)))

@@ -82,6 +82,11 @@ export interface RecurringContractItem {
   unitPriceCents: number;
   /** Desconto da linha em centavos (0 quando não há). */
   discountCents: number;
+  /**
+   * Preço de origem: o de tabela quando a linha entrou, ou o último que quem aprova descontos aceitou. É contra ele que o limite de desconto
+   * mede a soma de todas as mudanças. Só o servidor grava; ausente em linha antiga (vale o preço que ela tinha).
+   */
+  originUnitCents?: number;
 }
 
 export type ContractItemInput = Omit<RecurringContractItem, 'id' | 'discountCents'> & { id?: string; discountCents?: number };

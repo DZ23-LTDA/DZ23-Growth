@@ -7,11 +7,16 @@ import { businessDateOf } from "../../../backend/shared/src/business-date";
 
 import {
   DRAFTS_CLEARED_EVENT,
+  DRAFTS_FLUSH_EVENT,
+  DRAFTS_OPENED_EVENT,
   loadDraft,
+  openDrafts,
   removeDraft,
+  removeUnchangedDraft,
   saveDraft,
   type DraftScope,
 } from "./draft-storage";
+import { fetchDraftKey } from "./draft-key-client";
 
 export const DRAFT_AUTOSAVE_MS = 1000;
 
@@ -187,6 +192,19 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     pendingRef.current = null;
   }, []);
 
+  // SEG-13: a chave vem do servidor. Se o formulário abriu antes dela e ninguém mexeu, ele recarrega com o que havia.
+  const dirtyRef = useRef(isDirty);
+  dirtyRef.current = isDirty;
+  useEffect(() => {
+    if (!canPersist || !scope) return;
+    const onOpened = (event: Event) => {
+      if (matchesScope((event as CustomEvent<DraftScope>).detail, scope) && !dirtyRef.current) setClearTick((tick) => tick + 1);
+    };
+    window.addEventListener(DRAFTS_OPENED_EVENT, onOpened);
+    void openDrafts(scope, fetchDraftKey);
+    return () => window.removeEventListener(DRAFTS_OPENED_EVENT, onOpened);
+  }, [canPersist, scope]);
+
   useEffect(() => {
     if (!canPersist || !scope) {
       pendingRef.current = null;
@@ -194,7 +212,8 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     }
     if (!isDirty || forgottenRef.current?.values === values) {
       pendingRef.current = null;
-      removeDraft(scope, formKey);
+      if (forgottenRef.current?.values === values) removeDraft(scope, formKey);
+      else removeUnchangedDraft(scope, formKey);
       return;
     }
     const payload = { scope, formKey, values, sensitive, saved, day: markedDay };
@@ -207,9 +226,17 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     return () => window.clearTimeout(timer);
   }, [canPersist, scope, formKey, values, isDirty, sensitive, saved, markedDay]);
 
-  useEffect(() => () => {
-    const pending = pendingRef.current;
-    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved, pending.day);
+  useEffect(() => {
+    const flush = () => {
+      const pending = pendingRef.current;
+      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved, pending.day);
+    };
+    // A sessão que o servidor encerrou grava o que falta antes de a tela perder a empresa e a pessoa.
+    window.addEventListener(DRAFTS_FLUSH_EVENT, flush);
+    return () => {
+      window.removeEventListener(DRAFTS_FLUSH_EVENT, flush);
+      flush();
+    };
   }, []);
 
   // `clearDrafts()` (troca de empresa, logout) zera os formulários abertos do escopo apagado.

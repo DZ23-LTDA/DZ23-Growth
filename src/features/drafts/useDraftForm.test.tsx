@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
 import type { Tenant } from "@/types/tenant";
 
-import { buildDraftKey, clearDrafts, DRAFT_KEY_PREFIX, type DraftScope } from "./draft-storage";
+import { clearDrafts, DRAFT_KEY_PREFIX, loadDraft, type DraftScope } from "./draft-storage";
 import { DraftFormGuard, DraftRestoredNotice } from "./DraftFormGuard";
 import { useDraftForm } from "./useDraftForm";
 
@@ -138,12 +138,12 @@ describe("useDraftForm", () => {
     render(<TenantWrapper current={tenant("a")}><ClienteForm onClose={onClose} /></TenantWrapper>);
     digitar("Nome", "Ana");
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).not.toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
     fireEvent.click(screen.getByRole("button", { name: "Descartar" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Nome")).toHaveValue("");
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
   });
 
   it.each([["salvar", ["Salvar"]], ["descartar", ["Cancelar", "Descartar"]]])("FIX-AUD-W8: %s com a gravação automática vencendo antes de a janela sumir não deixa rascunho", (_caso, cliques) => {
@@ -151,16 +151,16 @@ describe("useDraftForm", () => {
     digitar("Nome", "Ana");
     act(() => { vi.advanceTimersByTime(500); });
     for (const nome of cliques) fireEvent.click(screen.getByRole("button", { name: nome }));
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Novo cliente" }));
     expect(screen.getByLabelText("Nome")).toHaveValue("");
     expect(screen.queryByText("Recuperamos o que você estava preenchendo")).not.toBeInTheDocument();
     // O formulário novo volta a ter rascunho, mesmo digitando igual ao que foi salvo.
     digitar("Nome", "Ana");
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).not.toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).not.toBeNull();
   });
 
   it("FIX-AUD-W8: salvar antes de rodar o efeito da última mudança e desmontar não regrava o rascunho", () => {
@@ -173,7 +173,7 @@ describe("useDraftForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mudar e salvar" }));
     expect(screen.getByText("Fechada")).toBeInTheDocument();
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
   });
 
   it("FIX-AUD-W8: depois de salvar com a tela aberta, uma mudança nova volta a ter rascunho", () => {
@@ -181,10 +181,10 @@ describe("useDraftForm", () => {
     digitar("Nome", "Ana");
     fireEvent.click(screen.getByRole("button", { name: "Salvar" }));
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
     digitar("Nome", "Ana Maria");
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toContain("Ana Maria");
+    expect(loadDraft(scopeA, "clientes:novo")?.values).toMatchObject({ nome: "Ana Maria" });
   });
 
   it("FIX-AUD-W8: limpar os rascunhos (troca de empresa, logout) com a gravação automática vencendo no meio não traz o digitado de volta", () => {
@@ -193,7 +193,7 @@ describe("useDraftForm", () => {
     act(() => { vi.advanceTimersByTime(500); });
     act(() => { clearDrafts({ companyId: "a" }); vi.advanceTimersByTime(600); });
     expect(screen.getByLabelText("Nome")).toHaveValue("");
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
   });
 
   it("salva o rascunho depois de 1 s e ele volta ao remontar, com a faixa de recuperação", () => {
@@ -202,7 +202,7 @@ describe("useDraftForm", () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
     avancarAutosave();
     unmount();
 
@@ -228,7 +228,7 @@ describe("useDraftForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Descartar rascunho recuperado" }));
     expect(screen.getByLabelText("Nome")).toHaveValue("");
     expect(screen.queryByText(/Recuperamos/)).not.toBeInTheDocument();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
   });
 
   it("rascunho por empresa: o rascunho da empresa A nunca aparece na B, nem trocando com a tela aberta", () => {
@@ -240,15 +240,15 @@ describe("useDraftForm", () => {
     expect(screen.getByLabelText("Nome")).toHaveValue("");
     expect(screen.queryByText(/Recuperamos/)).not.toBeInTheDocument();
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeB, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeB, "clientes:novo")).toBeNull();
     unmount();
 
     render(<TenantWrapper current={tenant("b")}><ClienteForm /></TenantWrapper>);
     expect(screen.getByLabelText("Nome")).toHaveValue("");
     expect(screen.queryByText(/Recuperamos/)).not.toBeInTheDocument();
 
-    const chaves = Object.keys(localStorage).filter((chave) => chave.startsWith(DRAFT_KEY_PREFIX));
-    expect(chaves).toEqual([buildDraftKey(scopeA, "clientes:novo")]);
+    expect(loadDraft(scopeA, "clientes:novo")?.values).toMatchObject({ nome: "Cliente da empresa A" });
+    expect(loadDraft(scopeB, "clientes:novo")).toBeNull();
   });
 
   it("depois de clearDrafts da empresa anterior, o formulário aberto volta ao inicial", () => {
@@ -260,7 +260,7 @@ describe("useDraftForm", () => {
     });
     expect(screen.getByLabelText("Nome")).toHaveValue("");
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
   });
 
   it("senha e campos sensíveis do formulário nunca vão para o storage", () => {
@@ -269,7 +269,7 @@ describe("useDraftForm", () => {
     digitar("Senha", "Senha@Forte1");
     digitar("Observação", "nota interna");
     avancarAutosave();
-    const bruto = localStorage.getItem(buildDraftKey(scopeA, "clientes:novo")) ?? "";
+    const bruto = JSON.stringify(loadDraft(scopeA, "clientes:novo"));
     expect(bruto).toContain("Ana");
     expect(bruto).not.toContain("Senha@Forte1");
     expect(bruto).not.toContain("nota interna");
@@ -282,7 +282,7 @@ describe("useDraftForm", () => {
     avancarAutosave();
     fireEvent.click(screen.getByRole("button", { name: "Salvar" }));
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -298,7 +298,7 @@ describe("useDraftForm", () => {
     const { rerender } = render(<TenantWrapper current={tenant("a")}><ClienteForm active={false} /></TenantWrapper>);
     digitar("Nome", "Ana");
     avancarAutosave();
-    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    expect(loadDraft(scopeA, "clientes:novo")).toBeNull();
     rerender(<TenantWrapper current={tenant("a")}><ClienteForm active /></TenantWrapper>);
     expect(screen.getByLabelText("Nome")).toHaveValue("");
   });

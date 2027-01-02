@@ -12934,52 +12934,6 @@
         }
       }
     },
-    "/api/auth/otp/request": {
-      "post": {
-        "summary": "Submit to /api/auth/otp/request",
-        "tags": [
-          "auth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Default Response"
-          },
-          "default": {
-            "description": "Error response normalized by the global API error handler.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auth/otp/verify": {
-      "post": {
-        "summary": "Submit to /api/auth/otp/verify",
-        "tags": [
-          "auth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Default Response"
-          },
-          "default": {
-            "description": "Error response normalized by the global API error handler.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/claims/{token}/preview": {
       "get": {
         "summary": "Read /api/claims/:token/preview",
@@ -13207,6 +13161,52 @@
     "/api/auth/sessions": {
       "get": {
         "summary": "Read /api/auth/sessions",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/draft-key": {
+      "get": {
+        "summary": "Read /api/auth/draft-key",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/own-api-keys": {
+      "get": {
+        "summary": "Read /api/auth/own-api-keys",
         "tags": [
           "auth"
         ],
@@ -57631,7 +57631,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -57899,7 +57900,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -58236,7 +58238,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -58572,7 +58575,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -59018,7 +59022,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -59371,7 +59376,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -59836,7 +59842,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -60301,7 +60308,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -60767,7 +60775,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -61158,7 +61167,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -61456,7 +61466,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -61867,7 +61878,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "CONTRACT_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -224263,7 +224275,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Corpo { terminalId, pendingCount, oldestSoldAt }. Exige caixa: criar. Telemetria (sem trilha): a guarda do fechamento usa.",
+        "description": "Corpo { terminalId, pendingCount, oldestSoldAt }. Exige caixa: criar. Telemetria (sem trilha): a guarda do fechamento usa. Resposta { device, offlineSalesEnabled, serverTime, queueMaxCents, sellUntil? }: até quanto a fila pode somar e até quando o aparelho vende sem internet (nulo = a assinatura não tem fim marcado; já passou = sem assinatura em dia).",
         "parameters": [
           {
             "schema": {

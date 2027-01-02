@@ -8,6 +8,7 @@ import {
   postgresAdjustmentLocks,
 } from '../recurring-contracts/adjustment.service.js';
 import { contractNotFound, postgresContractsStore } from '../recurring-contracts/contracts.service.js';
+import { canApproveSales } from '../sales/sales-access.js';
 import { contractsAccessFirst, decideContractRecord } from '../routes/recurring-contracts/contracts.handlers.js';
 import { VERSION } from '../routes/recurring-contracts/contracts.schemas.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
@@ -66,7 +67,7 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'CONTRACT_VERSION_REQUIRED'], 'Pedido inválido: campo fora do formato, ou percentual sem as versões lidas (details.fields)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED'],
   'O perfil de acesso não permite a ação em contratos (ou só nos contratos próprios)');
 const E404 = errorEnvelope(404, ['CONTRACT_NOT_FOUND', 'CONTRACT_ADJUSTMENT_NOT_FOUND'], 'Contrato ou reajuste não encontrado (ou de outro dono para "só os seus")');
 const E409 = errorEnvelope(409, ['CONTRACT_ADJUSTMENT_NOT_PENDING', 'CONTRACT_CHANGED'], 'O reajuste já foi decidido (aplicado, recusado ou adiado), ou o contrato ou o reajuste mudou desde a versão lida (details traz o estado atual)');
@@ -150,6 +151,7 @@ async function contractsContext(request: FastifyRequest, sink: AuditSink | undef
   return {
     scope,
     actorId,
+    canApproveDiscount: canApproveSales(actorId, access),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);

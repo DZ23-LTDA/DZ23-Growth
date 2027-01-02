@@ -105,13 +105,12 @@ Credential repository selection:
 
 ## Account Flow Persistence
 
-Account flows for registration, password reset, OTP and claims are now backed by repository contracts and technical persistence.
+Account flows for registration, password reset and claims are now backed by repository contracts and technical persistence.
 
 Components:
 
 - `AccountFlowService`
 - `PasswordResetTokenRepository`
-- `OtpChallengeRepository`
 - `ClaimTokenRepository`
 - `InMemoryAccountFlowRepository`
 - `DrizzleAccountFlowRepository`
@@ -122,13 +121,12 @@ Components:
 Technical tables:
 
 - `auth_password_reset_tokens`
-- `auth_otp_challenges`
+- `auth_otp_challenges` (sem uso desde 01/01/2027: nenhuma rota cria nem confere código por e-mail; a tabela sai numa versão seguinte)
 - `auth_claim_tokens`
 
 Security rules:
 
 - reset tokens are stored only as SHA-256 hashes
-- OTP codes are stored only as SHA-256 hashes
 - claim tokens are stored only as SHA-256 hashes
 - TTL is mandatory for every flow token
 - attempts and max attempts are tracked structurally
@@ -151,7 +149,7 @@ app.accountFlows
 
 `/api/ready` includes `accountFlows.status`, `accountFlows.repository`, `accountFlows.databaseStatus` and optional `accountFlows.error`.
 
-Responses and errors must never include raw password, reset token, OTP code, claim token, token hash, OTP hash or credential hash.
+Responses and errors must never include raw password, reset token, claim token, token hash or credential hash.
 
 ## Initial Platform Owner Command
 

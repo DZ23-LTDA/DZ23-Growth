@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { InMemoryAccountFlowRepository } from './in-memory-account-flow.repository.js';
 import { authPasswordResetRequestOutbox } from './password-reset-outbox.schema.js';
@@ -17,14 +17,11 @@ import type {
 import type {
   AccountFlowRepository,
   ClaimToken,
-  OtpChallenge,
   PasswordResetToken,
   TeamInvitation,
 } from './account-flow.types.js';
 import type {
   ClaimAcceptInput,
-  OtpRequestInput,
-  OtpVerifyInput,
   PasswordResetConfirmInput,
   PasswordResetRequestInput,
   RegisterAccountInput,
@@ -47,11 +44,9 @@ export class AccountFlowService {
   private resolvedRepository?: AccountFlowRepository;
   private readonly registeredEmails = new Set<string>();
   private readonly resetTtlMs = 30 * 60 * 1000;
-  private readonly otpTtlMs = 10 * 60 * 1000;
   private readonly claimTtlMs = 7 * 24 * 60 * 60 * 1000;
   private readonly teamInvitationTtlMs = 7 * 24 * 60 * 60 * 1000;
   private readonly maxResetAttempts = 5;
-  private readonly maxOtpAttempts = 5;
 
   constructor(private readonly source: AccountFlowRepository | AccountFlowRepositoryFactory = new InMemoryAccountFlowRepository()) {}
 
@@ -220,60 +215,6 @@ export class AccountFlowService {
     }
   }
 
-  async requestOtp(input: OtpRequestInput, services: AccountFlowServices) {
-    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
-    await (await this.repository()).createOtpChallenge({
-      emailHash: hashSecret(input.email),
-      purpose: input.purpose,
-      otpHash: hashSecret(code),
-      expiresAt: new Date(Date.now() + this.otpTtlMs),
-      maxAttempts: this.maxOtpAttempts,
-    });
-    await services.attempts.recordAttempt({
-      email: input.email,
-      status: 'success',
-      reason: 'LOGIN_REQUESTED',
-      passwordProvided: false,
-    });
-
-    return {
-      accepted: true as const,
-      ttlSeconds: this.otpTtlMs / 1000,
-      delivery: 'out_of_band',
-    };
-  }
-
-  async verifyOtp(input: OtpVerifyInput) {
-    const repository = await this.repository();
-    const record = await repository.getLatestOtpChallenge({
-      emailHash: hashSecret(input.email),
-      purpose: input.purpose,
-    });
-    if (!isUsableOtp(record)) {
-      return { ok: false as const, code: 'AUTH_OTP_INVALID', message: 'OTP invalido ou expirado.' };
-    }
-
-    const attempted = await repository.incrementOtpAttempts(record.id);
-    if (!attempted || attempted.attempts > attempted.maxAttempts) {
-      return { ok: false as const, code: 'AUTH_OTP_RATE_LIMITED', message: 'Muitas tentativas.' };
-    }
-
-    if (attempted.otpHash !== hashSecret(input.code)) {
-      return { ok: false as const, code: 'AUTH_OTP_INVALID', message: 'OTP invalido ou expirado.' };
-    }
-
-    const consumed = await repository.consumeOtpChallenge(record.id);
-    if (!consumed) {
-      return { ok: false as const, code: 'AUTH_OTP_INVALID', message: 'OTP invalido ou expirado.' };
-    }
-
-    return {
-      ok: true as const,
-      verified: true,
-      purpose: input.purpose,
-    };
-  }
-
   async previewClaim(token: string) {
     const record = await (await this.repository()).getClaimTokenByHash(hashSecret(token));
     if (!isUsableClaim(record)) {
@@ -370,25 +311,6 @@ export class AccountFlowService {
       tokenHash: hashSecret(input.token),
       expiresAt: input.expiresAt ?? new Date(Date.now() + this.resetTtlMs),
       maxAttempts: this.maxResetAttempts,
-    });
-  }
-
-  async seedOtpForTest(input: OtpVerifyInput): Promise<void> {
-    const repository = await this.repository();
-    const emailHash = hashSecret(input.email);
-    const current = await repository.getLatestOtpChallenge({
-      emailHash,
-      purpose: input.purpose,
-    });
-    if (current?.status === 'pending') {
-      await repository.revokeOtpChallenge(current.id);
-    }
-    await repository.createOtpChallenge({
-      emailHash,
-      purpose: input.purpose,
-      otpHash: hashSecret(input.code),
-      expiresAt: new Date(Date.now() + this.otpTtlMs),
-      maxAttempts: this.maxOtpAttempts,
     });
   }
 
@@ -496,16 +418,6 @@ function invalidResetToken() {
 }
 
 function isUsableToken(record: PasswordResetToken | undefined): record is PasswordResetToken {
-  return Boolean(
-    record &&
-      record.status === 'pending' &&
-      !record.consumedAt &&
-      !record.revokedAt &&
-      new Date(record.expiresAt).getTime() > Date.now(),
-  );
-}
-
-function isUsableOtp(record: OtpChallenge | undefined): record is OtpChallenge {
   return Boolean(
     record &&
       record.status === 'pending' &&

@@ -114,6 +114,7 @@ export function prepareContractItems(items: readonly ContractItemInput[]): Recur
     quantity: normalizeQuantity(item.quantity),
     unitPriceCents: item.unitPriceCents,
     discountCents: item.discountCents ?? 0,
+    originUnitCents: item.originUnitCents,
   }));
 }
 
@@ -393,6 +394,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
       quantity: item.quantity,
       unitPrice: centsToDecimal(item.unitPriceCents),
       discountAmount: centsToDecimal(item.discountCents),
+      originUnitPrice: item.originUnitCents === undefined ? null : centsToDecimal(item.originUnitCents),
       createdBy: actorId,
       updatedBy: actorId,
     }))));
@@ -565,6 +567,7 @@ function itemFromRow(row: SalesContractItemRow): RecurringContractItem {
     quantity: normalizeQuantity(row.quantity),
     unitPriceCents: toCents(row.unitPrice),
     discountCents: toCents(row.discountAmount),
+    originUnitCents: row.originUnitPrice === null ? undefined : toCents(row.originUnitPrice),
   });
 }
 

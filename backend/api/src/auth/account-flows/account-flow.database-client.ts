@@ -4,7 +4,6 @@ import { and, eq, gt, lt, ne, sql } from 'drizzle-orm';
 
 import {
   authClaimTokens,
-  authOtpChallenges,
   authPasswordResetTokens,
   authTeamInvitations,
 } from './account-flow.schema.js';
@@ -13,20 +12,17 @@ import type { DatabaseService } from '../../database/index.js';
 import type { DatabaseClient, DatabaseTransaction } from '../../database/connection/client.js';
 import type {
   AuthClaimTokenRow,
-  AuthOtpChallengeRow,
   AuthPasswordResetTokenRow,
   AuthTeamInvitationRow,
 } from './account-flow.schema.js';
 import type {
   AccountFlowPersistenceClient,
   ClaimTokenPersistenceRow,
-  OtpChallengePersistenceRow,
   PasswordResetTokenPersistenceRow,
   TeamInvitationPersistenceRow,
 } from './account-flow.persistence.js';
 import type {
   CreateClaimTokenInput,
-  CreateOtpChallengeInput,
   CreatePasswordResetTokenInput,
   CreateTeamInvitationInput,
 } from './account-flow.types.js';
@@ -192,98 +188,6 @@ export class DrizzleAccountFlowPersistenceClient implements AccountFlowPersisten
 
       return rows[0] ? passwordResetFromRow(rows[0] as AuthPasswordResetTokenRow) : undefined;
     });
-  }
-
-  async createOtpChallenge(input: CreateOtpChallengeInput): Promise<OtpChallengePersistenceRow> {
-    const now = new Date();
-    const rows = await this.client()
-      .insert(authOtpChallenges)
-      .values({
-        id: randomUUID(),
-        emailHash: input.emailHash,
-        purpose: input.purpose,
-        otpHash: input.otpHash,
-        status: 'pending',
-        attempts: 0,
-        maxAttempts: input.maxAttempts,
-        expiresAt: input.expiresAt,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning()
-      .execute();
-
-    return otpFromRow(expectRow<AuthOtpChallengeRow>(rows));
-  }
-
-  async findLatestOtpChallenge(input: { emailHash: string; purpose: string }): Promise<OtpChallengePersistenceRow | undefined> {
-    const rows = await this.client()
-      .select()
-      .from(authOtpChallenges)
-      .where(and(
-        eq(authOtpChallenges.emailHash, input.emailHash),
-        eq(authOtpChallenges.purpose, input.purpose),
-      ))
-      .execute();
-    const latest = (rows as AuthOtpChallengeRow[])
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
-
-    return latest ? otpFromRow(latest) : undefined;
-  }
-
-  async incrementOtpAttempts(challengeId: string): Promise<OtpChallengePersistenceRow | undefined> {
-    const now = new Date();
-
-    const rows = await this.client()
-      .update(authOtpChallenges)
-      .set({
-        attempts: sql`${authOtpChallenges.attempts} + 1`,
-        updatedAt: now,
-      })
-      .where(and(
-        eq(authOtpChallenges.id, challengeId),
-        eq(authOtpChallenges.status, 'pending'),
-        gt(authOtpChallenges.expiresAt, now),
-        lt(authOtpChallenges.attempts, authOtpChallenges.maxAttempts),
-      ))
-      .returning()
-      .execute();
-
-    return rows[0] ? otpFromRow(rows[0] as AuthOtpChallengeRow) : undefined;
-  }
-
-  async consumeOtpChallenge(challengeId: string, consumedAt: Date): Promise<OtpChallengePersistenceRow | undefined> {
-    const rows = await this.client()
-      .update(authOtpChallenges)
-      .set({
-        status: 'consumed',
-        consumedAt,
-        updatedAt: consumedAt,
-      })
-      .where(and(
-        eq(authOtpChallenges.id, challengeId),
-        eq(authOtpChallenges.status, 'pending'),
-        gt(authOtpChallenges.expiresAt, consumedAt),
-      ))
-      .returning()
-      .execute();
-
-    return rows[0] ? otpFromRow(rows[0] as AuthOtpChallengeRow) : undefined;
-  }
-
-  async revokeOtpChallenge(challengeId: string, revokedAt: Date): Promise<OtpChallengePersistenceRow | undefined> {
-    const rows = await this.client()
-      .update(authOtpChallenges)
-      .set({
-        status: 'revoked',
-        revokedAt,
-        updatedAt: revokedAt,
-      })
-      .where(eq(authOtpChallenges.id, challengeId))
-      .returning()
-      .execute();
-
-    return rows[0] ? otpFromRow(rows[0] as AuthOtpChallengeRow) : undefined;
   }
 
   async createClaimToken(input: CreateClaimTokenInput): Promise<ClaimTokenPersistenceRow> {
@@ -505,23 +409,6 @@ function passwordResetFromRow(row: AuthPasswordResetTokenRow): PasswordResetToke
     id: row.id,
     userId: row.userId,
     tokenHash: row.tokenHash,
-    status: row.status,
-    attempts: row.attempts,
-    maxAttempts: row.maxAttempts,
-    expiresAt: row.expiresAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    consumedAt: row.consumedAt,
-    revokedAt: row.revokedAt,
-  };
-}
-
-function otpFromRow(row: AuthOtpChallengeRow): OtpChallengePersistenceRow {
-  return {
-    id: row.id,
-    emailHash: row.emailHash,
-    purpose: row.purpose,
-    otpHash: row.otpHash,
     status: row.status,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,

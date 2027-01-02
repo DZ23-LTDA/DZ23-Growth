@@ -2,10 +2,8 @@ import type {
   AccountFlowRepository,
   ClaimToken,
   CreateClaimTokenInput,
-  CreateOtpChallengeInput,
   CreatePasswordResetTokenInput,
   CreateTeamInvitationInput,
-  OtpChallenge,
   PasswordResetToken,
   TeamInvitation,
 } from './account-flow.types.js';
@@ -14,21 +12,6 @@ export type PasswordResetTokenPersistenceRow = {
   id: string;
   userId: string;
   tokenHash: string;
-  status: string;
-  attempts: number;
-  maxAttempts: number;
-  expiresAt: Date;
-  createdAt: Date;
-  updatedAt: Date;
-  consumedAt?: Date | null;
-  revokedAt?: Date | null;
-};
-
-export type OtpChallengePersistenceRow = {
-  id: string;
-  emailHash: string;
-  purpose: string;
-  otpHash: string;
   status: string;
   attempts: number;
   maxAttempts: number;
@@ -78,11 +61,6 @@ export interface AccountFlowPersistenceClient {
   incrementPasswordResetAttempts(tokenHash: string): Promise<PasswordResetTokenPersistenceRow | undefined>;
   consumePasswordResetToken(tokenHash: string, consumedAt: Date): Promise<PasswordResetTokenPersistenceRow | undefined>;
   revokePasswordResetToken(tokenHash: string, revokedAt: Date): Promise<PasswordResetTokenPersistenceRow | undefined>;
-  createOtpChallenge(input: CreateOtpChallengeInput): Promise<OtpChallengePersistenceRow>;
-  findLatestOtpChallenge(input: { emailHash: string; purpose: string }): Promise<OtpChallengePersistenceRow | undefined>;
-  incrementOtpAttempts(challengeId: string): Promise<OtpChallengePersistenceRow | undefined>;
-  consumeOtpChallenge(challengeId: string, consumedAt: Date): Promise<OtpChallengePersistenceRow | undefined>;
-  revokeOtpChallenge(challengeId: string, revokedAt: Date): Promise<OtpChallengePersistenceRow | undefined>;
   createClaimToken(input: CreateClaimTokenInput): Promise<ClaimTokenPersistenceRow>;
   findClaimTokenByHash(tokenHash: string): Promise<ClaimTokenPersistenceRow | undefined>;
   acceptClaimToken(tokenHash: string, acceptedByEmailHash: string, acceptedAt: Date): Promise<ClaimTokenPersistenceRow | undefined>;
@@ -173,54 +151,6 @@ export class DrizzleAccountFlowRepository implements AccountFlowRepository {
     }
   }
 
-  async createOtpChallenge(input: CreateOtpChallengeInput): Promise<OtpChallenge> {
-    try {
-      return toOtpChallenge(await this.client.createOtpChallenge(input));
-    } catch (error) {
-      throw normalizeAccountFlowError(error);
-    }
-  }
-
-  async getLatestOtpChallenge(input: { emailHash: string; purpose: string }): Promise<OtpChallenge | undefined> {
-    try {
-      const row = await this.client.findLatestOtpChallenge(input);
-
-      return row ? toOtpChallenge(row) : undefined;
-    } catch (error) {
-      throw normalizeAccountFlowError(error);
-    }
-  }
-
-  async incrementOtpAttempts(challengeId: string): Promise<OtpChallenge | undefined> {
-    try {
-      const row = await this.client.incrementOtpAttempts(challengeId);
-
-      return row ? toOtpChallenge(row) : undefined;
-    } catch (error) {
-      throw normalizeAccountFlowError(error);
-    }
-  }
-
-  async consumeOtpChallenge(challengeId: string, consumedAt = new Date()): Promise<OtpChallenge | undefined> {
-    try {
-      const row = await this.client.consumeOtpChallenge(challengeId, consumedAt);
-
-      return row ? toOtpChallenge(row) : undefined;
-    } catch (error) {
-      throw normalizeAccountFlowError(error);
-    }
-  }
-
-  async revokeOtpChallenge(challengeId: string, revokedAt = new Date()): Promise<OtpChallenge | undefined> {
-    try {
-      const row = await this.client.revokeOtpChallenge(challengeId, revokedAt);
-
-      return row ? toOtpChallenge(row) : undefined;
-    } catch (error) {
-      throw normalizeAccountFlowError(error);
-    }
-  }
-
   async createClaimToken(input: CreateClaimTokenInput): Promise<ClaimToken> {
     try {
       return toClaimToken(await this.client.createClaimToken(input));
@@ -303,23 +233,6 @@ function toPasswordResetToken(row: PasswordResetTokenPersistenceRow): PasswordRe
     id: row.id,
     userId: row.userId,
     tokenHash: row.tokenHash,
-    status: normalizeAccountFlowStatus(row.status),
-    attempts: row.attempts,
-    maxAttempts: row.maxAttempts,
-    expiresAt: row.expiresAt.toISOString(),
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    ...(row.consumedAt ? { consumedAt: row.consumedAt.toISOString() } : {}),
-    ...(row.revokedAt ? { revokedAt: row.revokedAt.toISOString() } : {}),
-  };
-}
-
-function toOtpChallenge(row: OtpChallengePersistenceRow): OtpChallenge {
-  return {
-    id: row.id,
-    emailHash: row.emailHash,
-    purpose: row.purpose,
-    otpHash: row.otpHash,
     status: normalizeAccountFlowStatus(row.status),
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,

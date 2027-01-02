@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OAuthOperationsPanel } from "@/components/integrations/OAuthOperationsPanel";
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
-import { buildDraftKey } from "@/features/drafts/draft-storage";
+import { loadDraft } from "@/features/drafts/draft-storage";
 import * as operations from "@/services/oauth-operations.service";
 import type { Tenant } from "@/types/tenant";
 
@@ -30,7 +30,7 @@ function ComEmpresa({ children }: { children: ReactNode }) {
   return <TenantContext.Provider value={value}>{children}</TenantContext.Provider>;
 }
 
-const chave = buildDraftKey({ tenantId: "ws-a", companyId: "a", userId: "usuario-1" }, "agenda:google:novo-compromisso");
+const chave = () => JSON.stringify(loadDraft({ tenantId: "ws-a", companyId: "a", userId: "usuario-1" }, "agenda:google:novo-compromisso"));
 
 describe("OAuthOperationsPanel — rascunho do compromisso (F1-H1)", () => {
   beforeEach(() => {
@@ -48,7 +48,7 @@ describe("OAuthOperationsPanel — rascunho do compromisso (F1-H1)", () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(localStorage.getItem(chave)).toContain("Reunião com contador");
+    expect(chave()).toContain("Reunião com contador");
     primeiro.unmount();
 
     render(<ComEmpresa><OAuthOperationsPanel providerId="google_workspace" connected /></ComEmpresa>);
@@ -64,6 +64,6 @@ describe("OAuthOperationsPanel — rascunho do compromisso (F1-H1)", () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(localStorage.getItem(chave)).toBeNull();
+    expect(chave()).toBe("null");
   });
 });

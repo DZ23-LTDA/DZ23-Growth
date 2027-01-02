@@ -13,6 +13,7 @@ import { workspaceRecordResources } from '../api/src/workspace-records/workspace
 import { PRIVACY_JOBS } from '../api/src/scheduler/privacy-jobs.js';
 
 import type { PrivacyPurgeCounts, PrivacyPurgeMode, PrivacyPurgeRuntime } from '../api/src/privacy/retention/retention-purge.job.js';
+import type { DeletedRecordsBatch } from '../api/src/privacy/retention/deleted-records.js';
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { FinanceJobContext } from '../api/src/scheduler/finance-worker.runtime.js';
 
@@ -35,7 +36,7 @@ function counts(mode: PrivacyPurgeMode, eliminated: number, remaining: number, f
   };
 }
 
-function fakeRuntime(script: PrivacyPurgeCounts[]) {
+function fakeRuntime(script: PrivacyPurgeCounts[], texts: DeletedRecordsBatch[] = []) {
   const calls: Array<{ mode: PrivacyPurgeMode; limit: number }> = [];
   const audits: Array<Omit<AuditEvent, 'scope'>> = [];
   const runtime: PrivacyPurgeRuntime<string> = {
@@ -47,10 +48,24 @@ function fakeRuntime(script: PrivacyPurgeCounts[]) {
       return next;
     },
     purgeDeletedRecords: async () => ({ runId: 'run-d', expired: 0, held: 0, eliminated: 0, remaining: 0 }),
+    purgeTeamChatTexts: async () => texts.shift() ?? { runId: 'run-t', expired: 0, held: 0, eliminated: 0, remaining: 0 },
     audit: async (_scope, event) => { audits.push(event); },
   };
   return { runtime, calls, audits };
 }
+
+describe('texto antigo de conversa da equipe', () => {
+  it('sai em lotes, com um evento de trilha por lote, e o relatório soma o que saiu', async () => {
+    const lot = (eliminated: number, remaining: number): DeletedRecordsBatch => ({ runId: 'run-t', expired: eliminated + remaining, held: 1, eliminated, remaining });
+    const { runtime, audits } = fakeRuntime([counts('real', 0, 0)], [lot(2, 1), lot(1, 0)]);
+    const report = await runPrivacyPurge(runtime, scope, 'real', async () => undefined, { limit: 2 });
+    expect(report.teamChatTexts).toEqual({ expired: 0, held: 1, eliminated: 3 });
+    expect(audits.map((event) => event.summary)).toEqual([
+      'Eliminação definitiva: 2 texto(s) antigo(s) de conversa da equipe que passaram do prazo de guarda; 1 para o próximo lote.',
+      'Eliminação definitiva: 1 texto(s) antigo(s) de conversa da equipe que passaram do prazo de guarda; 0 para o próximo lote.',
+    ]);
+  });
+});
 
 describe('F3-EXPURGO: modo', () => {
   it('padrão é simular; só "real" (exato) COM a ratificação da matriz liga a eliminação (F3-FIX9 item 14)', () => {
@@ -134,8 +149,8 @@ describe('F3-EXPURGO: rodada por empresa', () => {
     let checkpoints = 0;
     const report = await runPrivacyPurge(runtime, scope, 'real', async () => { checkpoints += 1; }, { limit: 2 });
     expect(calls).toEqual([{ mode: 'real', limit: 2 }, { mode: 'real', limit: 2 }]);
-    // Dois lotes da guarda e a conferência dos excluídos no dia a dia.
-    expect(checkpoints).toBe(3);
+    // Dois lotes da guarda e as conferências dos excluídos no dia a dia e dos textos antigos da equipe.
+    expect(checkpoints).toBe(4);
     expect(report).toMatchObject({ mode: 'real', batches: 2, eliminated: 4 });
     expect(audits).toHaveLength(2);
     expect(audits[0]).toMatchObject({ action: 'privacy.retention.purge', resource: 'privacy_requests', actorKind: 'system' });

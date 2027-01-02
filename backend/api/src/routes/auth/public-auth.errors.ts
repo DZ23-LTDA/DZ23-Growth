@@ -9,8 +9,6 @@ export type PublicAuthErrorCode =
   | 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED'
   | 'AUTH_SECOND_FACTOR_REQUEST_ANSWERED'
   | 'AUTH_SECOND_FACTOR_REQUEST_OWN'
-  | 'AUTH_OTP_INVALID'
-  | 'AUTH_OTP_RATE_LIMITED'
   | 'CLAIM_TOKEN_INVALID'
   | 'CLAIM_TOKEN_ALREADY_ACCEPTED'
   | 'TEAM_INVITATION_INVALID'
@@ -120,7 +118,6 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
     code === 'LOGIN_INVALID_INPUT' ||
     code === 'AUTH_RESET_TOKEN_INVALID' ||
     code === 'AUTH_SECOND_FACTOR_REQUEST_INVALID' ||
-    code === 'AUTH_OTP_INVALID' ||
     code === 'TEAM_INVITATION_PASSWORD_REQUIRED' ||
     code === 'PASSWORD_EMPTY' ||
     code === 'PASSWORD_TOO_SHORT' ||
@@ -178,7 +175,7 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   if (code === 'TOTP_ALREADY_ENABLED' || code === 'TOTP_NOT_ENABLED' || code === 'TOTP_SETUP_REQUIRED') return 409;
   if (code === 'TOTP_UNAVAILABLE') return 503;
 
-  if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_OTP_RATE_LIMITED' || code === 'AUTH_SECOND_FACTOR_REQUEST_RECENT') {
+  if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_SECOND_FACTOR_REQUEST_RECENT') {
     return 429;
   }
 

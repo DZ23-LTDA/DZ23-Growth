@@ -27,12 +27,12 @@ describe('F3-B3: serviço de lançamentos em memória', () => {
   const setup = new InMemoryFinanceSetupRepository({ now });
   const ledger = new InMemoryFinanceLedgerRepository({ setup, now });
   const parties = new InMemoryFinancePartyReader();
-  const events: Array<{ scope: FinanceScope; action: string; tx: unknown }> = [];
+  const events: Array<{ scope: FinanceScope; action: string; tx: unknown; after?: unknown }> = [];
   const tenant = randomUUID();
   const service = new FinanceLedgerService(inMemoryFinanceLedgerDeps({
     ledger, setup, parties, now,
     audit: async (event: AuditEvent, tx) => {
-      events.push({ scope: event.scope as FinanceScope, action: event.action, tx });
+      events.push({ scope: event.scope as FinanceScope, action: event.action, tx, after: event.after });
     },
   }));
   const harness: FinanceLedgerServiceHarness = {
@@ -60,6 +60,20 @@ describe('F3-B3: serviço de lançamentos em memória', () => {
     await harness.run(fx.scope, (tx) => service.createDocument(tx, apiActor, fx.scope, receivable(fx)));
     const last = events.at(-1)!;
     expect(last).toMatchObject({ action: 'finance.document.create', tx: 'tx-memoria', scope: fx.scope });
+  });
+
+  it('SEG-13: multa e juros digitados diferentes da conta do servidor ficam na trilha com os dois valores; iguais, só um', async () => {
+    const fx = await serviceFixture(harness);
+    const settle = async (charges: { fineCents?: number; interestCents?: number }) => {
+      const view = await harness.run(fx.scope, (tx) => service.createDocument(tx, apiActor, fx.scope, receivable(fx, { installments: [{ dueDate: '2027-02-10', amountCents: 120_000 }], fineBp: 200, interestMonthlyBp: 100 })));
+      await harness.run(fx.scope, (tx) => service.settle(tx, apiActor, fx.scope, { installmentId: view.installments[0]!.id, paidOn: '2027-03-12', bankAccountId: fx.accountX, method: 'pix', source: 'manual', idempotencyKey: `baixa-${randomUUID()}`, ...charges }));
+      return events.filter((event) => event.action === 'finance.settlement.create').at(-1)!.after as Record<string, number>;
+    };
+    const computed = await settle({});
+    expect(computed.fineCents).toBe(2_400);
+    expect(computed.interestCents).toBeGreaterThan(0);
+    expect(computed).not.toHaveProperty('computedFineCents');
+    expect(await settle({ fineCents: 0, interestCents: 0 })).toMatchObject({ fineCents: 0, interestCents: 0, computedFineCents: 2_400, computedInterestCents: computed.interestCents });
   });
 
   it('pessoa que não é da empresa → FINANCE_REF_NOT_FOUND', async () => {

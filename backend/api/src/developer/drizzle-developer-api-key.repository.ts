@@ -86,6 +86,7 @@ function toInsert(record: DeveloperApiKeyRecord): typeof developerApiKeys.$infer
   return {
     ...record,
     description: record.description ?? null,
+    recoverySuspendedAt: record.recoverySuspendedAt ?? null,
     expiresAt: record.expiresAt ?? null,
     lastUsedAt: record.lastUsedAt ?? null,
   };
@@ -94,6 +95,7 @@ function toInsert(record: DeveloperApiKeyRecord): typeof developerApiKeys.$infer
 function toUpdate(patch: Partial<DeveloperApiKeyRecord>): Partial<typeof developerApiKeys.$inferInsert> {
   const result: Partial<typeof developerApiKeys.$inferInsert> = { ...patch };
   if ('description' in patch) result.description = patch.description ?? null;
+  if ('recoverySuspendedAt' in patch) result.recoverySuspendedAt = patch.recoverySuspendedAt ?? null;
   if ('expiresAt' in patch) result.expiresAt = patch.expiresAt ?? null;
   if ('lastUsedAt' in patch) result.lastUsedAt = patch.lastUsedAt ?? null;
   return result;
@@ -129,6 +131,7 @@ function fromRow(row: typeof developerApiKeys.$inferSelect): DeveloperApiKeyReco
     permissions: Array.isArray(row.permissions) ? row.permissions as DeveloperApiKeyRecord['permissions'] : [],
     ipAllowlist: Array.isArray(row.ipAllowlist) ? row.ipAllowlist as string[] : [],
     active: row.active,
+    ...(row.recoverySuspendedAt ? { recoverySuspendedAt: row.recoverySuspendedAt } : {}),
     ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
     ...(row.lastUsedAt ? { lastUsedAt: row.lastUsedAt } : {}),
     createdBy: row.createdBy,

@@ -34,7 +34,7 @@ process.env.E2E_F5 = "1";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /f5-(compra-recebimento-xml-pagar|venda-pdv-estoque-financeiro-fiscal|pdv-offline-sem-duplicar|os-agenda-cobranca-nota|estoque-lote-inventario-custo|acesso)\.spec\.ts$/u,
+  testMatch: /f5-(compra-recebimento-xml-pagar|venda-pdv-estoque-financeiro-fiscal|pdv-offline-sem-duplicar|os-agenda-cobranca-nota|estoque-lote-inventario-custo|acesso|sessao-encerrada)\.spec\.ts$/u,
   timeout: 900_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

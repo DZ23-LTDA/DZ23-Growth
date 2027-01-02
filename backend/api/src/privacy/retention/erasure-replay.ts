@@ -9,6 +9,7 @@ import { withCopies } from '../subject-requests/party-conversations.finder.js';
 import { drizzlePrivacySubjectsStore } from '../subject-requests/subject-requests.repository.js';
 import { ANONYMIZING_REQUEST_TYPES, privacyErrors } from '../subject-requests/subject-requests.types.js';
 import { ErasureLogError, appendErasureLog, erasureKey, readErasureLog } from './erasure-log.js';
+import { endRestoredEntry, restoredEntries, retireEveryPassword, suspendRestoredAccess } from './restored-access.js';
 
 import type { Client } from 'pg';
 import type { ConfigService } from '../../config/config.service.js';
@@ -16,7 +17,7 @@ import type { DatabaseService } from '../../database/index.js';
 import type { PrivacyEraseJobs } from '../subject-requests/erase-jobs.js';
 import type { LinkedPartyAnonymizer, SubjectScope } from '../subject-requests/subject-requests.types.js';
 import type { RecoveryState } from './recovery-state.js';
-import type { Erasure, ErasureKind, ErasureLog, ErasureLogHead } from './erasure-log.js';
+import type { AccessKind, Erasure, ErasureKind, ErasureLog, ErasureLogHead } from './erasure-log.js';
 
 /*
  * SEG-13: leva o registro dos apagamentos (dz23_private.privacy_erasures, migração 20261229000630) para fora do banco e, depois de restaurar uma
@@ -42,7 +43,7 @@ async function leavingNoScope<T>(admin: Client, work: () => Promise<T>): Promise
 }
 
 /** O que ainda está guardado, de uma lista de identificadores ($3) da empresa ($1, $2). */
-const STILL_STORED: Record<ErasureKind, string> = {
+const STILL_STORED: Record<Exclude<ErasureKind, AccessKind>, string> = {
   registro: 'SELECT id::text AS id FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND id = ANY ($3::uuid[]) AND deleted_at IS NULL',
   conversa_registro: `SELECT id::text AS id FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND id = ANY ($3::uuid[]) AND (data -> 'erased') IS DISTINCT FROM 'true'::jsonb`,
   documento: `SELECT id::text AS id FROM public.tenant_documents WHERE tenant_id = $1 AND company_id = $2 AND id = ANY ($3::uuid[]) AND status <> 'deleted'`,
@@ -81,7 +82,7 @@ export const storedErasures = (admin: Client, entries: readonly Erasure[]): Prom
       stored.push(...wanted.filter((entry) => found.has(entry.subjectId)));
     }
   }
-  return stored;
+  return [...stored, ...await restoredEntries(admin, entries)];
 });
 
 type StoredErasure = Erasure & { sequence: string };
@@ -115,16 +116,16 @@ export async function declareRestored(admin: Client): Promise<void> {
   await admin.query("UPDATE dz23_private.privacy_erasure_origin SET recovery = 'restaurado', home = NULL, replay_log_hash = NULL");
 }
 
-/** O fim da recuperação, só para o registro que foi refeito por último. */
-export async function releaseDatabase(admin: Client, { hash }: Pick<ErasureLogHead, 'hash'>): Promise<boolean> {
-  return (await admin.query("UPDATE dz23_private.privacy_erasure_origin SET recovery = 'liberado' WHERE replay_log_hash = $1 AND home = dz23_private.privacy_database_home()", [hash])).rowCount === 1;
+/** O fim da recuperação, só para o registro que foi refeito por último. Daqui em diante o banco anota desde quando o registro anota. */
+export async function releaseDatabase(admin: Client, { hash, accessSince }: Pick<ErasureLogHead, 'hash' | 'accessSince'>): Promise<boolean> {
+  return (await admin.query("UPDATE dz23_private.privacy_erasure_origin SET recovery = 'liberado', access_since = COALESCE($2::timestamptz, access_since) WHERE replay_log_hash = $1 AND home = dz23_private.privacy_database_home()", [hash, accessSince ?? null])).rowCount === 1;
 }
 
 /** A identidade deste sistema e, com uma reaplicação começada aqui e ainda não exportada, o resumo do registro dela; o que veio na cópia não conta. */
-async function databaseOrigin(admin: Client): Promise<{ origin: string; replayHash: string | null }> {
-  const { rows } = await admin.query<{ origin: string; replayHash: string | null }>('SELECT origin, replay_log_hash AS "replayHash" FROM dz23_private.privacy_erasure_origin');
+async function databaseOrigin(admin: Client): Promise<{ origin: string; replayHash: string | null; accessSince: string }> {
+  const { rows } = await admin.query<{ origin: string; replayHash: string | null; accessSince: Date }>('SELECT origin, replay_log_hash AS "replayHash", access_since AS "accessSince" FROM dz23_private.privacy_erasure_origin');
   if (!rows[0]) throw new Error('PRIVACY_ERASURE_ORIGIN_MISSING');
-  return { origin: rows[0].origin, replayHash: await recoveryState(admin) === 'restaurado' ? null : rows[0].replayHash };
+  return { origin: rows[0].origin, replayHash: await recoveryState(admin) === 'restaurado' ? null : rows[0].replayHash, accessSince: rows[0].accessSince.toISOString() };
 }
 
 /** A hora do banco: a do servidor que exporta ou restaura pode estar errada. */
@@ -169,6 +170,21 @@ export function uncoveredReason(head: ErasureLogHead, stoppedAt: Date, now: Date
   if (head.closed !== true || head.sequence === undefined) return `O registro não foi encerrado com o sistema parado (${last}).`;
   if (!(Date.parse(head.exportedAt) >= stoppedAt.getTime())) return `O registro foi encerrado antes da parada informada, ${stoppedAt.toISOString()} (${last}).`;
   return null;
+}
+
+/**
+ * PEND-345: a cópia e o registro sabem, juntos, das senhas trocadas e dos vínculos encerrados depois dela? null: sabem. A cópia de antes de o sistema
+ * começar a anotar traz outra hora: a da migração aplicada nela agora.
+ */
+export async function accessGap(admin: Client, { accessSince }: Pick<ErasureLogHead, 'accessSince'>): Promise<string | null> {
+  if (accessSince !== undefined && accessSince === (await databaseOrigin(admin)).accessSince) return null;
+  return 'A cópia, ou o registro, é de antes de o sistema anotar as senhas trocadas e quem saiu de cada empresa: não dá para saber o que mudou nesse intervalo.';
+}
+
+/** Por que nenhuma senha da cópia pode valer, mesmo com a janela conferida por alguém: o registro para longe da parada, ou não cobre a cópia. null: pode. */
+export async function everyPasswordDoubtful(admin: Client, head: ErasureLogHead, stoppedAt: Date, now: Date): Promise<string | null> {
+  return await accessGap(admin, head) ?? futureDate(head, now)
+    ?? (uncoveredReason(head, stoppedAt, now) !== null && minutesBetween(head.exportedAt, stoppedAt) > STALE_MINUTES ? `O registro para em ${head.exportedAt}, mais de ${STALE_MINUTES} minutos antes da parada.` : null);
 }
 
 /**
@@ -229,13 +245,30 @@ export async function addKnownErasures(admin: Client, path: string, log: Erasure
   const added = (await onlyInDatabase(admin, log.entries)).map(forLog);
   const head = log.head ?? { exportedAt: stoppedAt.toISOString(), startedAt: stoppedAt.toISOString(), sequence: 0, closed: undefined };
   await appendErasureLog(path, log, added, {
-    at: new Date(head.exportedAt), origin, sequence: head.sequence === undefined ? undefined : Math.max(head.sequence, await lastSequence(admin)), closed: head.closed === true, startedAt: head.startedAt,
+    at: new Date(head.exportedAt), origin, sequence: head.sequence === undefined ? undefined : Math.max(head.sequence, await lastSequence(admin)), closed: head.closed === true, startedAt: head.startedAt, accessSince: log.head?.accessSince,
   }, key);
   return readErasureLog(path, key);
 }
 
-/** Depois de `logRefusal` aceitar: anota que a reaplicação deste registro começou. */
-export async function beginReplay(admin: Client, { hash, sequence }: ErasureLogHead): Promise<void> {
+/**
+ * Depois de `logRefusal` aceitar: anota que a reaplicação deste registro começou e, junto, suspende o acesso que a cópia trouxe; um não fica sem o
+ * outro. `keepAccess`: quem opera confirmou por escrito que nada voltou de cópia.
+ */
+export async function beginReplay(admin: Client, { hash, sequence }: ErasureLogHead, keepAccess = false, everyPassword = false): Promise<{ suspended: Record<string, number>; passwords: number | null } | null> {
+  await admin.query('BEGIN');
+  try {
+    const suspended = keepAccess ? null : await suspendRestoredAccess(admin);
+    await noteReplay(admin, hash, sequence);
+    const passwords = everyPassword ? await retireEveryPassword(admin) : null;
+    await admin.query('COMMIT');
+    return suspended && { suspended, passwords };
+  } catch (error) {
+    await admin.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+}
+
+async function noteReplay(admin: Client, hash: string, sequence: number | undefined): Promise<void> {
   await admin.query("UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = $1, recovery = 'conferindo', home = dz23_private.privacy_database_home()", [hash]);
   // Daqui em diante a numeração continua de onde o sistema parou, e não de onde a cópia parou.
   if (sequence !== undefined) await admin.query("SELECT pg_catalog.setval('dz23_private.privacy_erasures_sequence_seq', GREATEST($1::bigint, 1, (SELECT last_value FROM dz23_private.privacy_erasures_sequence_seq)))", [sequence]);
@@ -268,7 +301,7 @@ async function exportNow(admin: Client, path: string, key: string | undefined, {
     throw new ErasureLogError('ERASURE_RECOVERY_OPEN', 'Este banco veio de uma cópia e ainda não foi liberado: ele não exporta, não encerra nem começa registro. Rode reaplicar com o último registro exportado antes da parada; se o banco é mesmo o que está em uso, o caminho curto está em docs/disaster-recovery-runbook.md. Nada foi gravado.');
   }
   const log = await readErasureLog(path, key);
-  const { origin, replayHash } = await databaseOrigin(admin);
+  const { origin, replayHash, accessSince } = await databaseOrigin(admin);
   if (log.head?.origin && log.head.origin !== origin) throw new ErasureLogError('ERASURE_LOG_OTHER_SYSTEM', OTHER_SYSTEM);
   // Antes de ler as linhas: o que entrar depois disto fica para a próxima.
   const [at, sequence] = [await databaseClock(admin), await lastSequence(admin)];
@@ -288,7 +321,7 @@ async function exportNow(admin: Client, path: string, key: string | undefined, {
     throw new ErasureLogError('ERASURE_DATABASE_BEHIND', `O banco não tem ${absent} apagamento(s) deste registro: parece uma cópia restaurada. Rode "reaplicar" antes de liberar o sistema.`);
   }
   const added = stored.filter((entry) => !known.has(erasureKey(entry))).map(forLog);
-  const head = await appendErasureLog(path, log, added, { at, origin, sequence, closed, startedAt: log.head === null ? at.toISOString() : log.head.startedAt }, key);
+  const head = await appendErasureLog(path, log, added, { at, origin, sequence, closed, startedAt: log.head === null ? at.toISOString() : log.head.startedAt, accessSince }, key);
   await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL WHERE replay_log_hash IS NOT NULL');
   return { added: added.length, head };
 }
@@ -320,10 +353,13 @@ export function defaultReplayTools(database: DatabaseService, config: ConfigServ
 }
 
 /** Do que não depende de nada ao que procura pelo resto: a conversa sai pelo identificador antes de a pessoa sair. */
-const ORDER: readonly ErasureKind[] = ['registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular'];
+const ORDER: readonly ErasureKind[] = ['senha', 'vinculo_fim', 'registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular'];
 
 async function redo(admin: Client, database: DatabaseService, tools: ReplayTools, jobs: PrivacyEraseJobs, scope: SubjectScope, entry: Erasure): Promise<void> {
   switch (entry.kind) {
+    case 'senha':
+    case 'vinculo_fim':
+    case 'vinculo_volta': return endRestoredEntry(admin, entry);
     case 'registro':
       await admin.query('UPDATE public.workspace_records SET deleted_at = $4, updated_by = $5, updated_at = now() WHERE tenant_id = $1 AND company_id = $2 AND id = $3 AND deleted_at IS NULL',
         [scope.tenantId, scope.companyId, entry.subjectId, entry.erasedAt, ERASURE_REPLAY_ACTOR]);
@@ -391,7 +427,7 @@ export const replayErasures = (admin: Client, database: DatabaseService, tools: 
   for (let start = 0; start < entries.length; start += 1000) {
     const part = entries.slice(start, start + 1000);
     await admin.query(`INSERT INTO dz23_private.privacy_erasures (kind, tenant_id, company_id, subject_id, digest, erased_at)
-      SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::timestamptz[]) ON CONFLICT (kind, subject_id) DO NOTHING`,
+      SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::timestamptz[]) ON CONFLICT DO NOTHING`,
     [part.map((e) => e.kind), part.map((e) => e.tenantId), part.map((e) => e.companyId), part.map((e) => e.subjectId), part.map((e) => e.digest), part.map((e) => e.erasedAt)]);
   }
   const back = await storedErasures(admin, entries);
@@ -409,8 +445,8 @@ export const replayErasures = (admin: Client, database: DatabaseService, tools: 
       }
     }
   }
-  const pending = (await storedErasures(admin, entries)).map(({ kind, tenantId, companyId, subjectId }) => {
-    const reason = reasons.get(erasureKey({ kind, subjectId }));
+  const pending = (await storedErasures(admin, entries)).map(({ kind, tenantId, companyId, subjectId, erasedAt }) => {
+    const reason = reasons.get(erasureKey({ kind, subjectId, erasedAt }));
     return { kind, tenantId, companyId, subjectId, ...(reason ? { reason } : {}) };
   });
   let unfinishedJobs = 0;

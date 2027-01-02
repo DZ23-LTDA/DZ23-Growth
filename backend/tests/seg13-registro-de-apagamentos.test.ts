@@ -4,8 +4,9 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { appendErasureLog, erasureDigest, erasureHeadPath, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { ADD_PHRASE, addKnownErasures, beginReplay, exportErasures, futureDate, logRefusal, startedAfterStop, stoppedTooEarly, storedErasures, uncoveredReason, undeclaredWindow } from '../api/src/privacy/retention/erasure-replay.js';
+import { appendErasureLog, erasureDigest, erasureHeadPath, erasureKey, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
+import { ADD_PHRASE, accessGap, addKnownErasures, beginReplay, everyPasswordDoubtful, exportErasures, futureDate, logRefusal, startedAfterStop, stoppedTooEarly, storedErasures, uncoveredReason, undeclaredWindow } from '../api/src/privacy/retention/erasure-replay.js';
+import { RESTORED_ACCESS } from '../api/src/privacy/retention/restored-access.js';
 import { FIRST_TIME_PHRASE, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 
 import type { Erasure, ErasureKind, ErasureLogHead } from '../api/src/privacy/retention/erasure-log.js';
@@ -87,19 +88,24 @@ describe('registro de apagamentos fora do banco', () => {
   describe('de que sistema é o registro', () => {
     const [mine, other] = ['a'.repeat(64), 'b'.repeat(64)];
     const stopped = new Date('2026-12-22T12:00:00Z');
+    const SINCE = new Date('2026-12-01T00:00:00Z');
     /** Um banco que conhece estes apagamentos; guarda o que foi gravado. */
     const bank = (known: Erasure[], replayHash: string | null = null, now = new Date('2026-12-22T12:05:00Z'), last = known.length, state = 'liberado') => {
       const written: unknown[] = [];
+      const suspended: string[] = [];
       const query = vi.fn(async (text: string, values: unknown[] = []) => {
+        const access = RESTORED_ACCESS.find(({ statement }) => statement === text);
+        if (access) { suspended.push(access.name); return { rows: [], rowCount: 2 }; }
+        if (text === 'COMMIT') suspended.push(`gravado com ${written.length}`);
         if (text.startsWith('UPDATE')) { written.push(values[0] ?? null); return { rows: [] }; }
         if (text.includes('setval')) return { rows: [] };
         if (text.startsWith('SELECT dz23_private.privacy_recovery_state()')) return { rows: [{ state }] };
         if (text.includes('clock_timestamp')) return { rows: [{ now }] };
         if (text.includes('max(sequence)')) return { rows: [{ last: String(last) }] };
-        if (text.includes('privacy_erasure_origin')) return { rows: [{ origin: mine, replayHash }] };
+        if (text.includes('privacy_erasure_origin')) return { rows: [{ origin: mine, replayHash, accessSince: SINCE }] };
         return { rows: known.map((entry, index) => ({ ...entry, sequence: String(index + 1), erasedAt: new Date(entry.erasedAt) })) };
       });
-      return { admin: { query } as never, written };
+      return { admin: { query } as never, written, suspended };
     };
     const exported = async (entries: Erasure[], origin?: string, sequence?: number) => {
       const file = join(folder, `de-${entries.length}-${origin?.[0] ?? 'x'}.jsonl`);
@@ -117,13 +123,45 @@ describe('registro de apagamentos fora do banco', () => {
     });
 
     it('o deste sistema, com tudo o que o banco conhece ou mais, é aceito; repetir continua valendo com o que nasceu ao refazer', async () => {
-      const { admin, written } = bank([first]);
+      const { admin, written, suspended } = bank([first]);
       const { log } = await exported([first, second], mine);
       await expect(logRefusal(admin, log)).resolves.toBeNull();
-      await beginReplay(admin, log.head!);
+      const names = RESTORED_ACCESS.map(({ name }) => name);
+      await expect(beginReplay(admin, log.head!)).resolves.toEqual({ suspended: Object.fromEntries(names.map((name) => [name, 2])), passwords: null });
       expect(written).toEqual([log.head!.hash]);
+      // O acesso sai na mesma gravação que anota o começo; com a confirmação por escrito de que nada voltou de cópia, ele fica.
+      expect(suspended).toEqual([...names, 'gravado com 1']);
+      const kept = bank([first]);
+      await expect(beginReplay(kept.admin, log.head!, true)).resolves.toBeNull();
+      expect(kept.suspended).toEqual(['gravado com 1']);
       await expect(logRefusal(bank([first, second, third], log.head!.hash).admin, log)).resolves.toBeNull();
       await expect(logRefusal(bank([first, second, third], 'outro').admin, log)).resolves.toContain('sabe mais que este registro');
+    });
+
+    it('desde quando as trocas de senha são anotadas faz parte do registro e da assinatura; cópia ou registro de antes disso não prova nada', async () => {
+      const path = join(folder, 'acesso.jsonl');
+      const key = 'k'.repeat(32);
+      const since = SINCE.toISOString();
+      const { head } = await exportErasures(bank([first]).admin, path, { firstTime: true, key });
+      expect(head.accessSince).toBe(since);
+      await writeFile(erasureHeadPath(path), JSON.stringify({ ...head, accessSince: '2026-12-02T00:00:00.000Z' }));
+      await expect(readErasureLog(path, key)).rejects.toMatchObject({ code: 'ERASURE_LOG_SIGNATURE' });
+      await expect(accessGap(bank([first]).admin, head)).resolves.toBeNull();
+      for (const accessSince of [undefined, '2026-12-02T00:00:00.000Z']) await expect(accessGap(bank([first]).admin, accessSince === undefined ? {} : { accessSince })).resolves.toContain('antes de o sistema anotar');
+
+      // Encerrado na parada, ou parado há pouco: só as senhas que o registro diz. Parado há mais de uma hora, ou com a hora no futuro: todas.
+      const [at, closed] = [new Date('2026-12-22T12:00:00Z'), { ...head, closed: true as const, exportedAt: '2026-12-22T12:00:00.000Z' }];
+      const doubt = (changes: Partial<ErasureLogHead>, stop: string) => everyPasswordDoubtful(bank([first]).admin, { ...head, ...changes }, new Date(stop), new Date(Math.max(at.getTime(), Date.parse(stop))));
+      await expect(doubt(closed, '2026-12-22T12:00:00Z')).resolves.toBeNull();
+      await expect(doubt({ exportedAt: at.toISOString() }, '2026-12-22T12:59:00Z')).resolves.toBeNull();
+      await expect(doubt({ exportedAt: at.toISOString() }, '2026-12-22T13:01:00Z')).resolves.toContain('mais de 60 minutos');
+      await expect(doubt({ exportedAt: '2999-01-01T00:00:00.000Z' }, '2026-12-22T12:00:00Z')).resolves.toContain('futuro');
+    });
+
+    it('a mesma pessoa pode trocar a senha de novo: cada vez é uma linha; o apagamento continua sendo um só', () => {
+      const [one, two] = [erasure('senha', 1), { ...erasure('senha', 1), erasedAt: '2026-12-25T12:00:00.000Z' }];
+      expect(erasureKey(one)).not.toBe(erasureKey(two));
+      expect(erasureKey(first)).toBe(erasureKey({ ...first, erasedAt: '2026-12-25T12:00:00.000Z' }));
     });
 
     it('a exportação grava a origem e não toca no arquivo de outro sistema', async () => {

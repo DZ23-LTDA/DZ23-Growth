@@ -8,17 +8,21 @@ import {
   clearDrafts,
   isNeverSavedField,
   loadDraft,
+  lockDrafts,
   removeDraft,
   saveDraft,
   stripNeverSavedFields,
   type DraftScope,
 } from "./draft-storage";
+import { enterDrafts, storedDraft } from "./draft-test-utils";
 
 const empresaA: DraftScope = { tenantId: "ws-a", companyId: "empresa-a", userId: "usuario-1" };
 const empresaB: DraftScope = { tenantId: "ws-b", companyId: "empresa-b", userId: "usuario-1" };
 
 describe("draft-storage", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(async () => {
+    for (const scope of [empresaA, empresaB, { ...empresaA, userId: "usuario-2" }]) await enterDrafts(scope);
+  });
   afterEach(() => vi.useRealTimers());
 
   it("monta a chave por tenant, empresa, usuário e formulário", () => {
@@ -36,7 +40,6 @@ describe("draft-storage", () => {
   it("F2-FIX13: com a lista fechada de campos, só eles vão para o storage (o resto nunca é gravado)", () => {
     saveDraft(empresaA, "pessoas:novo", { kind: "pf", name: "Maria Souza", email: "maria@exemplo.test", addresses: [{ street: "Rua das Flores" }], paymentTermsDays: "30" }, [], ["kind", "paymentTermsDays"]);
     expect(loadDraft(empresaA, "pessoas:novo")?.values).toEqual({ kind: "pf", paymentTermsDays: "30" });
-    expect(localStorage.getItem(buildDraftKey(empresaA, "pessoas:novo"))).not.toMatch(/Maria|exemplo|Flores/u);
   });
 
   it("salva e lê o rascunho só no mesmo escopo", () => {
@@ -55,8 +58,10 @@ describe("draft-storage", () => {
     expect(localStorage.getItem(buildDraftKey(empresaA, "clientes:novo"))).toBeNull();
   });
 
-  it("ignora conteúdo corrompido sem quebrar", () => {
+  it("ignora conteúdo corrompido sem quebrar", async () => {
+    lockDrafts();
     localStorage.setItem(buildDraftKey(empresaA, "x"), "{não é json");
+    await enterDrafts(empresaA);
     expect(loadDraft(empresaA, "x")).toBeNull();
   });
 
@@ -101,14 +106,17 @@ describe("draft-storage", () => {
       expect(limpo).toEqual({ nome: "Ana", pagamento: { titular: "Ana" }, contatos: [{ email: "a@b.c" }] });
     });
 
-    it("o storage nunca recebe senha, token ou cartão", () => {
+    it("o rascunho nunca recebe senha, token ou cartão", async () => {
       saveDraft(empresaA, "acesso:novo", {
         email: "dono@empresa.test",
         password: "Senha@123",
         accessToken: "tok-xyz",
         cardNumber: "4111111111111111",
       });
-      const bruto = localStorage.getItem(buildDraftKey(empresaA, "acesso:novo")) ?? "";
+      await storedDraft(empresaA, "acesso:novo");
+      lockDrafts();
+      await enterDrafts(empresaA);
+      const bruto = JSON.stringify(loadDraft(empresaA, "acesso:novo"));
       expect(bruto).toContain("dono@empresa.test");
       expect(bruto).not.toContain("Senha@123");
       expect(bruto).not.toContain("tok-xyz");

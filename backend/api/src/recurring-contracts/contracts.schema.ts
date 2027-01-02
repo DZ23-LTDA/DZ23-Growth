@@ -77,6 +77,7 @@ export const salesContractItems = pgTable('sales_contract_items', {
   quantity: numeric('quantity', { precision: 14, scale: 4 }).notNull(),
   unitPrice: numeric('unit_price', { precision: 14, scale: 2 }).notNull(),
   discountAmount: numeric('discount_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+  originUnitPrice: numeric('origin_unit_price', { precision: 14, scale: 2 }),
   ...audit,
 });
 

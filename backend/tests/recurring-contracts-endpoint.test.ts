@@ -9,7 +9,9 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 import { InMemoryPricingRepository } from '../api/src/pricing/index.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
+import { registerRecurringContractsAdjustmentsRoutes } from '../api/src/plugins/recurring-contracts-adjustments.js';
 import { registerRecurringContractsRoutes } from '../api/src/plugins/recurring-contracts.js';
+import { repriceContract } from '../api/src/recurring-contracts/adjustment.service.js';
 import { inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
@@ -62,7 +64,7 @@ const projection: ContractIndexProjection = {
     : null),
 };
 
-async function buildFixture(options: { audit?: AuditSink } = {}) {
+async function buildFixture(options: { audit?: AuditSink; maxDiscountBp?: number } = {}) {
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const empty = access.addProfile(scopeA, { name: 'Sem nada', grants: [] });
@@ -74,7 +76,7 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
   const parties = new InMemoryPartiesRepository();
   const catalog = new InMemoryCatalogRepository();
   const pricing = new InMemoryPricingRepository();
-  const store = inMemoryContractsStore();
+  const store = inMemoryContractsStore(undefined, options.maxDiscountBp);
   const auditStore = new InMemoryAuditTrailStore();
 
   const cliente = await parties.create(undefined, scopeA, { kind: 'pj', roles: ['customer'], name: 'Cliente Mensal Ltda' }, 'user-dono');
@@ -121,8 +123,9 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
     today: () => TODAY,
     now: () => new Date('2027-01-05T13:00:00.000Z'),
   });
+  await registerRecurringContractsAdjustmentsRoutes(app, { store, audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }) });
   await app.ready();
-  return { app, store, auditStore, cliente, fornecedor, item, vendedora };
+  return { app, store, auditStore, cliente, fornecedor, item, vendedora, pricing, parties };
 }
 
 type Body = { data: any; error: { code: string; message: string; details?: any } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
@@ -486,5 +489,171 @@ describe('F2-D3: auditoria na mesma transação', () => {
     expect(response.status).toBe(503);
     expect(response.body.error?.code).toBe('AUDIT_WRITE_FAILED');
     expect(await f.store.repository.list(scopeA)).toHaveLength(0);
+  });
+});
+
+describe('desconto do contrato: o servidor mede contra o preço da empresa e o limite das vendas', () => {
+  const LIMIT = { maxDiscountBp: 1_000 };
+  const versionOf = async (f: Fixture, id: string) => (await f.store.repository.get(scopeA, id))!.version;
+
+  it('preço digitado, desconto da linha e desconto do contrato acima do limite: só quem aprova grava, e fica na trilha', async () => {
+    const f = await buildFixture(LIMIT);
+    const line = { itemId: f.item.id, quantity: '1' };
+    const attempts = [
+      { items: [{ ...line, unitPriceCents: 1 }] },
+      { items: [{ ...line, discountCents: 41_341 }] },
+      { items: [line], discount: { type: 'valor', value: 41_341 } },
+      { items: [line], discount: { type: 'percentual', value: 1_001 } },
+      // Cada desconto sozinho cabe no limite; a soma passa.
+      { items: [{ ...line, unitPriceCents: 38_000 }], discount: { type: 'percentual', value: 900 } },
+      // O item caro no meio não esconde a linha quase de graça.
+      { items: [{ ...line, unitPriceCents: 1 }, { ...line, unitPriceCents: 9_000_000 }] },
+    ];
+    for (const body of attempts) {
+      const refused = await call(f.app, 'proprios', 'POST', '/api/sales/contracts', contract(f, body));
+      expect(refused, JSON.stringify(body)).toMatchObject({ status: 403, body: { error: { code: 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED', details: { maxDiscountBp: 1_000 } } } });
+    }
+    expect(await f.store.repository.list(scopeA)).toEqual([]);
+
+    await create(f, 'proprios', { items: [{ ...line, unitPriceCents: 38_000 }] });
+    await create(f, 'dono', attempts[0]);
+    expect(f.auditStore.rows.filter((row) => row.action === 'contract.create').map((row) => row.changes?.approvedDiscountBy)).toEqual([undefined, [null, 'user-dono']]);
+  });
+
+  it('a edição passa pela mesma medida; o preço que já valia no contrato não conta como desconto novo', async () => {
+    const f = await buildFixture(LIMIT);
+    const line = { itemId: f.item.id, quantity: '1' };
+    const mine = await create(f, 'proprios');
+    for (const body of [{ items: [{ ...line, unitPriceCents: 1 }] }, { discount: { type: 'percentual', value: 9_999 } }]) {
+      const refused = await call(f.app, 'proprios', 'PATCH', `/api/sales/contracts/${mine.id}`, { ...body, version: await versionOf(f, mine.id) });
+      expect(refused).toMatchObject({ status: 403, body: { error: { code: 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED' } } });
+    }
+    expect((await f.store.repository.get(scopeA, mine.id))!.items[0]!.unitPriceCents).toBe(41_342);
+
+    await f.store.transaction(scopeA, (tx) => f.store.repository.update(tx, scopeA, mine.id, { items: [{ ...line, description: 'Preço antigo', unitPriceCents: 20_000 }] }, 'user-dono'));
+    const more = await call(f.app, 'proprios', 'PATCH', `/api/sales/contracts/${mine.id}`, { items: [{ ...line, quantity: '2', unitPriceCents: 20_000 }], version: await versionOf(f, mine.id) });
+    expect(more).toMatchObject({ status: 200, body: { data: { amountCents: 40_000 } } });
+  });
+
+  it('o preço da tabela do cliente é a referência dele', async () => {
+    const f = await buildFixture(LIMIT);
+    const half = { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 20_671 }] };
+    expect((await call(f.app, 'proprios', 'POST', '/api/sales/contracts', contract(f, half))).status).toBe(403);
+    const list = await f.pricing.transaction((tx) => f.pricing.createPriceList(tx, scopeA, { name: 'Parceiros', kind: 'percentual', adjustmentBp: -5_000, appliesTo: 'todos', active: true }, 'user-dono'));
+    await f.parties.update(undefined, scopeA, f.cliente.id, { defaultPriceListId: list.id }, 'user-dono');
+    const created = await create(f, 'proprios', half);
+    expect(created.amountCents).toBe(20_671);
+  });
+
+  it('percentual negativo no reajuste é desconto e respeita o limite', async () => {
+    const f = await buildFixture(LIMIT);
+    const mine = await create(f, 'proprios');
+    await activate(f, mine.id, 'proprios');
+    const record = (await f.store.transaction(scopeA, (tx) => f.store.repository.insertAdjustmentOnce(tx, scopeA, {
+      contractId: mine.id, competence: '2028-01', mode: 'percentual_fixo', accumulatedPercent: '5.00', beforeCents: 41_342, afterCents: 43_409, status: 'proposto',
+    } as never, 'user-dono')))!;
+    const edit = async (actor: string, percentBp: number) => {
+      const [current] = await f.store.repository.listAdjustments(scopeA, mine.id);
+      return call(f.app, actor, 'POST', `/api/sales/contracts/${mine.id}/adjustments/${record.id}/edit`, { percentBp, version: await versionOf(f, mine.id), adjustmentVersion: current!.version });
+    };
+    expect(await edit('proprios', -9_999)).toMatchObject({ status: 403, body: { error: { code: 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED' } } });
+    expect(await edit('proprios2', -9_999)).toMatchObject({ status: 404 });
+    expect((await edit('proprios', -1_000)).status).toBe(200);
+    expect((await edit('dono', -5_000)).status).toBe(200);
+  });
+
+  describe('o limite soma desde o preço de origem, em quantas edições forem', () => {
+    const edit = async (f: Fixture, id: string, body: object, actor = 'proprios') => call(f.app, actor, 'PATCH', `/api/sales/contracts/${id}`, { ...body, version: await versionOf(f, id) });
+    const refused = { status: 403, body: { error: { code: 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED' } } };
+    const amountOf = async (f: Fixture, id: string) => (await f.store.repository.get(scopeA, id))!.items[0]!;
+
+    it('vinte edições de até 10% não levam o preço abaixo de 10% da tabela, e ninguém precisou aprovar o que coube', async () => {
+      const f = await buildFixture(LIMIT);
+      const line = (unitPriceCents: number) => ({ items: [{ itemId: f.item.id, quantity: '1', unitPriceCents }] });
+      const mine = await create(f, 'proprios', line(39_000));
+      let price = 39_000;
+      for (let step = 0; step < 20; step += 1) {
+        const next = Math.ceil(price * 0.9) + 1;
+        if ((await edit(f, mine.id, line(next))).status === 200) price = next;
+      }
+      expect(price).toBe(39_000);
+      expect((await edit(f, mine.id, line(37_208))).status).toBe(200);
+      expect(await edit(f, mine.id, line(37_207))).toMatchObject(refused);
+      expect((await amountOf(f, mine.id)).unitPriceCents).toBe(37_208);
+      expect(f.auditStore.rows.filter((row) => row.changes?.approvedDiscountBy)).toEqual([]);
+    });
+
+    it('preço, desconto da linha, desconto do total e reajuste negativo somam, em qualquer ordem', async () => {
+      const f = await buildFixture(LIMIT);
+      const line = { itemId: f.item.id, quantity: '1' };
+      const moves = {
+        preco: { items: [{ ...line, unitPriceCents: 38_000 }] },
+        linha: { items: [{ ...line, discountCents: 3_342 }] },
+        total: { discount: { type: 'percentual', value: 900 } },
+      };
+      for (const [first, second] of [['preco', 'total'], ['linha', 'total'], ['total', 'preco'], ['total', 'linha']] as const) {
+        const mine = await create(f, 'proprios');
+        expect((await edit(f, mine.id, moves[first])).status, first).toBe(200);
+        expect(await edit(f, mine.id, moves[second]), `${first} e ${second}`).toMatchObject(refused);
+      }
+      const mine = await create(f, 'proprios', moves.preco);
+      await activate(f, mine.id, 'proprios');
+      const record = (await f.store.transaction(scopeA, (tx) => f.store.repository.insertAdjustmentOnce(tx, scopeA, {
+        contractId: mine.id, competence: '2028-01', mode: 'percentual_fixo', accumulatedPercent: '5.00', beforeCents: 38_000, afterCents: 39_900, status: 'proposto',
+      } as never, 'user-dono')))!;
+      const adjust = async (percentBp: number) => {
+        const [current] = await f.store.repository.listAdjustments(scopeA, mine.id);
+        return call(f.app, 'proprios', 'POST', `/api/sales/contracts/${mine.id}/adjustments/${record.id}/edit`, { percentBp, version: await versionOf(f, mine.id), adjustmentVersion: current!.version });
+      };
+      expect(await adjust(-900)).toMatchObject(refused);
+      expect((await adjust(-100)).status).toBe(200);
+    });
+
+    it('a tabela que caiu, a linha repetida e a tirada e posta de volta não trocam a origem por uma menor', async () => {
+      const f = await buildFixture(LIMIT);
+      const line = (unitPriceCents: number) => ({ itemId: f.item.id, quantity: '1', unitPriceCents });
+      const mine = await create(f, 'proprios', { items: [line(37_300)] });
+      for (const items of [[line(37_300), line(33_600)], [line(33_600), line(37_300)], [{ ...line(33_600), quantity: '5' }]]) {
+        expect(await edit(f, mine.id, { items }), JSON.stringify(items)).toMatchObject(refused);
+      }
+      expect((await edit(f, mine.id, { items: [] })).status).toBe(200);
+      expect(await edit(f, mine.id, { items: [line(33_600)] })).toMatchObject(refused);
+    });
+
+    it('o preço aprovado vira a origem: o vendedor muda a quantidade, e o desconto seguinte conta a partir dele', async () => {
+      const f = await buildFixture(LIMIT);
+      const line = (unitPriceCents: number, quantity = '1') => ({ items: [{ itemId: f.item.id, quantity, unitPriceCents }] });
+      const mine = await create(f, 'proprios');
+      expect((await edit(f, mine.id, { ...line(25_000), discount: { type: 'percentual', value: 2_000 } }, 'dono')).status).toBe(200);
+      expect(f.auditStore.rows.at(-1)!.changes?.approvedDiscountBy).toEqual([null, 'user-dono']);
+      expect(await amountOf(f, mine.id)).toMatchObject({ unitPriceCents: 25_000, originUnitCents: 20_000 });
+      expect((await edit(f, mine.id, line(25_000, '2.5'))).status).toBe(200);
+      expect((await edit(f, mine.id, line(23_000))).status).toBe(200);
+      expect(await edit(f, mine.id, line(22_000))).toMatchObject(refused);
+      // Só o desconto do total, aprovado por quem pode, também vira a origem.
+      const other = await create(f, 'proprios');
+      expect((await edit(f, other.id, { discount: { type: 'percentual', value: 5_000 } }, 'dono')).status).toBe(200);
+      expect((await amountOf(f, other.id)).originUnitCents).toBe(20_671);
+    });
+
+    it('trocar o cliente mede as linhas pela tabela do novo', async () => {
+      const f = await buildFixture(LIMIT);
+      const list = await f.pricing.transaction((tx) => f.pricing.createPriceList(tx, scopeA, { name: 'Parceiros', kind: 'percentual', adjustmentBp: -5_000, appliesTo: 'todos', active: true }, 'user-dono'));
+      await f.parties.update(undefined, scopeA, f.cliente.id, { defaultPriceListId: list.id }, 'user-dono');
+      const other = await f.parties.create(undefined, scopeA, { kind: 'pj', roles: ['customer'], name: 'Outro cliente' }, 'user-dono');
+      const mine = await create(f, 'proprios', { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 20_671 }] });
+      expect(await edit(f, mine.id, { partyId: other.id })).toMatchObject(refused);
+      expect((await edit(f, mine.id, { partyId: other.id }, 'dono')).status).toBe(200);
+    });
+
+    it('a alta do reajuste sobe a origem junto; o campo não é aceito de quem envia', async () => {
+      const f = await buildFixture(LIMIT);
+      const mine = await create(f, 'proprios');
+      const before = (await f.store.repository.get(scopeA, mine.id))!;
+      expect(repriceContract(before, '10.00').items[0]).toMatchObject({ unitPriceCents: 45_476, originUnitCents: 45_476 });
+      expect(repriceContract(before, '-10.00').items[0]).toMatchObject({ unitPriceCents: 37_208, originUnitCents: 41_342 });
+      expect((await edit(f, mine.id, { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 40_000, originUnitCents: 1 }] })).status).toBe(400);
+      expect((await amountOf(f, mine.id)).originUnitCents).toBe(41_342);
+    });
   });
 });

@@ -53,6 +53,8 @@ export type PosSyncPluginDependencies = {
   requireModule?: (app: FastifyInstance, scope: SaleV2Scope) => Promise<void>;
   salesSync?: (request: FastifyRequest, scope: SaleV2Scope, sale: PosSale, action: PosSalesSyncAction, actorId: string) => Promise<boolean>;
   ownerBusinessUnitIds?: (scope: { tenantId: string; companyId: string }) => Promise<string[]>;
+  /** Padrão: a assinatura da empresa (`LicenseService.generationAccess`). */
+  accessUntil?: (input: { tenantId: string; companyId: string; now: Date }) => Promise<{ allowed: boolean; endsAt?: string }>;
   now?: () => Date;
 };
 
@@ -210,6 +212,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
       foreignShift: 'not_found',
       canApproveDiscount: canApproveSales(session.actorId, decided.access),
       canApproveCompanySales: canApproveCompanySales(session.actorId, decided.access),
+      isOwner: decided.access.isOwner === true,
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction);
@@ -227,6 +230,18 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
       await salesSync(request, ctx.scope, legacyPosSaleOf(sale), action, ctx.actorId);
     } catch (error) {
       app.log.error({ err: error, requestId: request.id, saleId, action }, 'Espelho da venda offline do PDV em Vendas falhou depois do commit (pendência mantida)');
+    }
+  };
+
+  /** SEG-13: até quando o aparelho vende sem internet. Cobrança fora do ar: sem resposta, e vale o que o aparelho já sabia. */
+  const accessUntil = dependencies.accessUntil ?? ((input: { tenantId: string; companyId: string; now: Date }) => app.billing.licenses.generationAccess(input));
+  const sellUntilOf = async (scope: SaleV2Scope, serverTime: string): Promise<{ sellUntil?: string | null }> => {
+    try {
+      const access = await accessUntil({ tenantId: scope.tenantId, companyId: scope.companyId, now: new Date(serverTime) });
+      return { sellUntil: access.allowed ? access.endsAt ?? null : serverTime };
+    } catch (error) {
+      app.log.error({ err: error }, 'A assinatura não pôde ser lida no sinal do aparelho do caixa');
+      return {};
     }
   };
 
@@ -257,12 +272,14 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   });
 
   app.post('/api/pos/v2/devices/:id/heartbeat', {
-    schema: doc('Heartbeat do aparelho', 'Corpo { terminalId, pendingCount, oldestSoldAt }. Exige caixa: criar. Telemetria (sem trilha): a guarda do fechamento usa.', write),
+    schema: doc('Heartbeat do aparelho', 'Corpo { terminalId, pendingCount, oldestSoldAt }. Exige caixa: criar. Telemetria (sem trilha): a guarda do fechamento usa. Resposta { device, offlineSalesEnabled, serverTime, queueMaxCents, sellUntil? }: até quanto a fila pode somar e até quando o aparelho vende sem internet (nulo = a assinatura não tem fim marcado; já passou = sem assinatura em dia).', write),
     preValidation: accessFirst(create),
   }, async (request) => {
     const id = idOf(request);
     const body = heartbeatBody.parse(request.body);
-    return successResponse(await service.heartbeat(contextOf(request), id, body), request.id);
+    const ctx = contextOf(request);
+    const beat = await service.heartbeat(ctx, id, body);
+    return successResponse({ ...beat, ...(await sellUntilOf(ctx.scope, beat.serverTime)) }, request.id);
   });
 
   app.post('/api/pos/v2/devices/:id/deactivate', {

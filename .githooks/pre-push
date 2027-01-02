@@ -1,0 +1,19 @@
+#!/bin/sh
+# Antes de subir: procura segredo na mensagem, no nome dos arquivos e no conteúdo de cada commit e etiqueta do envio. Achado mostra commit,
+# arquivo, regra e identificador, nunca o valor.
+# Ligar uma vez por cópia: git config core.hooksPath .githooks
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
+tsx="$here/../backend/node_modules/tsx/dist/cli.mjs"
+if [ ! -f "$tsx" ]; then
+  echo "Envio barrado: a varredura de segredos não rodou, faltam as dependências. Rode \"npm ci\" na pasta backend e envie de novo." >&2
+  exit 1
+fi
+while read -r _ local_sha _ remote_sha; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  range=$local_sha
+  case "$remote_sha" in *[!0]*) git cat-file -e "$remote_sha^{commit}" 2>/dev/null && range="$remote_sha..$local_sha" ;; esac
+  node "$tsx" "$here/../backend/scripts/check-secrets.ts" --historico "$range" || {
+    echo "Envio barrado. Aviso com commit e arquivo: tire o segredo do histórico e troque a chave. Erro sem aviso: a varredura não terminou, e nada sobe sem ela." >&2
+    exit 1
+  }
+done

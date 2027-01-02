@@ -21,6 +21,8 @@ export type DeveloperApiKeyRecord = DeveloperApiKeyScope & {
   permissions: DeveloperApiKeyPermission[];
   ipAllowlist: string[];
   active: boolean;
+  /** Suspensa pela recuperação da conta de quem a criou: só o dono da empresa religa. */
+  recoverySuspendedAt?: Date | undefined;
   expiresAt?: Date;
   lastUsedAt?: Date;
   createdBy: string;

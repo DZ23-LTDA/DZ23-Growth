@@ -1,12 +1,12 @@
-import { CLOCK_TOLERANCE_MS, OFFLINE_QUEUE_MAX_AGE_MS } from './offline-sync.types.js';
+import { CLOCK_TOLERANCE_MS, OFFLINE_QUEUE_MAX_AGE_MS, OFFLINE_QUEUE_MAX_SALES } from './offline-sync.types.js';
 
 import type { OfflineConflict, OfflineSaleInput, OfflineUnusualReason, PosDeviceRow } from './offline-sync.types.js';
 
 /**
- * SEG-13: o que, numa venda feita sem internet, merece um aviso ao dono. É aviso, não trava: a venda entra (ou é recusada) pelas
- * mesmas regras de sempre. Os motivos ficam na própria venda e na trilha.
+ * SEG-13: o que, numa venda feita sem internet, merece um aviso ao dono. É aviso, não trava: o dinheiro já entrou, então a venda entra
+ * (ou é recusada) pelas mesmas regras de sempre e fica a conferir. Os motivos ficam na própria venda e na trilha.
  */
-/** Quantas vendas do mesmo aparelho em 24 horas já pedem um aviso (um por dia, não um por venda). */
+/** Quantas vendas do mesmo aparelho em 24 horas já pedem um aviso. O aviso é um por dia, e todas as vendas do aparelho no dia ficam a conferir. */
 export const UNUSUAL_SALES_PER_DAY = 100;
 /** Quanto o mesmo aparelho soma em 24 horas antes de pedir um aviso (também um por dia): o valor de um dia de muitas vendas no preço de costume. */
 export const UNUSUAL_DAY_MIN_CENTS = 500_000;
@@ -34,6 +34,14 @@ export interface OfflineSaleHabits {
   averageCents: number;
 }
 
+/** Quanto um dia de muitas vendas soma no preço de costume da empresa. */
+const usualDayCents = (habits: Pick<OfflineSaleHabits, 'recentSales' | 'averageCents'>): number =>
+  (habits.recentSales >= UNUSUAL_HISTORY ? Math.max(habits.averageCents * UNUSUAL_SALES_PER_DAY, UNUSUAL_DAY_MIN_CENTS) : UNUSUAL_NEW_COMPANY_DAY_CENTS);
+
+/** Quanto a fila do aparelho pode somar sem internet: as vendas que cabem nela, no preço de costume. Passou disso, ele para até reconectar. */
+export const offlineQueueMaxCents = (habits: Pick<OfflineSaleHabits, 'recentSales' | 'averageCents'>): number =>
+  Math.min(usualDayCents(habits) * (OFFLINE_QUEUE_MAX_SALES / UNUSUAL_SALES_PER_DAY), Number.MAX_SAFE_INTEGER);
+
 export function unusualReasons(input: {
   sale: OfflineSaleInput;
   soldAt: string;
@@ -48,10 +56,9 @@ export function unusualReasons(input: {
   const soldAt = Date.parse(input.soldAt);
   const total = input.sale.payments.reduce((sum, payment) => sum + payment.amountCents, 0) - input.sale.changeCents;
   const usual = habits.recentSales >= UNUSUAL_HISTORY ? Math.max(habits.averageCents * UNUSUAL_AVERAGE_TIMES, UNUSUAL_MIN_CENTS) : UNUSUAL_NEW_COMPANY_CENTS;
-  const usualDay = habits.recentSales >= UNUSUAL_HISTORY ? Math.max(habits.averageCents * UNUSUAL_SALES_PER_DAY, UNUSUAL_DAY_MIN_CENTS) : UNUSUAL_NEW_COMPANY_DAY_CENTS;
   const reasons: OfflineUnusualReason[] = [];
   if (habits.receivedToday + 1 >= UNUSUAL_SALES_PER_DAY && !habits.warnedToday) reasons.push('muitas_vendas');
-  if (habits.receivedTodayCents + total >= usualDay && !habits.warnedTotalToday) reasons.push('soma_do_dia');
+  if (habits.receivedTodayCents + total >= usualDayCents(habits) && !habits.warnedTotalToday) reasons.push('soma_do_dia');
   if (total >= usual) reasons.push('valor_alto');
   if (soldAt > now + CLOCK_TOLERANCE_MS) reasons.push('data_no_futuro');
   else if (now - soldAt > OFFLINE_QUEUE_MAX_AGE_MS) reasons.push('venda_antiga');

@@ -41,7 +41,7 @@ checks:
   - job_id: backend
     check_name: "backend"
     required: true
-    steps: [npm ci, typecheck, lint, build, security:secrets,
+    steps: [npm ci, typecheck, lint, build, security:secrets, "check-secrets --historico --all",
             env:validate:examples, db:migration:validate, "npm ls --omit=dev --all", "npm audit --omit=dev (3 tentativas)"]
     note: "Os testes sem banco saíram daqui: rodam em backend-testes. Exigir só este check deixaria os testes de fora."
 

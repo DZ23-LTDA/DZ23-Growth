@@ -49,13 +49,21 @@ export interface PasswordResetConfirmRequest {
   code?: string;
 }
 
-/** Chave de API suspensa pela redefinição da senha; a pessoa religa pelo painel. */
+/** Chave de API desligada pela troca ou pela redefinição da senha. Na redefinição, só o dono da empresa religa. */
 export interface SuspendedApiKey {
   name: string;
   maskedToken: string;
 }
 
+/** Chave de API ligada que a própria pessoa criou; nunca traz o segredo. */
+export interface OwnApiKey extends SuspendedApiKey {
+  id: string;
+  lastUsedAt?: string;
+}
+
 export interface PasswordChangeRequest {
+  /** As chaves de API que continuam ligadas; ausente, nenhuma muda. */
+  keepApiKeyIds?: string[];
   currentPassword: string;
   newPassword: string;
 }
@@ -292,12 +300,17 @@ export const AuthApiClient = {
     return { suspendedApiKeys, ...(passkeyReview ? { passkeyReview } : {}) };
   },
 
-  async changePassword(input: PasswordChangeRequest): Promise<{ revokedOtherSessions: number }> {
+  async changePassword(input: PasswordChangeRequest): Promise<{ revokedOtherSessions: number; suspendedApiKeys: SuspendedApiKey[] }> {
     const raw = await api.post<unknown>("/api/auth/password/change", input, {
       skipGlobalErrorHandler: true,
       retry: false,
     });
-    return unwrapEnvelope<{ revokedOtherSessions: number }>(raw);
+    const { revokedOtherSessions, suspendedApiKeys = [] } = unwrapEnvelope<{ revokedOtherSessions: number; suspendedApiKeys?: SuspendedApiKey[] }>(raw);
+    return { revokedOtherSessions, suspendedApiKeys };
+  },
+
+  async ownApiKeys(): Promise<OwnApiKey[]> {
+    return unwrapEnvelope<OwnApiKey[]>(await api.get<unknown>("/api/auth/own-api-keys", { skipGlobalErrorHandler: true, retry: false }));
   },
 
   async me(accessToken?: string | null): Promise<AuthResponseData> {

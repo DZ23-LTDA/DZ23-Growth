@@ -1,7 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -44,6 +46,9 @@ async function folder(files: Record<string, string>): Promise<string> {
   }
   return root;
 }
+
+const gitIn = (root: string) => (...args: string[]) => execFileSync('git',
+  ['-c', 'user.name=t', '-c', 'user.email=t@exemplo.test', '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'pipe' }).toString().trim();
 
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 
@@ -143,7 +148,7 @@ describe('SEG-13: varredura de segredos', () => {
 
   it('o histórico passa pelas mesmas regras: atribuição e endereço com senha apagados depois ainda aparecem', async () => {
     const root = await folder({ 'a.yml': `password: ${body(24)}\n`, 'b.txt': `postgres://app:${body(16)}@db/x\n`, 'c.css': '.sk-loading-indicator-variant-2-primary {}\n' });
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@exemplo.test', '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'pipe' });
+    const git = gitIn(root);
     git('init', '-q');
     git('add', '.');
     git('commit', '-qm', 'um');
@@ -151,6 +156,130 @@ describe('SEG-13: varredura de segredos', () => {
     git('commit', '-qm', 'dois');
     expect((await scanForSecrets(root)).map((finding) => finding.file)).toEqual([]);
     expect((await scanHistory(root)).map((finding) => finding.file.split(':').at(-1)).sort()).toEqual(['a.yml', 'b.txt']);
+  });
+
+  it('o histórico inclui a mensagem, o que entrou só na junção e os outros ramos', async () => {
+    const root = await folder({ 'a.txt': 'x\n' });
+    const git = gitIn(root);
+    const write = (name: string, value: string) => writeFile(join(root, name), value);
+    git('init', '-q', '-b', 'principal');
+    git('add', '.');
+    git('commit', '-qm', `um ${fakes.github}`);
+    git('checkout', '-qb', 'lado');
+    await write('b.txt', 'y\n');
+    git('add', '.');
+    git('commit', '-qm', 'dois');
+    git('checkout', '-q', 'principal');
+    git('merge', '--no-ff', '--no-commit', 'lado');
+    await write('c.txt', `${fakes.stripe}\n`);
+    git('add', '.');
+    git('commit', '-qm', 'junta');
+    git('checkout', '-q', 'lado');
+    await write('d.txt', `${fakes.npm}\n`);
+    git('add', '.');
+    git('commit', '-qm', 'outro ramo');
+    git('checkout', '-q', 'principal');
+    const places = (findings: Array<{ file: string }>) => findings.map((finding) => finding.file.split(':').at(-1)).sort();
+    const found = await scanHistory(root);
+    expect(places(found)).toEqual(['(mensagem)', 'c.txt']);
+    expect(places(await scanHistory(root, '--all'))).toEqual(['(mensagem)', 'c.txt', 'd.txt']);
+    expect(places(await scanHistory(root, 'principal..lado'))).toEqual(['d.txt']);
+    for (const value of Object.values(fakes)) expect(JSON.stringify(found)).not.toContain(value);
+  });
+
+  it('cópia rasa é recusada: não há história para olhar', async () => {
+    const origin = await folder({ 'a.txt': `${fakes.stripe}\n` });
+    const git = gitIn(origin);
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'um');
+    git('rm', '-q', 'a.txt');
+    git('commit', '-qm', 'dois');
+    const copy = await folder({});
+    gitIn(copy)('clone', '-q', '--depth', '1', pathToFileURL(origin).href, '.');
+    await expect(scanHistory(copy)).rejects.toThrow('Shallow clone');
+  });
+
+  it('antes de subir, o gancho barra o segredo de qualquer commit do envio, mesmo já apagado, sem mostrar o valor', async () => {
+    const [root, remote] = [await folder({ 'a.txt': 'x\n' }), await folder({})];
+    gitIn(remote)('init', '-q', '--bare');
+    const git = gitIn(root);
+    const push = () => git('-c', `core.hooksPath=${fileURLToPath(new URL('../../.githooks', import.meta.url))}`, 'push', '-q', remote, 'HEAD:refs/heads/envio');
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'um');
+    push();
+    const clean = gitIn(remote)('rev-parse', 'envio');
+    await writeFile(join(root, 'a.txt'), `${fakes.stripe}\n`);
+    git('commit', '-qam', 'dois');
+    await writeFile(join(root, 'a.txt'), 'z\n');
+    git('commit', '-qam', 'três');
+    let output = '';
+    try { push(); } catch (error) { output = String((error as { stderr: Buffer }).stderr); }
+    expect(output).toMatch(/:a\.txt:0 \[known-token\]/u);
+    expect(output).not.toContain(fakes.stripe);
+    expect(gitIn(remote)('rev-parse', 'envio')).toBe(clean);
+  }, 120_000);
+
+  it('o histórico confere o nome e o conteúdo de todo arquivo, de texto ou não, mesmo depois de tirado', async () => {
+    const root = await folder({ 'a.txt': 'x\n' });
+    const git = gitIn(root);
+    git('init', '-q');
+    const empty = Buffer.from([0x30, 0x82, 0, 0, 1, 2, 3, 0, 255, 254]);
+    const dump = Buffer.concat([Buffer.from('PGDMP'), empty]);
+    const files: Array<[name: string, content: string | Buffer, rule: string]> = [
+      ['empresa.pfx', empty, 'forbidden-file'], ['banco.dump', dump, 'forbidden-file'], ['cópia do banco', dump, 'forbidden-file'],
+      ['configuração/.env', 'COR=azul\n', 'forbidden-file'], ['vazio/.env', '', 'forbidden-file'], ['ação e\u00a0nome/certificado da loja.p12', empty, 'forbidden-file'],
+      ['lista.md', `++ ${fakes.stripe}\n`, 'known-token'], ['depois.md', `++ b/foto.png\n${fakes.stripe}\n`, 'known-token'], ['mac.txt', `a\rcommit x\r${fakes.stripe}\rb`, 'known-token'],
+      ['bloco.txt', Buffer.from(`\uFEFFAPI_KEY=${body(24)}\r\n`, 'utf16le'), 'sensitive-assignment'], ['marcado.cfg', `valor ${fakes.npm}\n`, 'known-token'],
+    ];
+    await writeFile(join(root, '.gitattributes'), '*.cfg binary\n');
+    for (const [name, content] of files) { await mkdir(dirname(join(root, name)), { recursive: true }); await writeFile(join(root, name), content); }
+    git('add', '-Af', '.');
+    git('commit', '-qm', 'um');
+    for (const [name] of files) git('rm', '-q', name);
+    git('commit', '-qm', 'dois');
+    const found = await scanHistory(root);
+    expect(found.map((finding) => [finding.file.slice(10), finding.rule]).sort()).toEqual(files.map(([name, , rule]) => [name, rule]).sort());
+    for (const value of [...Object.values(fakes), body(24)]) expect(JSON.stringify(found)).not.toContain(value);
+    // Tirar o arquivo não é achado: só o commit que o pôs.
+    expect(await scanHistory(root, 'HEAD~1..HEAD')).toEqual([]);
+  });
+
+  it('a mensagem da etiqueta também é conferida, no trecho dela e em todos', async () => {
+    const root = await folder({ 'a.txt': 'x\n' });
+    const git = gitIn(root);
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'um');
+    git('tag', '-a', 'v1', '-m', `versão ${fakes.github}`);
+    git('tag', '-a', 'v2', '-m', 'versão 2', 'v1');
+    for (const range of ['v1', 'v2', '--all']) expect((await scanHistory(root, range)).map((finding) => finding.file.slice(10)), range).toEqual(['(etiqueta)']);
+    expect(await scanHistory(root)).toEqual([]);
+  });
+
+  it('aviso antigo aceito vale só para aquele commit, arquivo e regra; a lista não traz valor nem lugar', async () => {
+    const root = await folder({ 'a.txt': `${fakes.github}\n` });
+    const git = gitIn(root);
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'um');
+    const [old] = await scanHistory(root);
+    const accepted = new Set([old!.id!]);
+    expect(await scanHistory(root, 'HEAD', accepted)).toEqual([]);
+    await writeFile(join(root, 'a.txt'), `${fakes.npm}\n`);
+    git('commit', '-qam', 'dois');
+    expect((await scanHistory(root, 'HEAD', accepted)).map((finding) => finding.id)).toEqual([expect.not.stringMatching(old!.id!)]);
+    const lines = readFileSync(new URL('../scripts/check-secrets-aceitos.txt', import.meta.url), 'utf8').split('\n').filter((line) => line !== '' && !line.startsWith('#'));
+    for (const line of lines) expect(line).toMatch(/^[0-9a-f]{20} {2}[^\d/\\:=]+$/u);
+  });
+
+  it('sem as dependências instaladas o gancho barra e diz que a varredura não rodou', async () => {
+    const root = await folder({ 'a.txt': 'x\n', '.githooks/pre-push': readFileSync(new URL('../../.githooks/pre-push', import.meta.url), 'utf8') });
+    const run = spawnSync('sh', [join(root, '.githooks/pre-push')], { input: '', encoding: 'utf8' });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('npm ci');
+    expect(run.stderr).not.toContain('troque a chave');
   });
 
   it('recusa arquivo de chave, certificado, .env real e cópia de banco versionados', async () => {

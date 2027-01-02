@@ -11,13 +11,13 @@ import {
   handlePublicAuthOtherSessionsRevoke,
   handlePublicAuthSessions,
   handlePublicAuthSecurityEvents,
+  handlePublicAuthDraftKey,
+  handlePublicAuthOwnApiKeys,
   handlePublicAuthSessionCompany,
   handlePublicClaimAccept,
   handlePublicClaimPreview,
   handlePublicTeamInvitationAccept,
   handlePublicTeamInvitationPreview,
-  handlePublicOtpRequest,
-  handlePublicOtpVerify,
   handlePublicPasswordResetConfirm,
   handlePublicPasswordResetRequest,
   handlePublicPasswordChange,
@@ -129,32 +129,6 @@ export async function registerPublicAuthRoutes(
     async (request, reply) => handlePublicPasswordChange(request, app, reply),
   );
 
-  app.post(
-    '/api/auth/otp/request',
-    {
-      config: {
-        rateLimit: {
-          max: Math.min(config.get('RATE_LIMIT_MAX'), 10),
-          timeWindow: config.get('RATE_LIMIT_WINDOW'),
-        },
-      },
-    },
-    async (request) => handlePublicOtpRequest(request, app),
-  );
-
-  app.post(
-    '/api/auth/otp/verify',
-    {
-      config: {
-        rateLimit: {
-          max: Math.min(config.get('RATE_LIMIT_MAX'), 20),
-          timeWindow: config.get('RATE_LIMIT_WINDOW'),
-        },
-      },
-    },
-    async (request) => handlePublicOtpVerify(request, app),
-  );
-
   app.get('/api/claims/:token/preview', async (request) => handlePublicClaimPreview(request, app));
   app.post('/api/claims/:token/accept', async (request) => handlePublicClaimAccept(request, app));
   app.get('/api/auth/invitations/:token/preview', async (request) => handlePublicTeamInvitationPreview(request, app));
@@ -227,6 +201,9 @@ export async function registerPublicAuthRoutes(
     async (request, reply) => handlePublicAuthSessionCompany(request, app, reply),
   );
   app.get('/api/auth/sessions', async (request) => handlePublicAuthSessions(request, app));
+  // SEG-13: abre o que esta pessoa preenchia nesta empresa; nunca fica em cache.
+  app.get('/api/auth/draft-key', async (request, reply) => handlePublicAuthDraftKey(request, app, reply));
+  app.get('/api/auth/own-api-keys', async (request) => handlePublicAuthOwnApiKeys(request, app));
   app.get('/api/auth/security-events', async (request) => handlePublicAuthSecurityEvents(request, app));
   app.post('/api/auth/sessions/revoke-others', async (request) =>
     handlePublicAuthOtherSessionsRevoke(request, app),

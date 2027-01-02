@@ -23,29 +23,6 @@ export type CreatePasswordResetTokenInput = {
   maxAttempts: number;
 };
 
-export type OtpChallenge = {
-  id: string;
-  emailHash: string;
-  purpose: string;
-  otpHash: string;
-  status: AccountFlowStatus;
-  attempts: number;
-  maxAttempts: number;
-  expiresAt: string;
-  createdAt: string;
-  updatedAt: string;
-  consumedAt?: string;
-  revokedAt?: string;
-};
-
-export type CreateOtpChallengeInput = {
-  emailHash: string;
-  purpose: string;
-  otpHash: string;
-  expiresAt: Date;
-  maxAttempts: number;
-};
-
 export type ClaimToken = {
   id: string;
   tokenHash: string;
@@ -106,14 +83,6 @@ export interface PasswordResetTokenRepository {
   revokePasswordResetToken(tokenHash: string, revokedAt?: Date): Promise<PasswordResetToken | undefined>;
 }
 
-export interface OtpChallengeRepository {
-  createOtpChallenge(input: CreateOtpChallengeInput): Promise<OtpChallenge>;
-  getLatestOtpChallenge(input: { emailHash: string; purpose: string }): Promise<OtpChallenge | undefined>;
-  incrementOtpAttempts(challengeId: string): Promise<OtpChallenge | undefined>;
-  consumeOtpChallenge(challengeId: string, consumedAt?: Date): Promise<OtpChallenge | undefined>;
-  revokeOtpChallenge(challengeId: string, revokedAt?: Date): Promise<OtpChallenge | undefined>;
-}
-
 export interface ClaimTokenRepository {
   createClaimToken(input: CreateClaimTokenInput): Promise<ClaimToken>;
   getClaimTokenByHash(tokenHash: string): Promise<ClaimToken | undefined>;
@@ -130,6 +99,5 @@ export interface TeamInvitationRepository {
 
 export interface AccountFlowRepository
   extends PasswordResetTokenRepository,
-    OtpChallengeRepository,
     ClaimTokenRepository,
     TeamInvitationRepository {}

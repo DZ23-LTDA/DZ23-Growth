@@ -124,6 +124,8 @@ export interface SaleV2ActorContext {
   canApproveDiscount?: boolean;
   /** SEG-13: `sales.approve` da empresa inteira: decide a venda sem internet de outra pessoa. Ausente → não pode. */
   canApproveCompanySales?: boolean;
+  /** SEG-13: dono da empresa: a venda sem internet do próprio turno não espera outra pessoa conferir. Ausente → não é. */
+  isOwner?: boolean;
   /**
    * FIX-F5-O4 (B2): OBRIGATÓRIO. A trilha da venda na MESMA transação; `null` só quando quem chama grava a sua própria trilha
    * (a rota antiga do PDV: registro do caixa `pos-audit`). Ausente → a venda é recusada antes de gravar (falha fechada).

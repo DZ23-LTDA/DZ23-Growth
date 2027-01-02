@@ -14,6 +14,7 @@ import type { QueuedSale } from "./offline-queue";
 const DEVICE_KEY = "deviceId";
 const shiftKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:turno`;
 const registeredKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:registro`;
+const seenKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:relogio`;
 const settingsKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:config`;
 
 export interface ShiftContext {
@@ -49,14 +50,40 @@ export async function readShiftContext(db: PosDb, scope: { tenantId: string; com
   return (await db.get<{ key: string; value: ShiftContext }>("estado", shiftKey(scope)))?.value ?? null;
 }
 
-/** A chave da venda offline da empresa, como o último heartbeat respondeu (`null` = ainda não se sabe). */
-export async function saveOfflineEnabled(db: PosDb, scope: { tenantId: string; companyId: string }, enabled: boolean): Promise<void> {
-  await db.put("estado", { key: settingsKey(scope), value: { offlineSalesEnabled: enabled } });
+/** SEG-13: até onde o aparelho vende sem internet, como o servidor respondeu no último sinal. */
+export interface OfflineRules {
+  /** Quanto a fila pode somar, em centavos. */
+  queueMaxCents?: number;
+  /** Até quando vende (`null` = a assinatura não tem fim marcado). */
+  sellUntil?: string | null;
+  /** O instante do sinal no servidor e no aparelho: dá a hora certa mesmo com o relógio do aparelho errado, e mostra se ele voltou. */
+  serverAt?: string;
+  deviceAt?: string;
 }
 
+/** A chave da venda offline da empresa, como o último heartbeat respondeu (`null` = ainda não se sabe). */
+export async function saveOfflineEnabled(db: PosDb, scope: { tenantId: string; companyId: string }, enabled: boolean, rules: OfflineRules = {}): Promise<void> {
+  await db.put("estado", { key: settingsKey(scope), value: { ...rules, offlineSalesEnabled: enabled } });
+  // O sinal dá a hora certa: o que o aparelho tinha visto antes dele não conta mais.
+  await db.delete("estado", seenKey(scope));
+}
+
+/** A hora mais adiantada que este aparelho mostrou desde o último sinal: voltar o relógio não a apaga. */
+export async function latestSeen(db: PosDb, scope: { tenantId: string; companyId: string }, now: Date): Promise<number> {
+  const stored = (await db.get<{ key: string; value: number }>("estado", seenKey(scope)))?.value ?? Number.NEGATIVE_INFINITY;
+  if (now.getTime() > stored) await db.put("estado", { key: seenKey(scope), value: now.getTime() });
+  return Math.max(stored, now.getTime());
+}
+
+const readSettings = async (db: PosDb, scope: { tenantId: string; companyId: string }) =>
+  (await db.get<{ key: string; value: OfflineRules & { offlineSalesEnabled: boolean } }>("estado", settingsKey(scope)))?.value;
+
 export async function readOfflineEnabled(db: PosDb, scope: { tenantId: string; companyId: string }): Promise<boolean | null> {
-  const stored = await db.get<{ key: string; value: { offlineSalesEnabled: boolean } }>("estado", settingsKey(scope));
-  return stored ? stored.value.offlineSalesEnabled : null;
+  return (await readSettings(db, scope))?.offlineSalesEnabled ?? null;
+}
+
+export async function readOfflineRules(db: PosDb, scope: { tenantId: string; companyId: string }): Promise<OfflineRules> {
+  return await readSettings(db, scope) ?? {};
 }
 
 /** Terminal em que o servidor já conhece este aparelho (`null` = ainda não se sabe). Some no "sair", com o resto do estado. */

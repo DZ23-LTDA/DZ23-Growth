@@ -32,9 +32,16 @@ const APPROVAL_LABEL: Record<OfflineSaleApproval["state"], string> = {
   aprovada: "Desconto aprovado",
   contestada: "Desconto contestado",
 };
+/** Sem diferença de preço: a venda foge do costume ou tem item que o servidor não conhece. */
+const CHECK_LABEL: Record<OfflineSaleApproval["state"], string> = {
+  pendente: "A conferir",
+  aprovada: "Conferida e aprovada",
+  contestada: "Conferida e contestada",
+};
 
 function approvalText(approval: OfflineSaleApproval): string {
   const reason = approval.reason ? ` Motivo: ${approval.reason}` : "";
+  if (approval.diffCents === 0) return `${CHECK_LABEL[approval.state]}.${reason}`;
   return `${APPROVAL_LABEL[approval.state]}: ${formatCents(approval.diffCents)} abaixo do catálogo.${reason}`;
 }
 
@@ -225,7 +232,7 @@ function OfflineApprovals() {
   return (
     <section aria-label="Precisa de aprovação do gerente" className="space-y-2">
       <h2 className="text-base font-semibold">Precisa de aprovação do gerente</h2>
-      <p className="text-xs text-muted-foreground">Vendas feitas sem internet por menos do que o limite de desconto permite. A venda já aconteceu e não muda.</p>
+      <p className="text-xs text-muted-foreground">Vendas feitas sem internet por menos do que o limite de desconto permite ou fora do normal da empresa. A venda já aconteceu e não muda.</p>
       {waiting.isError ? <p role="alert" className="text-sm text-destructive">{posErrorInfo(waiting.error).message}</p> : null}
       {error && !contested ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       <ul aria-label="Vendas esperando aprovação" className="space-y-2">
@@ -234,7 +241,7 @@ function OfflineApprovals() {
           return (
             <li key={sale.id} className="space-y-1 rounded-md border p-2 text-sm">
               <p>{`Vendida em ${when} por ${sale.operatorName ?? "operador não informado"} · aparelho ${sale.deviceId.slice(0, 8)}`}</p>
-              {sale.approval ? <p className="text-amber-800">{`${formatCents(sale.approval.diffCents)} abaixo do catálogo.`}</p> : null}
+              {sale.approval ? <p className="text-amber-800">{sale.approval.diffCents === 0 ? "A conferir: confira com quem vendeu antes de aprovar." : `${formatCents(sale.approval.diffCents)} abaixo do catálogo.`}</p> : null}
               {sale.conflicts.map((conflict, index) => <p key={index} className="text-xs text-muted-foreground">{conflictText(conflict, companyZone)}</p>)}
               <div className="flex flex-wrap gap-2">
                 <Button type="button" size="sm" disabled={decide.isPending} aria-label={`Aprovar a venda das ${when}`} onClick={() => send(sale, null)}>Aprovar</Button>

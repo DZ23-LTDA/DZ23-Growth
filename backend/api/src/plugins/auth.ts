@@ -157,8 +157,6 @@ function isPublicAuthRequest(method: string, path: string): boolean {
       path === '/api/auth/register' ||
       path === '/api/auth/password/reset/request' ||
       path === '/api/auth/password/reset/confirm' ||
-      path === '/api/auth/otp/request' ||
-      path === '/api/auth/otp/verify' ||
       path === '/api/auth/passkeys/authentication/options' ||
       path === '/api/auth/passkeys/authentication/verify' ||
       path === '/api/auth/passkeys/authentication/tenant' ||

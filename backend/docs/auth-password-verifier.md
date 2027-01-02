@@ -91,7 +91,7 @@ Only `active` credentials can be verified. Inactive, revoked and rotating creden
 - password reset request stores only a reset token hash
 - reset responses never reveal whether the e-mail exists
 
-The account flow tables never store raw passwords, password hashes in responses, reset tokens, OTP codes or claim tokens in clear text.
+The account flow tables never store raw passwords, password hashes in responses, reset tokens or claim tokens in clear text.
 
 ## Credentials Service Lifecycle
 
