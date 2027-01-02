@@ -41,6 +41,8 @@ export interface BillingCheckoutGateway {
   retrieveSubscriptionSnapshot?(stripeSubscriptionId: string, options?: { locked?: boolean }): Promise<StripeSubscriptionSnapshot>;
   /** Opcional: de qual assinatura e fatura é este pagamento; undefined = não é de assinatura. */
   resolvePaymentSubscription?(payment: { paymentIntentId?: string; chargeId?: string }): Promise<ResolvedPaymentSubscription | undefined>;
+  /** Opcional: um aviso já enviado, pelo código; undefined = o provedor não o tem mais. */
+  retrieveEvent?(stripeEventId: string): Promise<unknown>;
   /** Opcional: a assinatura não cobra o próximo ciclo (cancela no fim do período pago; dá para desfazer até lá). Pode repetir. */
   stopSubscriptionRenewal?(stripeSubscriptionId: string): Promise<void>;
   /** Opcional: volta a renovar, só se foi o servidor que parou (stopSubscriptionRenewal). true = desfez. Pode repetir. */
@@ -60,6 +62,11 @@ export interface BillingCheckoutGateway {
   retrieveCheckoutSession?(checkoutSessionId: string, stripeEventId: string): Promise<CheckoutSessionState | undefined>;
   /** Opcional: encerra uma sessão aberta, que não pode mais ser paga. Só a aberta aceita. */
   expireCheckoutSession?(checkoutSessionId: string): Promise<void>;
+  /**
+   * Opcional: desfaz o pagamento de uma sessão que não valia mais. Cancela a assinatura na hora e devolve tudo o que ela cobrou. Só volta quando o
+   * provedor confirmou os dois; pode repetir.
+   */
+  undoCheckout?(checkout: { checkoutSessionId: string; stripeSubscriptionId: string }): Promise<void>;
   /** Opcional: troca de plano na mesma assinatura. As chamadas de cada conversa dividem um prazo só. */
   planChange?(): ProviderPlanChange;
 }

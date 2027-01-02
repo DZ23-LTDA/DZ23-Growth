@@ -72,7 +72,7 @@ export type FiscalManifestPluginDependencies = {
   clock?: { now(): Date };
   audit?: AuditSink;
   /** FIX-CODEX-O6 (C8): G1 (`FiscalArchiveService`, usa `store`) — guarda o XML do evento lido na resposta do pedido. Padrão: nenhum. */
-  archive?: MdfeEventArchivePort<unknown>;
+  archive?: MdfeEventArchivePort;
   /** FIX-O10 (5): emissor do MDF-e no estabelecimento (portão do RNTRC na prévia). Padrão: o perfil de `app.fiscalProviders`. */
   emitter?: FiscalEmitterChoice;
 };

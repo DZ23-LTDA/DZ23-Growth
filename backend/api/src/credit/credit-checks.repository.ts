@@ -3,6 +3,7 @@ import { boolean, integer, numeric, pgTable, text, timestamp, uuid } from 'drizz
 
 import { toCents } from '../../../shared/src/money.js';
 import { parties } from '../parties/parties.schema.js';
+import { inMemoryQueue } from '../database/transaction/in-memory-queue.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { InMemoryPartiesStore, PartyCreditStatus, PartyDocument, PartyRole, PartyScope } from '../parties/index.js';
@@ -78,6 +79,11 @@ export interface CreditParty {
 export interface CreditChecksStore<Tx = unknown> {
   /** Transação no escopo da empresa (RLS); o que falhar dentro desfaz tudo, auditoria junto. */
   transaction<T>(scope: PartyScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /**
+   * Decide numa transação e age depois dela. `queue` põe na fila quem pedir o mesmo assunto da empresa, até a ação acabar: é o que impede a
+   * segunda cobrança enquanto o provedor responde.
+   */
+  transactionThen<C, T>(scope: PartyScope, decide: (tx: Tx, queue: (subject: string) => Promise<void>) => Promise<C>, act: (decision: C) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   /** Leitura fora de transação (pré-checagem de acesso da rota). */
   getParty(scope: PartyScope, partyId: string): Promise<CreditParty | null>;
@@ -184,6 +190,8 @@ export function drizzleCreditChecksStore(database: DatabaseService): CreditCheck
 
   return {
     transaction: (scope, work) => database.withTenantScope(scope, work),
+    transactionThen: (scope, decide, act) => database.withTenantScopeThen(scope,
+      (tx, hold) => decide(tx, (subject) => hold(`credit-check:${scope.tenantId}:${scope.companyId}:${subject}`, 'exclusive')), act),
     auditTransaction: (tx) => tx,
     getParty: (scope, partyId) => database.withTenantScope(scope, (tx) => readParty(tx, scope, partyId, false)),
     lockParty: (tx, scope, partyId) => readParty(tx, scope, partyId, true),
@@ -266,6 +274,7 @@ type StoredCheck = { scope: PartyScope; idempotencyKey: string; check: CreditChe
 
 export function inMemoryCreditChecksStore(partiesStore: InMemoryPartiesStore): InMemoryCreditChecksStore {
   let rows: StoredCheck[] = [];
+  const inTurn = inMemoryQueue();
   const inScope = (row: StoredCheck, scope: PartyScope) => row.scope.tenantId === scope.tenantId && row.scope.companyId === scope.companyId;
   const toCreditParty = async (scope: PartyScope, partyId: string): Promise<CreditParty | null> => {
     const party = await partiesStore.repository.get(scope, partyId);
@@ -293,6 +302,7 @@ export function inMemoryCreditChecksStore(partiesStore: InMemoryPartiesStore): I
         throw error;
       }
     }),
+    transactionThen: (_scope, decide, act) => inTurn(async (queue) => act(await decide(undefined, queue))),
     auditTransaction: () => undefined,
     getParty: (scope, partyId) => toCreditParty(scope, partyId),
     lockParty: (_tx, scope, partyId) => toCreditParty(scope, partyId),

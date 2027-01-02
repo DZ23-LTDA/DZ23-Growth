@@ -66,6 +66,10 @@ export class InMemoryFiscalProfileRepository implements FiscalProfileRepository<
       .sort((a, b) => a.validFrom.localeCompare(b.validFrom)).map(strip);
   }
 
+  async profileRowsOf(tx: unknown, scope: FiscalProfileScope, establishmentIds: readonly string[], knownAt: string | null): Promise<ProfileRow[]> {
+    return (await Promise.all(establishmentIds.map((id) => this.profileRows(tx, scope, id, knownAt)))).flat();
+  }
+
   async profileHistory(_tx: unknown, scope: FiscalProfileScope, establishmentId: string): Promise<ProfileRow[]> {
     return this.profiles.filter((row) => sameScope(row, scope) && row.establishmentId === establishmentId).map(strip);
   }

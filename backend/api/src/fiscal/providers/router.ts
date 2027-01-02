@@ -72,6 +72,8 @@ export interface FiscalRoutingProfile {
 export interface FiscalRoutingProfiles {
   /** `null` = estabelecimento sem perfil (vale o padrão: open_notas_br em homologação). */
   current(scope: FiscalRoutingScope, establishmentId: string): Promise<FiscalRoutingProfile | null>;
+  /** Os perfis de hoje de vários estabelecimentos já lidos, numa leitura só (quem não tem perfil fica de fora). */
+  currentOf?(scope: FiscalRoutingScope, establishments: ReadonlyArray<{ id: string; timeZone: string }>): Promise<Map<string, FiscalRoutingProfile>>;
 }
 
 export interface FiscalProviderRouterDeps {

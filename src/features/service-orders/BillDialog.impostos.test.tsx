@@ -31,7 +31,7 @@ async function abrir(extra: Partial<BillingPreview>, width = 1280) {
   renderOs(<ServiceOrderDetail id={ORDER_ID} />, `/dashboard/ordens-de-servico/${ORDER_ID}`);
   await user.click(await screen.findByRole("button", { name: "Faturar" }));
   const dialog = await screen.findByRole("dialog", { name: "Faturar a ordem de serviço" });
-  await within(dialog).findByText("Total da venda");
+  await within(dialog).findByText(extra.totalPending ? "Total (ainda pode mudar)" : "Cliente paga");
   return { user, dialog };
 }
 
@@ -43,13 +43,13 @@ describe("BillDialog: preço, impostos por fora e total (R27-D1)", () => {
     const linhas = within(dialog).getByRole("group", { name: "Linhas da venda" });
     expect(linhas).toHaveTextContent(/Preço combinado\s*R\$\s1\.000,00/u);
     expect(linhas).toHaveTextContent(/Impostos por fora\s*R\$\s86,10/u);
-    expect(linhas).toHaveTextContent(/Total da venda\s*R\$\s1\.086,10/u);
+    expect(linhas).toHaveTextContent(/Cliente paga\s*R\$\s1\.086,10/u);
     await expectNoAxeViolations(dialog);
   });
 
   it("R-R27-B6-04: serviço sem conta exata: mostra o ajuste de centavo", async () => {
     const { dialog } = await abrir({ agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 });
-    expect(dialog).toHaveTextContent(/Preço combinado\s*R\$\s32,00\s*Ajuste de centavo da nota\s*-R\$\s0,01\s*Total da venda\s*R\$\s31,99/u);
+    expect(dialog).toHaveTextContent(/Preço combinado\s*R\$\s32,00\s*Ajuste de centavo da nota\s*-R\$\s0,01\s*Cliente paga\s*R\$\s31,99/u);
     expect(dialog).not.toHaveTextContent("Impostos por fora");
   });
 

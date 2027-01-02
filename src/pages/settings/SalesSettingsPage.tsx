@@ -31,6 +31,7 @@ import {
 import { CommissionRulesPanel } from "@/features/pricing/CommissionRulesPanel";
 import { pricingKeys } from "@/features/pricing/keys";
 import { PriceListsPanel } from "@/features/pricing/PriceListsPanel";
+import { ReformHelp } from "@/features/fiscal/reforma/ReformHelp";
 import { PriceTaxChoice } from "@/features/pricing/PriceTaxChoice";
 import { usePricingCompanyId } from "@/features/pricing/pricing-hooks";
 import { TextField } from "@/features/pricing/pricing-ui";
@@ -157,7 +158,8 @@ export function SalesSettingsPage() {
             />
           )}
         </TabsContent>
-        <TabsContent value="impostos" className="mt-4">
+        <TabsContent value="impostos" className="mt-4 space-y-4">
+          <ReformHelp />
           {canEditSettings ? (
             <PriceTaxChoice />
           ) : (

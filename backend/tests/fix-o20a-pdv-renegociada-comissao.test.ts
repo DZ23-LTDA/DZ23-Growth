@@ -70,10 +70,10 @@ function receivablesWith(newTitle: FakeTitle | null, old: { amountCents?: number
   const execute = async (query: SQL) => {
     const { sql: text, params } = new PgDialect().sqlToQuery(query);
     const asked = new Set(params.filter((param): param is string => typeof param === 'string').flatMap((param) => param.split(',')));
-    if (text.includes('public.sales_documents')) return { rows: [{ internal_notes: posMirrorMarker(posSaleId) }] };
+    if (text.includes('public.sales_documents')) return { rows: [{ id: params[2], internal_notes: posMirrorMarker(posSaleId) }] };
     if (text.includes('public.pos_finance_ledger_entries')) {
       return { rows: [{
-        payment_index: 0, record_id: null, amount_cents: String(oldAmount), installment_id: installmentId, installment_status: 'renegociada',
+        sale_id: params[2], payment_index: 0, record_id: null, amount_cents: String(oldAmount), installment_id: installmentId, installment_status: 'renegociada',
         installment_amount_cents: String(oldAmount), installment_paid_cents: String(oldPaid), installment_due_date: '2026-12-10',
       }] };
     }

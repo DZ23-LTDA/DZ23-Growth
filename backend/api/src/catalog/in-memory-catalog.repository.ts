@@ -125,6 +125,20 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     return this.skuOwner(assertScope(scope), sku, null);
   }
 
+  async findByCodes(scope: CatalogScope, codes: { gtins: readonly string[]; skus: readonly string[] }): Promise<{ byGtin: Map<string, CatalogItem>; bySku: Map<string, CatalogItem> }> {
+    const checked = assertScope(scope);
+    const active = [...this.state.items.values()].filter((stored) => stored.scopeKey === scopeKey(checked) && !stored.deleted && stored.item.active).map((stored) => stored.item).sort(compareItems);
+    const byGtin = codes.gtins.flatMap((gtin) => {
+      const item = active.find((row) => row.gtin === gtin || row.variants.some((variant) => variant.gtin === gtin));
+      return item ? [[gtin, clone(item)] as const] : [];
+    });
+    const bySku = codes.skus.flatMap((sku) => {
+      const owner = this.skuOwner(checked, sku, null);
+      return owner ? [[sku.trim().toLowerCase(), clone(this.findItem(checked, owner.itemId)!.item)] as const] : [];
+    });
+    return { byGtin: new Map(byGtin), bySku: new Map(bySku) };
+  }
+
   async create(tx: InMemoryCatalogTransaction, scope: CatalogScope, input: CatalogItemInput, actorId: string, options: CatalogCreateOptions = {}): Promise<CatalogItem> {
     this.assertOpen(tx);
     const checked = assertScope(scope);

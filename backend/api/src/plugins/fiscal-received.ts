@@ -73,7 +73,7 @@ export type FiscalReceivedPluginDependencies = {
   /** Padrão: Postgres (`app.database`, dz23_app no escopo da empresa). */
   backend?: FiscalReceivedBackend<unknown>;
   /** Padrão: arquivo fiscal da G1 no Postgres com `app.storage` e a porta dos recebidos. */
-  archive?: ReceivedArchiveWriter<unknown>;
+  archive?: ReceivedArchiveWriter;
   storage?: FiscalArchiveStorage;
   /** Padrão: desligada (503) até a junção passar `routerReceivedSource(app.fiscalProviders.router, createOpenNotasReceivedClient(env))`. */
   source?: ReceivedSource;
@@ -277,7 +277,7 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
   const logger = { error: (payload: Record<string, unknown>, message: string) => app.log.error(payload, message), warn: (payload: Record<string, unknown>, message: string) => app.log.warn(payload, message) };
   const backend = dependencies.backend ?? (postgresFiscalReceivedBackend(app.database) as FiscalReceivedBackend<unknown>);
   const storage = dependencies.storage ?? (app.hasDecorator('storage') ? app.storage : undefined);
-  const archive: ReceivedArchiveWriter<unknown> = dependencies.archive ?? new FiscalArchiveService<unknown>({
+  const archive: ReceivedArchiveWriter = dependencies.archive ?? new FiscalArchiveService<unknown>({
     backend: postgresFiscalArchiveBackend(app.database) as FiscalArchiveBackend<unknown>,
     storage: storage ?? {
       putObject: async () => { throw new Error('armazenamento não registrado'); },

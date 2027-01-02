@@ -1,4 +1,4 @@
-import type { InboxRepository } from './inbox.repository.js';
+import type { ConversationQuery, InboxRepository } from './inbox.repository.js';
 import { InboxError } from './inbox.types.js';
 import type {
   InboxAuditEvent,
@@ -29,11 +29,12 @@ export class InMemoryInboxRepository implements InboxRepository {
   labels: InboxLabel[] = [];
   macros: InboxMacro[] = [];
   audit: InboxAuditEvent[] = [];
-  async listConversations(scope: InboxScope) {
+  async listConversations(scope: InboxScope, query: ConversationQuery = {}) {
     return copy(
       this.conversations
-        .filter((item) => scoped(item, scope))
-        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()),
+        .filter((item) => scoped(item, scope) && (query.assigneeActorId === undefined || item.assigneeActorId === query.assigneeActorId))
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        .slice(query.window?.offset ?? 0, query.window ? query.window.offset + query.window.limit : undefined),
     );
   }
   async findConversation(scope: InboxScope, id: string) {

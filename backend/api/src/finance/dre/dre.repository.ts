@@ -202,7 +202,7 @@ export class DrizzleDreRepository implements DreRepository<DatabaseTransaction> 
   async salesTaxes(tx: DatabaseTransaction, scope: FinanceScope, { since, from, to }: { since: string; from: string; to: string }, units: 'all' | readonly string[]): Promise<DreTaxFacts> {
     const { months, salesWithoutNote } = await postgresSalesTaxes(tx, scope, { from, to }, units);
     const earlier = since < from ? (await postgresSalesTaxes(tx, scope, { from: since, to: previousDay(from) })).months : [];
-    return { months: [...earlier, ...months], purchaseCredits: await postgresPurchaseCredits(tx, scope, { from: since, to }), salesWithoutNote };
+    return { months: [...earlier, ...months], ...await postgresPurchaseCredits(tx, scope, { from: since, to }), salesWithoutNote };
   }
 
   async categories(tx: DatabaseTransaction, scope: FinanceScope): Promise<DreCategoryInfo[]> {

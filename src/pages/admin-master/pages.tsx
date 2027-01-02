@@ -386,7 +386,7 @@ export function OverviewPage() {
           <Wallet className="h-4 w-4" />
           <AlertTitle>Avisos de cobrança da Stripe sem conclusão</AlertTitle>
           <AlertDescription className="space-y-2">
-            <p>O DZ23 recebeu estes avisos, mas não conseguiu concluir. Procure cada um no painel da Stripe pelo código. Se for de uma assinatura do DZ23, use a opção de reenviar o aviso: concluído, ele sai desta lista. Se for de outro produto, não há o que fazer. Se continuar na lista depois do reenvio, fale com quem cuida do servidor.</p>
+            <p>O DZ23 recebeu estes avisos, mas não conseguiu concluir. Repita cada um em <Link to="/o-que-parou" className="underline">O que parou</Link>: concluído, ele sai desta lista. Se for de outro produto, não há o que fazer. Se continuar na lista depois de repetir, fale com quem cuida do servidor.</p>
             <ul className="space-y-1">
               {o.pendingBillingNotices.map((notice) => (
                 <li key={notice.id} className="break-words">
@@ -1122,16 +1122,6 @@ export function WebhooksPage() {
   if (q.isLoading) return <Loading />;
   if (q.isError) return <ErrorBox message="Falha ao carregar webhooks." />;
   const list = q.data ?? [];
-  const retry = async (id: string) => {
-    const r = await repo.retryWebhook(id) as { ok?: boolean; retried?: boolean; reason?: string };
-    if (r.ok || r.retried) {
-      toast.success("Reenviado.");
-    } else if (r.reason) {
-      toast.message("Replay manual necessário.", { description: r.reason });
-    } else {
-      toast.error("Falha ao reenviar.");
-    }
-  };
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold flex items-center gap-2"><Webhook className="h-5 w-5" /> Webhooks</h1>
@@ -1141,7 +1131,10 @@ export function WebhooksPage() {
         <AlertDescription>
           Esta tela monitora webhooks de plataforma e providers. Endpoints criados por tenants ou sistemas externos
           ficam no painel API & Desenvolvedores.
-          <div className="mt-3">
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button asChild size="sm" variant="outline">
+              <Link to="/o-que-parou">Ver avisos parados</Link>
+            </Button>
             <Button asChild size="sm" variant="outline">
               <a href="/developers?tab=webhooks">Abrir Webhooks de tenant</a>
             </Button>
@@ -1152,7 +1145,7 @@ export function WebhooksPage() {
         <Card><CardContent className="p-0">
           <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="text-xs text-muted-foreground"><tr className="border-b">
-              <th className="py-2 pl-3 text-left">Provider</th><th>Endpoint</th><th>Env</th><th>Status</th><th>Assinatura</th><th>Sucesso</th><th>Último evento</th><th>Falhas</th><th></th>
+              <th className="py-2 pl-3 text-left">Provider</th><th>Endpoint</th><th>Env</th><th>Status</th><th>Assinatura</th><th>Sucesso</th><th>Último evento</th><th>Falhas</th>
             </tr></thead>
             <tbody>{list.map((w) => (
               <tr key={w.id} className="border-b">
@@ -1164,7 +1157,6 @@ export function WebhooksPage() {
                 <td className="text-center">{w.successRate == null ? "—" : `${Math.round(w.successRate * 100)}%`}</td>
                 <td className="text-center">{w.lastEventAt ? formatInstant(w.lastEventAt, companyZone, "completo") : "—"}</td>
                 <td className="text-center">{w.recentFailures ?? "—"}</td>
-                <td className="pr-3 text-right"><Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => retry(w.id)}><RefreshCw className="mr-1 h-3 w-3" />Retry</Button></td>
               </tr>
             ))}</tbody>
           </table></div>

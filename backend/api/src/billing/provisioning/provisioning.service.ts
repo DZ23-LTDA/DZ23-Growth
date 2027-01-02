@@ -11,6 +11,7 @@ import type { BillingRepository } from '../repositories/index.js';
 import type { BillingSubscription, SubscriptionStatus } from '../billing.types.js';
 import type {
   BillingOnboardingRecord,
+  BillingOnboardingStatus,
   BillingProvisioningRepository,
   CompleteOnboardingInput,
   CompleteOnboardingResult,
@@ -176,26 +177,54 @@ export class BillingProvisioningService {
 
   private async provisionSelfServeSubscription(input: SelfServeProvisioningInput): Promise<ProvisionTenantSubscriptionResult> {
     const normalizedInput = normalizeProvisioningInput(input);
-    return this.options.repository.withProvisioningLock({
+    const provisioned = await this.options.repository.withProvisioningLock({
       ownerEmail: normalizedInput.ownerEmail,
       checkoutSessionId: normalizedInput.checkoutSessionId,
     }, (repository) => this.provisionSelfServeSubscriptionLocked(normalizedInput, repository));
+    return this.deliverFirstAccess(provisioned);
+  }
+
+  /**
+   * O e-mail de primeiro acesso, com o cadastro já gravado e sem trava nem transação aberta. O cadastro gravado sem envio concluído É a
+   * intenção: se o processo cair ou o provedor falhar, a próxima entrega do mesmo checkout envia, com link novo (só o último vale). Um envio
+   * por vez; o que já saiu não sai de novo.
+   */
+  private async deliverFirstAccess(record: ProvisionedOnboarding): Promise<ProvisionTenantSubscriptionResult> {
+    const result = (status: BillingOnboardingStatus, email: DeliveredEmailStatus): ProvisionTenantSubscriptionResult => ({
+      tenantId: record.tenantId, companyId: record.companyId, userId: record.userId, workspaceId: record.workspaceId, status, emailStatus: email,
+    });
+    if (record.status === 'completed') return result(record.status, deliveredEmailStatus(record.emailStatus) ?? 'sent');
+    const delivered = deliveredEmailStatus(record.emailStatus);
+    if (delivered && delivered !== 'failed') return result(record.status, delivered);
+
+    const setup = createSetupToken();
+    const now = new Date();
+    const key = { id: record.id, tenantId: record.tenantId, companyId: record.companyId, setupTokenHash: setup.hash };
+    const claimed = await this.options.repository.claimFirstAccessEmail({
+      ...key, now, setupTokenExpiresAt: new Date(now.getTime() + 72 * 60 * 60 * 1000), staleBefore: new Date(now.getTime() - FIRST_ACCESS_SEND_STALE_MS),
+    });
+    if (!claimed) {
+      throw new BillingProvisioningError('BILLING_FIRST_ACCESS_EMAIL_IN_PROGRESS', 'O e-mail de primeiro acesso está sendo enviado. Tente de novo em instantes.', 503);
+    }
+    const delivery = await this.options.emailSender.sendFirstAccess({
+      to: claimed.ownerEmail,
+      name: claimed.ownerName,
+      companyName: claimed.companyName,
+      setupUrl: `${this.options.appPublicUrl.replace(/\/$/u, '')}/onboarding/first-login?token=${encodeURIComponent(setup.token)}`,
+    }).catch(() => ({ status: 'failed' as const, reasonCode: 'EMAIL_PROVIDER_UNREACHABLE' }));
+    await this.options.repository.finishFirstAccessEmail({
+      ...key, now: new Date(), emailStatus: delivery.status, ...(delivery.reasonCode ? { errorCode: delivery.reasonCode } : {}),
+    });
+    return result(delivery.status === 'sent' ? 'email_sent' : delivery.status === 'skipped' ? 'email_skipped' : 'provisioned', delivery.status);
   }
 
   private async provisionSelfServeSubscriptionLocked(
     input: SelfServeProvisioningInput,
     repository: BillingProvisioningRepository,
-  ): Promise<ProvisionTenantSubscriptionResult> {
+  ): Promise<ProvisionedOnboarding> {
     const existing = await repository.getOnboardingByCheckoutSession(input.checkoutSessionId);
     if (existing?.tenantId && existing.companyId && existing.userId && existing.workspaceId) {
-      return {
-        tenantId: existing.tenantId,
-        companyId: existing.companyId,
-        userId: existing.userId,
-        workspaceId: existing.workspaceId,
-        status: existing.status,
-        emailStatus: emailStatus(existing.emailStatus),
-      };
+      return { ...existing, tenantId: existing.tenantId, companyId: existing.companyId, userId: existing.userId, workspaceId: existing.workspaceId };
     }
 
     await this.assertStripeSubscriptionNotTaken(input, repository);
@@ -334,26 +363,9 @@ export class BillingProvisioningService {
       });
     }
 
-    const setup = createSetupToken();
-    const setupUrl = `${this.options.appPublicUrl.replace(/\/$/u, '')}/onboarding/first-login?token=${encodeURIComponent(setup.token)}`;
-    const delivery = await this.options.emailSender.sendFirstAccess({
-      to: input.ownerEmail,
-      name: input.ownerName,
-      companyName: input.companyName,
-      setupUrl,
-    });
     const now = new Date().toISOString();
-    // A failed send used to land on 'provisioned', which reads as success at a
-    // glance. The reason was never lost — email_status already recorded
-    // 'failed' — but the lifecycle status has to say it too, or a query for
-    // stuck onboardings does not surface a customer who paid and cannot log in.
-    const status = delivery.status === 'sent'
-      ? 'email_sent'
-      : delivery.status === 'skipped'
-        ? 'email_skipped'
-        : 'email_failed';
-
-    await repository.saveOnboardingRequest({
+    const scope = { tenantId: tenant.id, companyId: company.id, userId: user.id, workspaceId: workspace.id };
+    const provisioned = await repository.saveOnboardingRequest({
       id: reservation.id,
       checkoutSessionId: input.checkoutSessionId,
       ...(input.stripeCustomerId ? { stripeCustomerId: input.stripeCustomerId } : {}),
@@ -365,15 +377,8 @@ export class BillingProvisioningService {
       companySlug: input.companySlug,
       planCode: input.planCode,
       interval: input.interval,
-      status,
-      tenantId: tenant.id,
-      companyId: company.id,
-      userId: user.id,
-      workspaceId: workspace.id,
-      setupTokenHash: setup.hash,
-      setupTokenExpiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
-      emailStatus: delivery.status,
-      ...(delivery.reasonCode ? { errorCode: delivery.reasonCode } : {}),
+      status: 'provisioned',
+      ...scope,
       metadata: {
         billingCustomerId: customer.id,
         subscriptionId: subscription.id,
@@ -398,14 +403,7 @@ export class BillingProvisioningService {
       createdAt: now,
     });
 
-    return {
-      tenantId: tenant.id,
-      companyId: company.id,
-      userId: user.id,
-      workspaceId: workspace.id,
-      status,
-      emailStatus: delivery.status,
-    };
+    return { ...provisioned, ...scope };
   }
 
   async completeOnboarding(
@@ -516,6 +514,13 @@ export class BillingProvisioningService {
   }
 }
 
+/** Um envio que não terminou neste prazo caiu no meio: o próximo pode enviar. Maior que o tempo limite do provedor (10 s). */
+const FIRST_ACCESS_SEND_STALE_MS = 60_000;
+
+type DeliveredEmailStatus = ProvisionTenantSubscriptionResult['emailStatus'];
+/** O cadastro com tudo criado: daqui em diante só falta o e-mail. */
+type ProvisionedOnboarding = BillingOnboardingRecord & Required<Pick<BillingOnboardingRecord, 'tenantId' | 'companyId' | 'userId' | 'workspaceId'>>;
+
 type SelfServeProvisioningInput = Omit<ProvisionTenantSubscriptionInput, 'source'> & {
   source: 'stripe_checkout';
 };
@@ -577,8 +582,8 @@ function hashSetupToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-function emailStatus(value: string | undefined): 'sent' | 'skipped' | 'failed' {
-  return value === 'sent' || value === 'skipped' || value === 'failed' ? value : 'skipped';
+function deliveredEmailStatus(value: string | undefined): DeliveredEmailStatus | undefined {
+  return value === 'sent' || value === 'skipped' || value === 'failed' ? value : undefined;
 }
 
 export class BillingProvisioningError extends Error {

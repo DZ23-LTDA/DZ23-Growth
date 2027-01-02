@@ -1,6 +1,7 @@
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
+import { pageOf, rowWindow } from '../../core/list-page.js';
 import { successResponse } from '../../core/responses.js';
 import { contractNotFound } from '../../recurring-contracts/contracts.service.js';
 import { canApproveSales } from '../../sales/sales-access.js';
@@ -144,13 +145,14 @@ export async function handleListContracts(request: FastifyRequest, dependencies:
   const query = listContractsQuerySchema.parse(queryObject(request));
   const reach = contractsListScope(actorId, access);
   if (reach.mode === 'denied') throw new AccessDeniedError(reach.code, accessDeniedMessage(reach.code, reach.target));
-  const items = await dependencies.service.list(scope, {
+  const { items, meta } = pageOf(await dependencies.service.list(scope, {
+    window: rowWindow(query),
     ...(query.status !== undefined ? { status: query.status } : {}),
     ...(query.partyId !== undefined ? { partyId: query.partyId.toLowerCase() } : {}),
     ...(query.q !== undefined && query.q !== '' ? { q: query.q } : {}),
     ...(reach.mode === 'own' ? { ownerIds: [reach.ownerId] } : {}),
-  });
-  return successResponse({ items }, request.id);
+  }), query);
+  return successResponse({ items }, request.id, meta);
 }
 
 export async function handleGetContract(request: FastifyRequest, dependencies: ContractsRouteDependencies) {

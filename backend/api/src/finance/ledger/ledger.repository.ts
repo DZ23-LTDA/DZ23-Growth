@@ -41,7 +41,6 @@ import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinAttachmentDbRow, FinDocumentDbRow, FinInstallmentDbRow, FinLedgerEntryDbRow, FinSettlementDbRow, FinTransferDbRow } from './ledger.schema.js';
 import type {
-  AllocationRow,
   AttachmentRow,
   DocumentAggregate,
   DocumentPatch,
@@ -108,6 +107,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   deleteAttachment(tx: Tx, scope: FinanceScope, id: string): Promise<boolean>;
   /** Documento com rateio, parcelas, baixas e anexos; `null` se não for desta empresa. */
   findDocument(tx: Tx, scope: FinanceScope, id: string): Promise<DocumentAggregate | null>;
+  /** Os mesmos dados de `findDocument` para vários títulos, com o mesmo número de consultas que um só. Chave: id em minúsculas. */
+  findDocuments(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, DocumentAggregate>>;
   findSettlement(tx: Tx, scope: FinanceScope, id: string): Promise<SettlementRow | null>;
   /**
    * F3-FIX16 (M2): a baixa está ligada a uma conciliação ATIVA (linha do extrato conciliada, sem desfazer)? Opcional:
@@ -122,6 +123,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   /** F3-FIX2: renegociação desta empresa com as parcelas originais (replay da chave); `null` se não for dela. */
   findRenegotiation(tx: Tx, scope: FinanceScope, id: string): Promise<RenegotiationRow | null>;
   findByIdempotencyKey(tx: Tx, scope: FinanceScope, kind: IdempotencyKind, key: string): Promise<string | null>;
+  /** Chave de envio → id do título, para várias chaves de uma vez (só as que existem nesta empresa). */
+  findDocumentsByIdempotencyKey(tx: Tx, scope: FinanceScope, keys: readonly string[]): Promise<Map<string, string>>;
   listTitles(tx: Tx, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList>;
   listEntries(tx: Tx, scope: FinanceScope, filter: EntryFilter): Promise<LedgerEntryRow[]>;
   /** F3-FIX11: transferências originais (mais nova primeiro), com o estorno; as duas pontas no escopo de contas. */
@@ -364,32 +367,43 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
   }
 
   async findDocument(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<DocumentAggregate | null> {
-    if (!isLedgerUuid(id)) return null;
-    const [document] = await tx.select().from(finDocuments).where(and(
-      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), eq(finDocuments.id, id),
-    )).limit(1);
-    if (!document) return null;
+    return (await this.findDocuments(tx, scope, [id])).get(lower(String(id))) ?? null;
+  }
+
+  async findDocuments(tx: DatabaseTransaction, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, DocumentAggregate>> {
+    const found = new Map<string, DocumentAggregate>();
+    const wanted = [...new Set(ids.filter(isLedgerUuid).map(lower))];
+    if (wanted.length === 0) return found;
+    const documents = await tx.select().from(finDocuments).where(and(
+      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.id, wanted),
+    ));
+    if (documents.length === 0) return found;
+    const known = documents.map((document) => document.id);
     const allocations = await tx.select().from(finAllocations).where(and(
-      eq(finAllocations.tenantId, scope.tenantId), eq(finAllocations.companyId, scope.companyId), eq(finAllocations.documentId, id),
+      eq(finAllocations.tenantId, scope.tenantId), eq(finAllocations.companyId, scope.companyId), inArray(finAllocations.documentId, known),
     )).orderBy(asc(finAllocations.line));
     const installments = await tx.select().from(finInstallments).where(and(
-      eq(finInstallments.tenantId, scope.tenantId), eq(finInstallments.companyId, scope.companyId), eq(finInstallments.documentId, id),
+      eq(finInstallments.tenantId, scope.tenantId), eq(finInstallments.companyId, scope.companyId), inArray(finInstallments.documentId, known),
     )).orderBy(asc(finInstallments.number));
     const settlements = installments.length === 0 ? [] : await tx.select().from(finSettlements).where(and(
       eq(finSettlements.tenantId, scope.tenantId), eq(finSettlements.companyId, scope.companyId),
       inArray(finSettlements.installmentId, installments.map((installment) => installment.id)),
     )).orderBy(asc(finSettlements.createdAt), asc(finSettlements.id));
     const attachments = await tx.select().from(finDocumentAttachments).where(and(
-      eq(finDocumentAttachments.tenantId, scope.tenantId), eq(finDocumentAttachments.companyId, scope.companyId), eq(finDocumentAttachments.documentId, id),
+      eq(finDocumentAttachments.tenantId, scope.tenantId), eq(finDocumentAttachments.companyId, scope.companyId), inArray(finDocumentAttachments.documentId, known),
     )).orderBy(asc(finDocumentAttachments.createdAt), asc(finDocumentAttachments.id));
-    return {
-      document: toDocument(document),
-      allocations: allocations.map((row): AllocationRow => ({ documentId: row.documentId, line: row.line, categoryId: row.categoryId,
-        costCenterId: row.costCenterId, amountCents: row.amountCents })),
-      installments: installments.map(toInstallment),
-      settlements: settlements.map(toSettlement),
-      attachments: attachments.map(toAttachment),
-    };
+    const documentOf = new Map<string, string>();
+    for (const document of documents) found.set(document.id, { document: toDocument(document), allocations: [], installments: [], settlements: [], attachments: [] });
+    for (const row of allocations) {
+      found.get(row.documentId)!.allocations.push({ documentId: row.documentId, line: row.line, categoryId: row.categoryId, costCenterId: row.costCenterId, amountCents: row.amountCents });
+    }
+    for (const row of installments) {
+      documentOf.set(row.id, row.documentId);
+      found.get(row.documentId)!.installments.push(toInstallment(row));
+    }
+    for (const row of settlements) found.get(documentOf.get(row.installmentId)!)!.settlements.push(toSettlement(row));
+    for (const row of attachments) found.get(row.documentId)!.attachments.push(toAttachment(row));
+    return found;
   }
 
   async findSettlement(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<SettlementRow | null> {
@@ -499,6 +513,14 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), eq(table.idempotencyKey, key),
     )).limit(1);
     return row?.id ?? null;
+  }
+
+  async findDocumentsByIdempotencyKey(tx: DatabaseTransaction, scope: FinanceScope, keys: readonly string[]): Promise<Map<string, string>> {
+    if (keys.length === 0) return new Map();
+    const rows = await tx.select({ id: finDocuments.id, key: finDocuments.idempotencyKey }).from(finDocuments).where(and(
+      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.idempotencyKey, [...new Set(keys)]),
+    ));
+    return new Map(rows.flatMap((row) => (row.key === null ? [] : [[row.key, row.id] as const])));
   }
 
   async listTitles(tx: DatabaseTransaction, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList> {
@@ -696,6 +718,10 @@ function titleConditions(scope: FinanceScope, filter: TitleFilter, visibility: T
     conditions.push(sql`d.competence_date BETWEEN ${range.from}::date AND ${range.to}::date`);
   }
   if (filter.partyId) conditions.push(sql`d.party_id = ${filter.partyId}::uuid`);
+  if (filter.partyIds) conditions.push(sql`d.party_id = ANY (pg_catalog.string_to_array(${filter.partyIds.join(',')}, ',')::uuid[])`);
+  if (filter.openCents) {
+    conditions.push(sql`i.status IN ('aberta', 'parcial') AND i.amount_cents - i.paid_cents = ANY (pg_catalog.string_to_array(${filter.openCents.join(',')}, ',')::bigint[])`);
+  }
   if (filter.categoryId) conditions.push(allocationExists(sql`a.category_id`, filter.categoryId));
   if (filter.costCenterId) conditions.push(allocationExists(sql`a.cost_center_id`, filter.costCenterId));
   if (filter.bankAccountId) {

@@ -187,6 +187,8 @@ export const PARTY_PAGE_SIZE_MAX = 100;
 export interface PartiesRepository<Tx> {
   list(scope: PartyScope, query: PartyListQuery): Promise<PartyListResult>;
   get(scope: PartyScope, id: string): Promise<Party | null>;
+  /** O nome de cada pessoa pedida que existe, numa leitura só (rótulos de listas e relatórios). */
+  namesOf(scope: PartyScope, ids: readonly string[]): Promise<Map<string, string>>;
   findByDocument(scope: PartyScope, document: PartyDocument): Promise<Party | null>;
   create(tx: Tx, scope: PartyScope, input: PartyInput, actorId: string): Promise<Party>;
   update(tx: Tx, scope: PartyScope, id: string, patch: PartyPatch, actorId: string): Promise<{ before: Party; after: Party }>;

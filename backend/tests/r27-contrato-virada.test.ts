@@ -759,3 +759,35 @@ describe('mudar o contrato para "mais impostos"', () => {
     expect(recusa.message).toMatch(/não é gerada enquanto a nota não puder sair/u);
   });
 });
+
+describe('mudar a escolha da empresa não mexe no que já existe (REQ-R27-036)', () => {
+  it.each([['inclui', 'sem', 150_000], ['sem', 'inclui', 164_962]] as const)('de "%s" para "%s": venda, orçamento e contrato relidos iguais; só o novo segue a escolha nova', async (de, para, total) => {
+    const cadastroHoje = cadastro('2027-03-04');
+    const escolher = (priceTaxMode: 'inclui' | 'sem') => h.store.transaction(SCOPE, (tx) => h.salesRepository.saveSettings(tx, SCOPE, { priceTaxMode }, DONO));
+    const comando = (kind: 'venda' | 'orcamento', chave: string, expectedTotalCents: number) => ({ kind, idempotencyKey: chave, expectedTotalCents, partyId: h.cliente.id, issueDate: '2027-03-04', items: [{ itemId: h.suporte.id, quantity: '1', unitPriceCents: 150_000 }] });
+    const novoContrato = (chave: string) => cadastroHoje.create(contexto(), { idempotencyKey: chave, partyId: h.cliente.id, items: [{ itemId: h.suporte.id, quantity: '1', unitPriceCents: 150_000 }],
+      billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2027-03-10' } });
+    const vendasHoje = vendas('2027-03-04');
+    const modo = (valor: 'inclui' | 'sem') => (valor === 'sem' ? 'sem' : undefined);
+
+    await escolher(de);
+    const venda = await vendasHoje.create(h.salesContext(), comando('venda', 'venda-antes', total));
+    const orcamento = await vendasHoje.create(h.salesContext(), comando('orcamento', 'orcamento-antes', total));
+    const rascunho = await novoContrato('contrato-antes');
+    const ativo = await cadastroHoje.activate(contexto(), rascunho.id, { expectedTotalCents: total });
+    expect([venda.totals.totalCents, orcamento.totals.totalCents, venda.priceTaxMode, ativo.priceTaxMode]).toEqual([total, total, modo(de), modo(de)]);
+    const ler = async () => structuredClone({ venda: await h.salesRepository.get(SCOPE, venda.id), orcamento: await h.salesRepository.get(SCOPE, orcamento.id), contrato: await h.contracts.get(SCOPE, ativo.id),
+      titulos: await titulos.statusForSale(SCOPE, venda.id), composicoes: [...composicoes.rows.values()], proxima: (await cadastroHoje.detail(SCOPE, ativo)).nextCharge });
+    const antes = await ler();
+
+    await escolher(para);
+    expect(await ler()).toEqual(antes);
+    // O que já existia segue até o fim com o preço dele: o orçamento fecha e o contrato cobra pelo mesmo valor.
+    expect((await vendasHoje.convert(h.salesContext(), orcamento.id, { to: 'venda', idempotencyKey: 'fecha' })).totals.totalCents).toBe(total);
+    await rotina('2027-03-10');
+    expect(await cobrado(ativo.id)).toEqual([['2027-03', total]]);
+    // O novo segue a escolha nova.
+    const nova = await vendasHoje.create(h.salesContext(), comando('venda', 'venda-depois', para === 'sem' ? 164_962 : 150_000));
+    expect([nova.priceTaxMode, nova.totals.totalCents, (await novoContrato('contrato-depois')).priceTaxMode]).toEqual([modo(para), para === 'sem' ? 164_962 : 150_000, modo(para)]);
+  });
+});

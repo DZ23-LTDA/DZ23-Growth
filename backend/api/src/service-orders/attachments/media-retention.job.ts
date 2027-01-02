@@ -29,14 +29,14 @@ import { sql } from 'drizzle-orm';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
-import { lockLegalHolds } from '../../privacy/subject-requests/legal-hold-reach.js';
+import { keepLegalHolds, lockLegalHolds } from '../../privacy/subject-requests/legal-hold-reach.js';
 import { FinanceJobDegradedError } from '../../scheduler/finance-job-degraded.js';
 import { workerAuditRequest } from '../../scheduler/operations-worker.runtime.js';
 import { StorageService } from '../../storage/index.js';
 import { serviceOrderPrefix } from './orphan-photos.job.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
-import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseService, DatabaseTransaction, WhileLocked } from '../../database/index.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { ServiceOrderAttachmentKind, ServiceOrderScope } from '../service-order.types.js';
 
@@ -67,6 +67,11 @@ export interface MediaRetentionRuntime<Tx = unknown> {
   /** Os vencidos até `today` (data de negócio da empresa, `AAAA-MM-DD`), até `limit`, em ordem de prazo e id. */
   due(scope: ServiceOrderScope, today: string, limit: number): Promise<DueMedia[]>;
   storage: { deleteObject(key: string): Promise<unknown> };
+  /**
+   * Confere que o anexo continua vencido e só então age, FORA da transação. Até a ação acabar, quem registrar processo na empresa espera.
+   * `null` = não venceu mais, e nada foi feito.
+   */
+  whileDue<T>(scope: ServiceOrderScope, today: string, attachmentId: string, actor: string, act: (whileLocked: WhileLocked) => Promise<T>): Promise<T | null>;
   transaction<T>(scope: ServiceOrderScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Confere de novo o prazo e apaga a referência (na transação). `false` = não venceu mais; nada mudou. */
   markPurged(tx: Tx, scope: ServiceOrderScope, today: string, attachmentId: string, actor: string): Promise<boolean>;
@@ -143,12 +148,17 @@ export async function purgeExpiredMedia<Tx>(runtime: MediaRetentionRuntime<Tx>, 
       continue;
     }
     try {
-      await runtime.transaction(scope, async (tx) => {
-        if (!(await runtime.markPurged(tx, scope, today, item.attachmentId, MEDIA_RETENTION_SYSTEM_ACTOR))) throw new SkippedNotDue();
-        await runtime.storage.deleteObject(item.objectKey);
-        await runtime.audit(scope, eventOf('service_orders.media.retention_purged', item,
-          `Arquivo da ordem de serviço (${label}) apagado do armazenamento e a referência apagada: fim da guarda de ${MEDIA_RETENTION_YEARS} anos depois do fechamento da OS.`), tx);
+      const purged = await runtime.whileDue(scope, today, item.attachmentId, MEDIA_RETENTION_SYSTEM_ACTOR, async (whileLocked) => {
+        // O objeto antes da referência: se o armazenamento falhar, o anexo continua vencido e a próxima rodada tenta.
+        await whileLocked(() => runtime.storage.deleteObject(item.objectKey));
+        await runtime.transaction(scope, async (tx) => {
+          if (!(await runtime.markPurged(tx, scope, today, item.attachmentId, MEDIA_RETENTION_SYSTEM_ACTOR))) throw Object.assign(new Error('SERVICE_ORDER_MEDIA_PURGE_CHANGED'), { code: 'SERVICE_ORDER_MEDIA_PURGE_CHANGED' });
+          await runtime.audit(scope, eventOf('service_orders.media.retention_purged', item,
+            `Arquivo da ordem de serviço (${label}) apagado do armazenamento e a referência apagada: fim da guarda de ${MEDIA_RETENTION_YEARS} anos depois do fechamento da OS.`), tx);
+        });
+        return true;
       });
+      if (purged === null) throw new SkippedNotDue();
       report.purged += 1;
     } catch (error) {
       if (error instanceof SkippedNotDue) {
@@ -203,6 +213,15 @@ type DueRow = { id: unknown; service_order_id: unknown; kind: unknown; object_ke
 
 const isoOf = (value: unknown): string => (value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString());
 
+class Rehearsed extends Error {}
+
+async function purge(tx: Pick<DatabaseTransaction, 'execute'>, scope: ServiceOrderScope, today: string, attachmentId: string, actor: string): Promise<boolean> {
+  const result = await tx.execute(sql`
+    SELECT dz23_private.f6_service_order_media_purge(${scope.tenantId}, ${scope.companyId}, ${attachmentId}::uuid, ${today}::date, ${actor}) AS purged
+  `);
+  return (result.rows[0] as { purged: unknown } | undefined)?.purged === true;
+}
+
 /** Postgres (papel dz23_app, RLS da empresa) + as funções da 20261222000200; armazenamento e trilha vêm de fora. */
 export function postgresMediaRetentionRuntime(database: DatabaseService, deps: {
   storage: MediaRetentionRuntime['storage'];
@@ -224,14 +243,20 @@ export function postgresMediaRetentionRuntime(database: DatabaseService, deps: {
     },
     storage: deps.storage,
     transaction: (scope, work) => database.withTenantScope(scope, work),
-    async markPurged(tx, scope, today, attachmentId, actor) {
+    whileDue: (scope, today, attachmentId, actor, act) => database.withTenantScopeThen(scope, async (tx, hold) => {
       // Processo registrado agora espera o arquivo sair ou já é visto pela função.
       await lockLegalHolds(tx, scope);
-      const result = await tx.execute(sql`
-        SELECT dz23_private.f6_service_order_media_purge(${scope.tenantId}, ${scope.companyId}, ${attachmentId}::uuid, ${today}::date, ${actor}) AS purged
-      `);
-      return (result.rows[0] as { purged: unknown } | undefined)?.purged === true;
-    },
+      // A regra do vencimento é a da própria função: pergunta a ela e desfaz.
+      let due = false;
+      await tx.transaction(async (rehearsal) => {
+        due = await purge(rehearsal, scope, today, attachmentId, actor);
+        throw new Rehearsed();
+      }).catch((error: unknown) => { if (!(error instanceof Rehearsed)) throw error; });
+      if (due) await keepLegalHolds(hold, scope);
+      return due;
+    }, async (due, whileLocked) => (due ? act(whileLocked) : null)),
+    // A trava do processo já está com `whileDue`: pedir de novo, de outra conexão, entraria na fila atrás de quem a espera.
+    markPurged: purge,
     audit: deps.audit,
   };
 }

@@ -29,8 +29,9 @@
  */
 
 import {
-  EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState, eventErrorCode, eventScopeKey, isTransientDatabaseError, safeEventCursorBound,
+  EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState, eventErrorCode, eventScopeKey, safeEventCursorBound,
 } from '../../accounting-events/event-cursor.js';
+import { isTransientDatabaseError } from '../../database/transient-error.js';
 import { isPendingFiscalStatus, isRetryableFiscalStatus } from '../issuance/state-machine.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { autoIssuePendingId, isUuid } from './auto-issue.repository.js';

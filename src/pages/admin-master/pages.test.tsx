@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { AiMemoryPage, ApiKeysPage, BillingPage, HealthPage, IntegrationsPage, OverviewPage, WebhooksPage } from "./pages";
@@ -50,7 +51,7 @@ function renderWithQuery(ui: ReactElement) {
 
   return render(
     <QueryClientProvider client={client}>
-      {ui}
+      <MemoryRouter>{ui}</MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -104,7 +105,7 @@ describe("Admin Master pages", () => {
     const first = renderWithQuery(<OverviewPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/Estorno.*Não foi possível ligar a uma assinatura.*evt_1.*Contestação.*não terminou.*evt_2/u);
     expect(screen.getByRole("alert")).toHaveTextContent(/a Stripe não envia de novo sozinha.*evt_1/u);
-    expect(screen.getByRole("alert")).toHaveTextContent(/painel da Stripe.*reenviar.*Se for de outro produto, não há o que fazer.*Se continuar na lista/u);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Repita cada um em O que parou.*Se for de outro produto, não há o que fazer.*Se continuar na lista/u);
     first.unmount();
     repoMock.getOverview.mockResolvedValueOnce(overview([]));
     const second = renderWithQuery(<OverviewPage />);
@@ -136,6 +137,15 @@ describe("Admin Master pages", () => {
       expect(screen.getByRole("button", { name: "Próxima página" })).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "Liberar de novo" }));
       await waitFor(() => expect(repoMock.retryWebhook).toHaveBeenCalledWith("evt_p2"));
+    });
+
+    it("pagamento de uma página substituída: diz que já foi devolvido, e só dá para encerrar", async () => {
+      repoMock.getOverview.mockResolvedValue(overview({ unreleasedPayments: 1 }));
+      repoMock.listUnreleasedPayments.mockResolvedValue({ items: [{ ...pagamento("evt_1"), reason: "BILLING_CHECKOUT_NOT_CURRENT" }], total: 1, page: 1, pageSize: 20 });
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText(/o dinheiro devolvido ao cliente/u)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Liberar de novo" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Encerrar" })).toBeEnabled();
     });
 
     it("encerra só com desfecho e motivo escrito", async () => {

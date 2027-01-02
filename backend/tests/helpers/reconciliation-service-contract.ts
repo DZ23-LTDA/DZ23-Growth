@@ -119,6 +119,25 @@ export function reconciliationServiceContract(harness: () => ReconciliationHarne
     expect(await h().auditActions(fx.scope)).toContain('reconciliation.confirm');
   });
 
+  it('várias linhas pedidas juntas recebem, cada uma, as mesmas sugestões de quando é pedida sozinha', async () => {
+    const fx = await fixture(h());
+    const valores = [10_000, 20_000, 30_000, 10_000];
+    for (const [i, cents] of valores.entries()) await receivable(h(), fx, { cents, due: `2027-03-1${i}` });
+    const paga = await receivable(h(), fx, { cents: 55_500, due: '2027-03-10' });
+    await h().run(fx.scope, (tx) => h().ledgerService.settle(tx, webhookActor, fx.scope, { installmentId: paga.installments[0]!.id, paidOn: '2027-03-10', bankAccountId: fx.accountX, method: 'pix', source: 'cobranca',
+      sourceRef: `cob-${randomUUID()}`, idempotencyKey: `aviso-${randomUUID()}` }));
+    const lines: string[] = [];
+    for (const [i, amountCents] of [...valores, 55_500, -10_000, 77].entries()) {
+      lines.push(await h().addTransaction(fx.scope, { bankAccountId: fx.accountX, postedOn: `2027-03-1${i}`, amountCents, description: `PIX ${i}`, ...(i === 1 ? { counterpartyDocument: fx.document } : {}) }));
+    }
+    const juntas = await h().run(fx.scope, (tx) => h().service.suggestions(tx, fx.scope, 'all', lines));
+    expect(juntas.size).toBe(lines.length);
+    for (const line of lines) expect(juntas.get(line)).toEqual((await h().run(fx.scope, (tx) => h().service.suggestions(tx, fx.scope, 'all', [line]))).get(line));
+    expect(juntas.get(lines[0]!)!.length).toBeGreaterThan(0);
+    expect(juntas.get(lines[4]!)![0]).toMatchObject({ kind: 'baixa_existente' });
+    expect(juntas.get(lines[6]!)).toEqual([]);
+  });
+
   it('desfazer baixa_existente NÃO estorna a baixa do aviso: só desliga, e a linha volta a pendente', async () => {
     const fx = await fixture(h());
     const title = await receivable(h(), fx, { cents: 12_000, due: '2027-03-10' });

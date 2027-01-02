@@ -116,7 +116,7 @@ const LIMITATIONS: readonly string[] = Object.freeze([
   'Sem unidade de negócio: o financeiro soma a empresa inteira ou os centros de custo (e, no caixa, as contas) que o seu perfil vê.',
 ]);
 const PARTIAL_LIMITATION = 'Parcial pelo seu acesso: só os centros de custo (e, no caixa, as contas) que o seu perfil vê.';
-const RECONCILIATION_SOURCE = 'Razão financeiro nas categorias de resultado, na base e nos meses do período (por competência, mais o que falta nele do imposto das notas de venda, menos o crédito das compras)';
+const RECONCILIATION_SOURCE = 'Razão financeiro nas categorias de resultado, na base e nos meses do período (por competência, mais o que falta nele do imposto das notas de venda, menos o crédito das compras, inclusive a CBS e o IBS a recuperar)';
 const SALES_WITHOUT_NOTE_BY_UNIT = 'O aviso de venda sem nota autorizada conta só as vendas das unidades que o seu acesso alcança.';
 export const saleTaxesNotes = (taxes: DreSaleTaxes | undefined): string[] => {
   if (!taxes) return [];
@@ -124,8 +124,9 @@ export const saleTaxesNotes = (taxes: DreSaleTaxes | undefined): string[] => {
   const net = formatBRL(taxes.notesCents - taxes.purchaseCreditCents);
   const posted = taxes.postedCents === 0 ? [] : [`Confira as deduções: foram lançados ${formatBRL(taxes.postedCents)} de imposto sobre vendas. Pelas notas, o ICMS, o PIS e a Cofins do período são ${formatBRL(taxes.notesCents)}, `
     + `menos ${formatBRL(taxes.purchaseCreditCents)} de crédito das compras: ${net}. O lançado vale como esse imposto, e a DRE acertou ${formatBRL(taxes.addedCents)}. Se no lançado há outra dedução, como o ISS, o imposto das notas ficou menor do que é.`];
+  const reform = taxes.reformCreditCents ? [`CBS e IBS a recuperar das compras: ${formatBRL(taxes.reformCreditCents)} saíram da despesa e abatem os impostos cobrados do cliente, fora do resultado.`] : [];
   const byUnit = taxes.salesWithoutNoteByUnit ? [SALES_WITHOUT_NOTE_BY_UNIT] : [];
-  return taxes.salesWithoutNote === 0 ? [...posted, ...byUnit] : [...posted, `${taxes.salesWithoutNote} ${taxes.salesWithoutNote === 1 ? 'venda do período está' : 'vendas do período estão'} sem nota autorizada: o ICMS, o PIS e a Cofins ${taxes.salesWithoutNote === 1 ? 'dela' : 'delas'} não foram descontados.`, ...byUnit];
+  return taxes.salesWithoutNote === 0 ? [...posted, ...reform, ...byUnit] : [...posted, ...reform, `${taxes.salesWithoutNote} ${taxes.salesWithoutNote === 1 ? 'venda do período está' : 'vendas do período estão'} sem nota autorizada: o ICMS, o PIS e a Cofins ${taxes.salesWithoutNote === 1 ? 'dela' : 'delas'} não foram descontados.`, ...byUnit];
 };
 
 /** A mesma regra do `GET /api/finance/dre`: acesso de leitura às três fontes, sem "só os seus" nos títulos. */

@@ -81,6 +81,7 @@ export class InMemoryContractsRepository implements ContractsRepository<InMemory
         || (contract.nextBillingDate !== undefined && contract.nextBillingDate <= query.nextBillingUntil))
       .filter((contract) => q === undefined || normalizeSearch(`contrato ${contract.number} ${contract.notes ?? ''}`).includes(q))
       .sort((left, right) => right.number - left.number)
+      .slice(query.window?.offset ?? 0, query.window ? query.window.offset + query.window.limit : undefined)
       .map((contract) => {
         const { items, terms: _terms, ...summary } = structuredClone(contract);
         return { ...summary, itemCount: items.length };

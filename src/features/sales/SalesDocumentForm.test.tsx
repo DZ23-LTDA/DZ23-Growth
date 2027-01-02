@@ -125,6 +125,8 @@ describe("SalesDocumentForm (F2-G3)", () => {
     const totais = within(form).getByRole("region", { name: "Totais" });
     expect(within(totais).getByText("R$ 30,00")).toBeInTheDocument();
     expect(within(totais).getByTestId("total-documento")).toHaveTextContent("R$ 29,00");
+    // R27-D1: o rodapé, junto do botão, diz o mesmo que o resumo.
+    expect(within(form).getByText("Cliente paga:", { exact: false })).toHaveTextContent(/^Cliente paga: R\$\s29,00$/u);
 
     await user.click(within(form).getByRole("radio", { name: "Parcelado" }));
     await preencher(user, within(form).getByLabelText("Número de parcelas"), "2");
@@ -338,7 +340,7 @@ describe("SalesDocumentForm (F2-G3)", () => {
       await user.click(within(form).getByRole("button", { name: "Salvar" }));
       const confirmar = await screen.findByRole("button", { name: /^Confirmar por R\$\s1\.000,00$/u });
       const aviso = confirmar.closest('[role="alert"]')!;
-      expect(within(aviso as HTMLElement).getAllByRole("term").map((term) => term.textContent)).toEqual(["Preço combinado", "Total a cobrar"]);
+      expect(within(aviso as HTMLElement).getAllByRole("term").map((term) => term.textContent)).toEqual(["Preço combinado", "Cliente paga"]);
       expect(aviso).toHaveClass("border-warning/40");
       expect(aviso).not.toHaveClass("text-danger");
       await user.click(confirmar);
@@ -442,7 +444,7 @@ describe("SalesDocumentForm (F2-G3)", () => {
       renderSales(<SalesDocumentForm initialKind="recorrente" onDone={vi.fn()} />);
       const form = screen.getByRole("form", { name: "Nova venda recorrente" });
       await waitFor(() => expect(mocks.getSalesSettings).toHaveBeenCalled());
-      expect(within(form).getByText("Valor de cada cobrança")).toBeInTheDocument();
+      expect(within(form).getByText("Cliente paga em cada cobrança")).toBeInTheDocument();
       expect(within(form).queryByText(/impostos por fora|Os impostos entram/u)).toBeNull();
     });
   });

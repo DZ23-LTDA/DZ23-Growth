@@ -4,7 +4,7 @@
  * `fiscal.auto_issue.pending_resolve` na mesma transação. Quem pode o quê é da rota (`fiscal` ver / editar).
  */
 
-import { AutoIssueError } from './auto-issue.types.js';
+import { AUTO_ISSUE_WATERMARK_ALERT_MS, AutoIssueError } from './auto-issue.types.js';
 
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { AutoIssueBackend } from './auto-issue.repository.js';
@@ -30,6 +30,11 @@ export class AutoIssuePendingsService<Tx = unknown> {
     return this.backend.transaction(scope, (tx) => this.backend.repository.countPendings(tx, scope, {
       ...(filter.status ? { status: filter.status } : {}), ...(filter.establishmentId ? { establishmentId: filter.establishmentId } : {}),
     }));
+  }
+
+  /** PEND-287: desde quando a emissão automática está parada (o mesmo prazo do aviso da plataforma); `null` = em dia ou desligada. */
+  async delayedSince(scope: FiscalScope, now = new Date()): Promise<string | null> {
+    return this.backend.transaction(scope, (tx) => this.backend.repository.delayedSince(tx, scope, new Date(now.getTime() - AUTO_ISSUE_WATERMARK_ALERT_MS)));
   }
 
   async resolve(ctx: { scope: FiscalScope; actorId: string; audit(event: AutoIssueAuditEvent, tx: unknown): Promise<void> }, id: string, resolution: string):

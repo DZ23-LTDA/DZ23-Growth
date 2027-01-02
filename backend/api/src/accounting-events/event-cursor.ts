@@ -97,28 +97,7 @@ export const EVENT_TRANSIENT_MAX_ROUNDS = 30;
 
 export const eventScopeKey = (scope: AccountingScope) => `${scope.tenantId}|${scope.companyId}`;
 
-/**
- * FIX-O18 (S1): erro PASSAGEIRO do banco — o mesmo evento, tentado de novo, pode dar certo sem ninguém mexer: conflito de
- * serialização (40001), deadlock (40P01), trava indisponível (55P03), comando cancelado por tempo (57014), conexão (classe 08) e
- * o tempo esgotado pedindo conexão ao pool. FIX-O19 (T5): também o servidor derrubando a sessão, caindo ou subindo (57P01, 57P02,
- * 57P03), conexões esgotadas (53300), a rede (ECONNRESET, ECONNREFUSED, ETIMEDOUT) e o cliente do pool que perdeu a conexão. Os
- * consumidores do log NÃO contam rodada de erro por ele: a fila espera (e a rotina fica com falha na saúde), até
- * `EVENT_TRANSIENT_MAX_ROUNDS` rodadas seguidas no mesmo evento. O código pode vir na causa (o Drizzle embrulha o erro do `pg`).
- */
-const TRANSIENT_CODES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03', '57014', '57P01', '57P02', '57P03', '53300',
-  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT']);
-const TRANSIENT_MESSAGE = /timeout exceeded when trying to connect|connection terminated (unexpectedly|due to connection timeout)|connection error and is not queryable/iu;
 const ERROR_CHAIN_DEPTH = 5;
-
-export function isTransientDatabaseError(error: unknown): boolean {
-  let current = error as { code?: unknown; message?: unknown; cause?: unknown } | null | undefined;
-  for (let depth = 0; current && typeof current === 'object' && depth < ERROR_CHAIN_DEPTH; depth += 1) {
-    if (typeof current.code === 'string' && (TRANSIENT_CODES.has(current.code) || /^08[0-9A-Z]{3}$/u.test(current.code))) return true;
-    if (typeof current.message === 'string' && TRANSIENT_MESSAGE.test(current.message)) return true;
-    current = current.cause as typeof current;
-  }
-  return false;
-}
 
 /**
  * FIX-O19 (T8): o código estável do erro (o do domínio, o SQLSTATE do banco, o da rede), procurado também na causa — o Drizzle

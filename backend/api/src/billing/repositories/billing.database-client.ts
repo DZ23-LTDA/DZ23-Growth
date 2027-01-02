@@ -583,32 +583,22 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
    * F0-D6d (Codex D6c): a trava segura uma conexão enquanto `fn` usa outras do
    * mesmo pool (membros, usuários). O portão põe a mesma chave em fila sem
    * conexão e limita as travas simultâneas abaixo do pool; assim o corpo de
-   * quem tem a trava sempre acha conexão livre e o pool não esgota.
+   * quem tem a trava sempre acha conexão livre e o pool não esgota. A trava não abre transação: a contratação fala com a Stripe com ela na mão.
    */
   async withUsageLock<T>(input: { tenantId: string; companyId: string; lockKey: string }, fn: () => Promise<T>): Promise<T> {
     const key = `dz23:usage:${input.lockKey}:${input.tenantId}:${input.companyId}`;
-    return this.lockGate.run(key, () => this.database.withTenantScope(input, async (transaction) => {
-      await advisoryLock(transaction, key);
-      return fn();
-    }));
+    return this.lockGate.run(key, () => this.database.withSessionLock(key, fn));
   }
 
   /**
    * F0-D6e: trava por assinatura Stripe. A chave é o id da assinatura (único no banco);
    * o portão põe a mesma chave em fila sem conexão, como em withUsageLock. `fn` relê e
-   * grava por outras transações enquanto esta segura a trava até o fim.
+   * grava pelas transações dele, e chama a Stripe entre elas, com a trava na mão e nenhuma transação aberta. Se cair no meio, a intenção já
+   * gravada e a chave de repetição da Stripe deixam o próximo terminar sem cobrar de novo.
    */
   async withSubscriptionLock<T>(input: SubscriptionLockKey, fn: () => Promise<T>): Promise<T> {
     const key = `dz23:billing:stripe-subscription:${input.stripeSubscriptionId}`;
-    const locked = async (transaction: DatabaseTransaction) => {
-      await advisoryLock(transaction, key);
-      return fn();
-    };
-    // F0-D6f: sem tenant (deleted de assinatura desconhecida, provisionamento), a transação
-    // que segura a trava só leva a chave do id Stripe; a trava (advisory) é a mesma.
-    return this.lockGate.run(key, () => (input.tenantId && input.companyId
-      ? this.database.withTenantScope({ tenantId: input.tenantId, companyId: input.companyId }, locked)
-      : this.database.withRlsContext({ keys: { 'dz23.stripe_subscription_id': input.stripeSubscriptionId } }, locked)));
+    return this.lockGate.run(key, () => this.database.withSessionLock(key, fn));
   }
 
   /**
@@ -922,62 +912,62 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
   }
 
   async recordBillingEvent(event: BillingEventRecord): Promise<BillingEventRecord> {
-    if (!event.companyId) {
-      const result = await this.database.getClient().execute(sql`
-        SELECT record_unscoped_billing_event(
-          ${event.id}::uuid,
-          ${event.tenantId},
-          ${event.eventType},
-          ${event.status},
-          ${event.reasonCode ?? null},
-          ${JSON.stringify(event.metadata)}::jsonb,
-          ${new Date(event.createdAt)}::timestamptz
-        ) AS id
-      `);
-      const row = result.rows[0] as { id?: string } | undefined;
-      if (row?.id !== event.id) throw new Error('BILLING_WRITE_FAILED');
-      return event;
-    }
-    const rows = await this.database.withTenantScope({
-      tenantId: event.tenantId,
-      companyId: event.companyId,
-    }, async (transaction) => (
-      this.client(transaction)
-        .insert(billingEvents)
-        .values({
-          id: event.id,
-          tenantId: event.tenantId,
-          companyId: event.companyId,
-          eventType: event.eventType,
-          status: event.status,
-          reasonCode: event.reasonCode ?? null,
-          metadata: event.metadata,
-          createdAt: new Date(event.createdAt),
-        })
-        .returning()
-        .execute() as Promise<Array<{
-          id: string;
-          tenantId: string;
-          companyId?: string | null;
-          eventType: string;
-          status: string;
-          reasonCode?: string | null;
-          metadata: Record<string, unknown>;
-          createdAt: Date;
-        }>>
-    ));
+    const { companyId } = event;
+    return companyId
+      ? this.database.withTenantScope({ tenantId: event.tenantId, companyId }, (transaction) => this.insertBillingEvent(transaction, { ...event, companyId }))
+      : this.insertUnscopedEvent(this.database.getClient(), event);
+  }
 
-    const row = requiredRow(rows);
-    return {
-      id: row.id,
-      tenantId: row.tenantId,
-      ...(row.companyId ? { companyId: row.companyId } : {}),
-      eventType: row.eventType as BillingEventRecord['eventType'],
-      status: row.status as BillingEventRecord['status'],
-      ...(row.reasonCode ? { reasonCode: row.reasonCode } : {}),
-      metadata: row.metadata,
-      createdAt: row.createdAt.toISOString(),
+  private async insertUnscopedEvent(client: Pick<DatabaseTransaction, 'execute'>, event: BillingEventRecord): Promise<BillingEventRecord> {
+    const result = await client.execute(sql`
+      SELECT record_unscoped_billing_event(
+        ${event.id}::uuid,
+        ${event.tenantId},
+        ${event.eventType},
+        ${event.status},
+        ${event.reasonCode ?? null},
+        ${JSON.stringify(event.metadata)}::jsonb,
+        ${new Date(event.createdAt)}::timestamptz
+      ) AS id
+    `);
+    const row = result.rows[0] as { id?: string } | undefined;
+    if (row?.id !== event.id) throw new Error('BILLING_WRITE_FAILED');
+    return event;
+  }
+
+  private async insertBillingEvent(transaction: DatabaseTransaction, event: BillingEventRecord & { companyId: string }): Promise<BillingEventRecord> {
+    const rows = await (this.client(transaction)
+      .insert(billingEvents)
+      .values({
+        id: event.id,
+        tenantId: event.tenantId,
+        companyId: event.companyId,
+        eventType: event.eventType,
+        status: event.status,
+        reasonCode: event.reasonCode ?? null,
+        metadata: event.metadata,
+        createdAt: new Date(event.createdAt),
+      })
+      .returning()
+      .execute() as Promise<BillingEventRow[]>);
+    return billingEventFromRow(requiredRow(rows));
+  }
+
+  /** Comparar e gravar na mesma transação, com a empresa (ou o e-mail) travada: dois pedidos juntos entram um de cada vez, e o segundo lê o primeiro. */
+  async recordCurrentCheckout(event: BillingEventRecord, previous: string | undefined): Promise<boolean> {
+    const { companyId } = event;
+    const ownerEmail = String(event.metadata.ownerEmail ?? '');
+    const write = async (transaction: DatabaseTransaction): Promise<boolean> => {
+      const key = `dz23:billing:checkout-vigente:${companyId ? `${event.tenantId}:${companyId}` : ownerEmail.toLowerCase()}`;
+      await advisoryLock(transaction, key);
+      const current = companyId
+        ? (await this.latestCheckoutEvent(transaction, event.tenantId, companyId))?.metadata.checkoutSessionId
+        : (await this.latestPublicCheckout(transaction, ownerEmail))?.checkoutSessionId;
+      if (current !== previous) return false;
+      await (companyId ? this.insertBillingEvent(transaction, { ...event, companyId }) : this.insertUnscopedEvent(transaction, event));
+      return true;
     };
+    return companyId ? this.database.withTenantScope({ tenantId: event.tenantId, companyId }, write) : this.database.getClient().transaction(write);
   }
 
   async getCheckoutEvent(checkoutSessionId: string): Promise<BillingEventRecord | undefined> {
@@ -1039,43 +1029,30 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
   }
 
   async getLatestCheckoutEvent(tenantId: string, companyId: string): Promise<BillingEventRecord | undefined> {
-    const rows = await this.database.withTenantScope({ tenantId, companyId }, async (transaction) => (
-      this.client(transaction).select()
-        .from(billingEvents)
-        .where(and(
-          eq(billingEvents.eventType, 'checkout_session_created'),
-          eq(billingEvents.tenantId, tenantId),
-          eq(billingEvents.companyId, companyId),
-          isNull(billingEvents.deletedAt),
-        ))
-        .orderBy(desc(billingEvents.createdAt))
-        .limit(1)
-        .execute() as Promise<Array<{
-          id: string;
-          tenantId: string;
-          companyId?: string | null;
-          eventType: string;
-          status: string;
-          reasonCode?: string | null;
-          metadata: Record<string, unknown>;
-          createdAt: Date;
-        }>>
-    ));
-    const row = rows[0];
-    return row ? {
-      id: row.id,
-      tenantId: row.tenantId,
-      ...(row.companyId ? { companyId: row.companyId } : {}),
-      eventType: row.eventType as BillingEventRecord['eventType'],
-      status: row.status as BillingEventRecord['status'],
-      ...(row.reasonCode ? { reasonCode: row.reasonCode } : {}),
-      metadata: row.metadata,
-      createdAt: row.createdAt.toISOString(),
-    } : undefined;
+    return this.database.withTenantScope({ tenantId, companyId }, (transaction) => this.latestCheckoutEvent(transaction, tenantId, companyId));
+  }
+
+  private async latestCheckoutEvent(transaction: DatabaseTransaction, tenantId: string, companyId: string): Promise<BillingEventRecord | undefined> {
+    const rows = await (this.client(transaction).select()
+      .from(billingEvents)
+      .where(and(
+        eq(billingEvents.eventType, 'checkout_session_created'),
+        eq(billingEvents.tenantId, tenantId),
+        eq(billingEvents.companyId, companyId),
+        isNull(billingEvents.deletedAt),
+      ))
+      .orderBy(desc(billingEvents.createdAt))
+      .limit(1)
+      .execute() as Promise<BillingEventRow[]>);
+    return rows[0] && billingEventFromRow(rows[0]);
   }
 
   async getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined> {
-    const result = await this.database.getClient().execute(sql`
+    return this.latestPublicCheckout(this.database.getClient(), ownerEmail);
+  }
+
+  private async latestPublicCheckout(client: Pick<DatabaseTransaction, 'execute'>, ownerEmail: string): Promise<OpenedCheckout | undefined> {
+    const result = await client.execute(sql`
       SELECT checkout_session_id, created_at FROM public.get_latest_public_billing_checkout(${ownerEmail})
     `);
     const row = result.rows[0] as { checkout_session_id: string; created_at: Date | string } | undefined;

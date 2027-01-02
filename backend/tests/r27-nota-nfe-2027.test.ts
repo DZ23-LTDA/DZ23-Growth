@@ -229,11 +229,8 @@ describe('Simples que paga CBS e IBS por fora (NT 2026.005, 2.1 a 2.3)', () => {
   });
 
   it('a guia única e o regime normal não declaram opção nenhuma', () => {
-    for (const doc of [guiaUnica('1', VIRADA.primeiro), venda2027('V02')]) {
-      const body = corpo(doc);
-      expect(body.emitente).not.toHaveProperty('tpRegimeIBSCBS');
-      expect(body.itens[0]).not.toHaveProperty('cAtivSN');
-    }
+    for (const doc of [guiaUnica('1', VIRADA.primeiro), venda2027('V02')]) expect(corpo(doc).emitente).not.toHaveProperty('tpRegimeIBSCBS');
+    expect(corpo(venda2027('V02')).itens[0]).not.toHaveProperty('cAtivSN');
   });
 
   it('opção declarada em nota de quem não é do Simples: recusa', () => {
@@ -250,6 +247,91 @@ describe('Simples que paga CBS e IBS por fora (NT 2026.005, 2.1 a 2.3)', () => {
     let campo: unknown;
     try { corpo(doc, false); } catch (error) { campo = (error as Json).field; }
     expect(campo).not.toBe('estabelecimento.tpRegimeIbsCbs');
+  });
+});
+
+describe('total do item e da nota sem imposto cobrado (NT 2025.002 v1.62, VB01-05, VB01-10 e W60-05: homologação 29/03/2027, produção 26/04/2027)', () => {
+  const VESPERA = '2027-03-28';
+  const DESDE = '2027-03-29';
+  const totais = (body: Json) => [body.itens.map((item: Json) => item.vItem_cents), body.total.vNF_cents, body.total.vNFTot_cents];
+  const devolucaoDe2026 = (data: string) => {
+    const doc = comData(dz23Referenciado('devolucao', { cfop: '1202', itens: [{ quantidade: '1', unitario: 100_000, icmsPpm: 180_000, pis: false, reforma: true }] }) as Json, data);
+    doc.operacao.impostos.pisCofins.cst = '98';
+    return doc;
+  };
+
+  it('Simples na guia única: os dois totais iguais ao preço, e o pagamento também', () => {
+    const montar = (data: string) => corpo(guiaUnica('1', data), false);
+    expect(totais(montar(VESPERA))).toEqual([[undefined], 100_000, undefined]);
+    for (const data of [DESDE, '2027-04-27']) {
+      const body = montar(data);
+      expect(totais(body), data).toEqual([[100_000], 100_000, 100_000]);
+      expect(pagos(body), data).toEqual([100_000]);
+      expect(() => simuladorConfere(body, 'nfe'), data).not.toThrow();
+    }
+  });
+
+  it('MEI não leva o grupo nem os totais dele', () => {
+    expect(totais(corpo(guiaUnica('4', '2027-04-27'), false))).toEqual([[undefined], 100_000, undefined]);
+  });
+
+  it('devolução de nota de 2026: o total da nota soma o CBS e o IBS destacados na original, e o vNF continua o valor devolvido', () => {
+    expect(totais(corpo(devolucaoDe2026(VESPERA), false))).toEqual([[undefined], 100_000, undefined]);
+    const body = corpo(devolucaoDe2026(DESDE), false);
+    const { gCBS, vIBS_cents: ibs } = body.itens[0].IBSCBS.gIBSCBS;
+    expect(totais(body)).toEqual([[100_000 + gCBS.vCBS_cents + ibs], 100_000, 100_000 + gCBS.vCBS_cents + ibs]);
+    expect(body.pag.detPag).toEqual([{ indPag: '0', tPag: '90', vPag_cents: 0 }]);
+    expect(() => simuladorConfere(body, 'nfe')).not.toThrow();
+  });
+});
+
+describe('código da atividade do Simples na guia única (NT 2026.005 v1.01, 2.2 e 2.3, cAtivSN)', () => {
+  const SEM_CODIGO = undefined;
+  const venda = (mudar: (doc: Json) => void = () => undefined, data = '2027-01-02', crt: '1' | '4' = '1'): Json => {
+    const doc = guiaUnica(crt, data);
+    mudar(doc);
+    return doc;
+  };
+  const codigo = (doc: Json) => corpo(doc).itens[0].cAtivSN;
+
+  it('CRT 1: CST, cClassTrib e o código 01 da revenda; sem valores de CBS e IBS e sem gTribSN; o contrato do emissor aceita', () => {
+    for (const data of ['2027-01-01', VIRADA.ultimo, VIRADA.primeiro]) {
+      const body = corpo(venda(undefined, data));
+      expect(body.itens[0], data).toMatchObject({ cAtivSN: '01', IBSCBS: { CST: '000', cClassTrib: '000001' } });
+      expect(JSON.stringify(body), data).not.toMatch(/gIBSCBS|gTribSN|tpRegimeIBSCBS/u);
+      expect(() => simuladorConfere(body, 'nfe'), data).not.toThrow();
+    }
+  });
+
+  it('a nota do caixa também leva, e o excesso de sublimite (CRT 2) também', () => {
+    expect(codigo(guiaUnica('1', '2027-01-02', { modelo: 'nfce', destinatario: 'nao_identificado' }))).toBe('01');
+    const excesso = comData(dz23Documento({ itens: [{ quantidade: '1', unitario: 100_000, icmsPpm: 180_000 }] }) as Json, '2027-01-02');
+    excesso.estabelecimento = { ...excesso.estabelecimento, crt: '2', regime: 'simples_excesso_sublimite' };
+    expect(codigo(excesso)).toBe('01');
+  });
+
+  it.each(['5101', '5102', '5103', '5104', '5105', '5106', '5401', '5402', '5403', '5405', '6101', '6102', '6404'])('CFOP %s, venda de mercadoria: 01', (cfop) => {
+    expect(codigo(venda((doc) => { doc.itens[0].cfop = cfop; }))).toBe('01');
+  });
+
+  it.each(['5152', '5910', '5915', '5949', '5929', '7102'])('CFOP %s não diz qual é a atividade: a nota vai sem o código', (cfop) => {
+    expect(codigo(venda((doc) => { doc.itens[0].cfop = cfop; }))).toBe(SEM_CODIGO);
+  });
+
+  it('no Amazonas, produção própria pode ser do Anexo II e vai sem o código; a revenda é 01', () => {
+    const doAmazonas = (cfop: string) => venda((doc) => { doc.estabelecimento.uf = 'AM'; doc.destinatario.uf = 'AM'; doc.itens[0].cfop = cfop; });
+    expect([codigo(doAmazonas('5101')), codigo(doAmazonas('5401')), codigo(doAmazonas('5102'))]).toEqual([SEM_CODIGO, SEM_CODIGO, '01']);
+  });
+
+  it('operação sem incidência (CST 410) e devolução: sem o código', () => {
+    expect(codigo(venda((doc) => { doc.itens[0].reforma = { cst: '410', cClassTrib: '410001' }; }))).toBe(SEM_CODIGO);
+    const { finalidade, referencias, tipoOperacao, origem } = dz23Referenciado('devolucao') as Json;
+    expect(codigo(venda((doc) => Object.assign(doc, { finalidade, referencias, tipoOperacao, origem })))).toBe(SEM_CODIGO);
+  });
+
+  it('MEI não informa, e a nota de 2026 sai como sempre saiu', () => {
+    expect(codigo(venda(undefined, '2027-01-02', '4'))).toBe(SEM_CODIGO);
+    expect(codigo(venda(undefined, '2026-12-31'))).toBe(SEM_CODIGO);
   });
 });
 

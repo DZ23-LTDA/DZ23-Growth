@@ -105,7 +105,11 @@ describe('o que não fecha é recusado', () => {
       body.pag.detPag[0].vPag_cents = 92_072;
       expect(recusa(body), data).toMatch(esperado);
     }
-    expect(recusa(corpo(guiaUnica('1', ETAPA_3), false)), 'CRT 1 só com CST e cClassTrib').toMatch(/^REGRA_LEIAUTE.*1004/u);
+    const simples = corpo(guiaUnica('1', ETAPA_3), false);
+    expect(recusa(simples), 'CRT 1 só com CST e cClassTrib').toBe('aceito');
+    delete simples.itens[0].vItem_cents;
+    delete simples.total.vNFTot_cents;
+    expect(recusa(simples), 'a mesma nota sem os totais').toMatch(/^REGRA_LEIAUTE.*1004/u);
   });
 
   it('NF-e sem PIS e COFINS: só com a dispensa ligada e só desde 01/01/2027', () => {
@@ -132,6 +136,7 @@ describe('operação, destinatário e classificação: o que o emissor recusa', 
     ['idDest 2 na mesma UF', nota, (body) => { body.idDest = '2'; body.itens[0].CFOP = '6102'; }, /^REGRA_LEIAUTE.*772/u],
     ['idDest 1 com outra UF', nota, (body) => { body.destinatario.uf = 'RJ'; }, /^REGRA_LEIAUTE.*773/u],
     ['contribuinte sem inscrição estadual', nota, (body) => { delete body.destinatario.IE; }, /^REGRA_LEIAUTE.*728/u],
+    ['não contribuinte que não é consumidor final', nota, (body) => { body.destinatario.indIEDest = '9'; delete body.destinatario.IE; }, /^REGRA_LEIAUTE.*696/u],
     ['isento de inscrição com a inscrição', nota, (body) => { body.destinatario.indIEDest = '2'; }, /^REGRA_LEIAUTE.*791/u],
     ['total do IBS do município', nota, (body) => { body.total.IBSCBSTot.gIBS.gIBSMun.vIBSMun_cents += 7; }, /^TOTAL_DIVERGENTE.*vIBSMun/u],
     ['alíquota da CBS que não é a do ano', nota, (body) => { body.itens[0].IBSCBS.gIBSCBS.gCBS.pCBS_ppm = 87_000; }, /^REGRA_LEIAUTE.*1037/u],
@@ -150,6 +155,16 @@ describe('operação, destinatário e classificação: o que o emissor recusa', 
     expect(recusa(body), 'antes da mudança').toBe('aceito');
     mudar(body);
     expect(recusa(body)).toMatch(esperado);
+  });
+
+  it.each([['exportação', (body: ReturnType<typeof nota>) => { body.idDest = '3'; }], ['nota de entrada', (body: ReturnType<typeof nota>) => { body.tpNF = '0'; }]])('%s para não contribuinte que não é consumidor final: a regra 696 não vale', (_nome, mudar) => {
+    const body = nota();
+    Object.assign(body, { indFinal: '0' });
+    body.destinatario.indIEDest = '9';
+    delete body.destinatario.IE;
+    expect(recusa(structuredClone(body))).toMatch(/696/u);
+    mudar(body);
+    expect(recusa(body)).not.toMatch(/696/u);
   });
 
   it('devolução de nota de 2026 em janeiro de 2027 leva as alíquotas de 2026: aceita (exceção 2 das regras), e a venda não', () => {

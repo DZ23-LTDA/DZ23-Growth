@@ -145,8 +145,8 @@ const schemas = {
   pendings: {
     tags, security, summary: 'Pendências da emissão automática ("Nota não emitida automaticamente: <motivo>")',
     description: 'Query status? (aberta | resolvida), establishmentId?, limit? (1–200, padrão 50). Mais nova primeiro. Perfil com notas fiscais só dos seus: '
-      + 'lista vazia com count 0 e restricted: true. count = total com os mesmos filtros (além do limit). Exige notas fiscais: ver.',
-    response: { 200: ok('{ items, count, restricted }'), 400: E400, 401: E401, 403: E403 },
+      + 'lista vazia com count 0 e restricted: true. count = total com os mesmos filtros (além do limit). delayedSince = desde quando a emissão ligada está parada há mais de 30 minutos, ou null. Exige notas fiscais: ver.',
+    response: { 200: ok('{ items, count, restricted, delayedSince }'), 400: E400, 401: E401, 403: E403 },
   },
   resolve: {
     tags, security, params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
@@ -248,11 +248,12 @@ export async function registerFiscalAutoIssueRoutes(app: FastifyInstance, depend
   app.get('/api/fiscal/v2/auto-issue/pendings', { schema: schemas.pendings, preValidation: accessFirst('fiscal', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = pendingsQuery.parse(request.query ?? {});
-    if (await ownOnlyFiscal(request, 'view')) return successResponse({ items: [], count: 0, restricted: true }, request.id);
+    if (await ownOnlyFiscal(request, 'view')) return successResponse({ items: [], count: 0, restricted: true, delayedSince: null }, request.id);
     const filter = { ...(query.status ? { status: query.status } : {}), ...(query.establishmentId ? { establishmentId: query.establishmentId } : {}) };
     const items = await pendings.list(session.scope, { ...filter, ...(query.limit ? { limit: query.limit } : {}) });
     // FIX-O9 (item 8): `count` = total com os mesmos filtros (o sino mostra o total, não o tamanho da página).
-    return successResponse({ items: await pendingsWithNames(items), count: await pendings.count(session.scope, filter), restricted: false }, request.id);
+    return successResponse({ items: await pendingsWithNames(items), count: await pendings.count(session.scope, filter), restricted: false,
+      delayedSince: await pendings.delayedSince(session.scope) }, request.id);
   });
 
   app.post('/api/fiscal/v2/auto-issue/pendings/:id/resolve', { schema: schemas.resolve, preValidation: accessFirst('fiscal', 'edit') }, async (request) => {

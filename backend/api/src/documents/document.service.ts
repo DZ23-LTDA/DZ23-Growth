@@ -1,9 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { HeldLockLostError, withoutLock } from '../database/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/index.js';
 import { buildContentDisposition, logQuotaCleanupFailure, ObjectKeyBuilder, reportQuotaReconfirmFailure, STORAGE_RESERVATION_GRACE_SECONDS, StorageError, validateFileContent, validateUpload } from '../storage/index.js';
 import { DocumentError, documentNotFound, documentShareNotFound, documentUploadNotFound } from './document.types.js';
 
+import type { WhileLocked } from '../database/index.js';
 import type { DocumentRepository } from './document.repository.js';
 import type { DocumentAuditAction, DocumentScope, DocumentUploadSession, TenantDocument } from './document.types.js';
 import type { QuotaCleanupLogger, StorageQuotaPort, StorageService } from '../storage/index.js';
@@ -202,10 +204,9 @@ export class DocumentService {
     return this.requireDocument(input, input.documentId);
   }
 
-  /** `ownerId`: só os documentos desta pessoa (perfil "só os seus"). */
-  async listDocuments(scope: DocumentScope, ownerId?: string) {
+  async listDocuments(scope: DocumentScope, options?: Parameters<DocumentRepository['listDocuments']>[1]) {
     validateScope(scope);
-    return this.repository.listDocuments(scope, ownerId);
+    return this.repository.listDocuments(scope, options);
   }
 
   /** O envio em andamento, para conferir de quem é antes de mexer nele. */
@@ -225,7 +226,7 @@ export class DocumentService {
     return document;
   }
 
-  async deleteDocument(input: DocumentScope & { documentId: string; actorId: string; requestId: string }) {
+  async deleteDocument(input: DocumentScope & { documentId: string; actorId: string; requestId: string; whileLocked?: WhileLocked }) {
     validateScope(input);
     const document = await this.requireDocument(input, input.documentId);
     // F0-D6d (Qwen D): já excluído devolve de novo (idempotente) — o retry acerta a cota.
@@ -238,8 +239,10 @@ export class DocumentService {
       || await this.retentionGuard?.isUnderLegalRetention({ tenantId: input.tenantId, companyId: input.companyId }, { objectKey: document.objectKey, sha256: document.sha256 })) {
       throw new DocumentError('DOCUMENT_UNDER_LEGAL_RETENTION', 'Documento sob guarda legal fiscal (XML ou PDF de nota): não pode ser apagado durante o prazo legal.', 409);
     }
-    try { await this.storage.deleteObject(document.objectKey); }
-    catch { throw new DocumentError('DOCUMENT_STORAGE_UNAVAILABLE', 'Document storage is temporarily unavailable.', 503); }
+    try { await (input.whileLocked ?? withoutLock)(() => this.storage.deleteObject(document.objectKey)); }
+    catch (error) {
+      if (error instanceof HeldLockLostError) throw error;
+      throw new DocumentError('DOCUMENT_STORAGE_UNAVAILABLE', 'Document storage is temporarily unavailable.', 503); }
     const deletedAt = this.now();
     const deleted = await this.repository.markDocumentDeleted({ scope: input, id: document.id, deletedAt, audit: audit(document, 'document', input.actorId, input.requestId, 'document.deleted', deletedAt) });
     if (!deleted) throw new DocumentError('DOCUMENT_STATE_CONFLICT', 'Document state changed before deletion.', 409);

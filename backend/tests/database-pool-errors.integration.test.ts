@@ -14,6 +14,8 @@ import { runOmnichannelOutboxWorkerFromProcess } from '../api/src/scheduler/omni
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
+import type { FastifyRequest } from 'fastify';
+
 /*
  * Queda real de conexão: o servidor encerra a conexão (pg_terminate_backend) parada no pool, em uso entre dois comandos, no meio de um comando e
  * no próprio "begin". Vale para o pool da aplicação, o dos agendadores, o do envio do atendimento e o do motor de migração (que aqui só confere o
@@ -146,10 +148,12 @@ describeWithDatabase('queda de conexão do Postgres', () => {
     }
   });
 
-  it('pedido HTTP em andamento responde 500 pelo tratador comum, sem detalhe do banco, e o seguinte responde 200', async () => {
+  it('pedido HTTP em andamento responde 503 "tente de novo", sem detalhe do banco, é feito uma vez só, e o seguinte responde 200', async () => {
     const app = Fastify({ logger: false });
     await registerErrorHandlerPlugin(app);
-    app.get('/consulta', async (request) => database.getClient().transaction(async (tx) => {
+    let feitos = 0;
+    const consultar = async (request: FastifyRequest) => database.getClient().transaction(async (tx) => {
+      feitos += 1;
       const { pid } = await pidOf(tx);
       if ((request.query as { derrubar?: string }).derrubar) {
         await kill(appUrl, pid);
@@ -157,12 +161,19 @@ describeWithDatabase('queda de conexão do Postgres', () => {
       }
       await tx.execute(sql`SELECT 1`);
       return { ok: true };
-    }));
+    });
+    app.get('/consulta', consultar);
+    app.post('/consulta', consultar);
     try {
-      const failed = await app.inject('/consulta?derrubar=1');
-      expect(failed.statusCode).toBe(500);
-      expect(failed.json()).toMatchObject({ error: { code: 'INTERNAL_SERVER_ERROR' } });
-      expect(failed.body).not.toMatch(/terminat|select|connection/iu);
+      for (const method of ['GET', 'POST'] as const) {
+        feitos = 0;
+        const failed = await app.inject({ method, url: '/consulta?derrubar=1' });
+        expect([failed.statusCode, failed.headers['retry-after']]).toEqual([503, '5']);
+        expect(failed.json()).toMatchObject({ error: { code: 'REQUEST_INTERRUPTED', details: {} } });
+        expect(failed.body).not.toMatch(/terminat|select|connection|postgres|57P01|ECONN/iu);
+        // Repetir é de quem pediu: o servidor não refaz o pedido, nem o que só lê nem o que grava.
+        expect(feitos).toBe(1);
+      }
       const next = await app.inject('/consulta');
       expect([next.statusCode, next.json()]).toEqual([200, { ok: true }]);
     } finally {

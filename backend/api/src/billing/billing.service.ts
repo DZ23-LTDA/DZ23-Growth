@@ -89,9 +89,11 @@ export class BillingService {
         ? {
           retrieveCheckoutEvent: (id, sessionId) => gateway.retrieveCheckoutEvent!(id, sessionId),
           ...(gateway.retrieveCheckoutSession ? { retrieveCheckoutSession: (sessionId: string, id: string) => gateway.retrieveCheckoutSession!(sessionId, id) } : {}),
+          ...(gateway.undoCheckout ? { undoCheckout: (checkout: { checkoutSessionId: string; stripeSubscriptionId: string }) => gateway.undoCheckout!(checkout) } : {}),
         }
         : undefined,
       gateway.planChange ? this.planChanges : undefined,
+      gateway.retrieveEvent ? { retrieveEvent: (id) => gateway.retrieveEvent!(id) } : undefined,
     );
     this.portalAllowsPlanChange = gateway.portalAllowsPlanChange?.bind(gateway);
     this.payments = new PaymentCheckService(this.repository, gateway, this.planChanges, this.webhooks);
@@ -331,6 +333,10 @@ export class BillingRepositoryProxy implements BillingRepository {
 
   async getLatestPublicCheckout(...args: Parameters<BillingRepository['getLatestPublicCheckout']>) {
     return (await this.repository()).getLatestPublicCheckout(...args);
+  }
+
+  async recordCurrentCheckout(...args: Parameters<BillingRepository['recordCurrentCheckout']>) {
+    return (await this.repository()).recordCurrentCheckout(...args);
   }
 
   async getWebhookEvent(...args: Parameters<BillingRepository['getWebhookEvent']>) {

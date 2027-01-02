@@ -24,6 +24,10 @@ export class InMemoryUserRepository implements UserRepository {
     return this.users.find((user) => user.id === input.userId);
   }
 
+  async getUsersByIds(userIds: readonly string[]): Promise<Map<string, User>> {
+    return new Map(this.users.filter((user) => userIds.includes(user.id)).map((user) => [user.id, user]));
+  }
+
   async getUserByEmail(input: UserLookupByEmail): Promise<User | undefined> {
     const normalizedEmail = normalizeUserEmail(input.email);
 

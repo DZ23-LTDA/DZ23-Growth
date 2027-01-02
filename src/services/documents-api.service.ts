@@ -1,3 +1,4 @@
+import { pagePath, readAllPages } from '@/lib/all-pages';
 import { api } from '@/lib/api';
 
 export type StoredDocumentDto = { id: string; filename: string; mimeType: string; sizeBytes: number; sha256: string; status: string; createdAt: string };
@@ -6,7 +7,9 @@ type UploadResponse = { uploadSession: { id: string }; uploadUrl: string };
 const companyQuery = (companyId: string) => `?companyId=${encodeURIComponent(companyId)}`;
 
 export const DocumentsApiClient = {
-  async list(companyId: string) { return (await api.get<Envelope<StoredDocumentDto[]>>(`/api/storage/documents${companyQuery(companyId)}`, { retry: false, skipGlobalErrorHandler: true })).data; },
+  async list(companyId: string) {
+    return readAllPages((page) => api.get<Envelope<StoredDocumentDto[]> & { meta?: { hasMore?: boolean } }>(pagePath(`/api/storage/documents${companyQuery(companyId)}`, page), { retry: false, skipGlobalErrorHandler: true }));
+  },
   async upload(companyId: string, file: File): Promise<StoredDocumentDto> {
     const bytes = await file.arrayBuffer(); const hash = await crypto.subtle.digest('SHA-256', bytes); const sha256 = [...new Uint8Array(hash)].map((value) => value.toString(16).padStart(2, '0')).join('');
     const requested = (await api.post<Envelope<UploadResponse>>(`/api/documents/uploads${companyQuery(companyId)}`, { filename: file.name, mimeType: file.type || 'application/octet-stream', sizeBytes: file.size, sha256 }, { retry: false, idempotencyKey: `document-upload:${crypto.randomUUID()}`, skipGlobalErrorHandler: true })).data;

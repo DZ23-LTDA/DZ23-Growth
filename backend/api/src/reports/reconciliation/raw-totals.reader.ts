@@ -620,6 +620,7 @@ export function nextOpenTaxes(open: OpenTaxes, month: { notes: bigint; credits: 
 /**
  * O imposto das notas de venda, menos o crédito das compras, que falta nas deduções. O lançado à mão (fora as devoluções) já conta, no mês dele ou num
  * seguinte: por isso a conta anda desde um ano antes do período, e só os meses do período somam.
+ * A CBS e o IBS a recuperar das compras do período voltam para o resultado inteiros: não passam pela guia desses impostos.
  */
 async function missingSaleTaxes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
   const ruled = ruledPeriod(query);
@@ -633,8 +634,9 @@ async function missingSaleTaxes(tx: DatabaseTransaction, query: RawTotalsQuery):
     const { all } = await companyTaxes(tx, part, false);
     const row = await one(tx, sql`SELECT (${ledgerResult(part, 'competencia', sql`-e.amount_cents`, sql`${GROUP} = 'deducoes' AND c.id <> ${defaultCategoryId(query, 'devolucoes')}::uuid AND c.system_key IS DISTINCT FROM 'devolucoes_notas'`)}) AS posted`);
     const posted = big(row.posted) > 0n ? big(row.posted) : 0n;
-    const next = nextOpenTaxes(open, { notes: all, credits: await boughtCredits(tx, part), posted });
-    if (part.to >= ruled.from) missing += openTaxes(next) - openTaxes(open);
+    const { credits, reform } = await boughtCredits(tx, part);
+    const next = nextOpenTaxes(open, { notes: all, credits, posted });
+    if (part.to >= ruled.from) missing += openTaxes(next) - openTaxes(open) - reform;
     open = next;
   }
   return missing;

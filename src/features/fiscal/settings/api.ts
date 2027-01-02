@@ -579,6 +579,8 @@ export interface AutoIssuePendingList {
   restricted: boolean;
   /** FIX-O9 (c): total com os mesmos filtros (além do limite), do servidor; 0 para "só os seus". */
   count: number;
+  /** Desde quando a emissão automática ligada está parada (ISO, do servidor); `null` = em dia. */
+  delayedSince?: string | null;
 }
 
 export interface AutoIssuePendingsQuery {
@@ -629,7 +631,8 @@ export async function listAutoIssuePendings(query: AutoIssuePendingsQuery): Prom
   if (query.limit) params.limit = query.limit;
   const data = unwrap<Partial<AutoIssuePendingList>>(await api.get("/api/fiscal/v2/auto-issue/pendings", { query: params, skipGlobalErrorHandler: true }));
   const items = Array.isArray(data?.items) ? data.items : [];
-  return { items, restricted: data?.restricted === true, count: typeof data?.count === "number" && Number.isSafeInteger(data.count) && data.count >= 0 ? data.count : items.length };
+  return { items, restricted: data?.restricted === true, count: typeof data?.count === "number" && Number.isSafeInteger(data.count) && data.count >= 0 ? data.count : items.length,
+    delayedSince: typeof data?.delayedSince === "string" ? data.delayedSince : null };
 }
 
 export async function resolveAutoIssuePending(id: string, resolution: string): Promise<AutoIssuePending> {

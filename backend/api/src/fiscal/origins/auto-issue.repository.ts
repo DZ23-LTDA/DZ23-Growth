@@ -61,6 +61,8 @@ export interface AutoIssueRepository<Tx = unknown> {
   /** FIX-O9 (item 8): total com os mesmos filtros da lista (sem o limite). */
   countPendings(tx: Tx, scope: FiscalScope, filter: Omit<PendingFilter, 'limit'>): Promise<number>;
   countOpenPendings(tx: Tx, scope: FiscalScope, establishmentId: string): Promise<number>;
+  /** PEND-287: quando foi gravado o evento mais antigo que a emissão ligada ainda não leu, se é anterior a `before`; `null` = em dia. */
+  delayedSince(tx: Tx, scope: FiscalScope, before: Date): Promise<string | null>;
   findPending(tx: Tx, scope: FiscalScope, id: string, options?: { lock?: boolean }): Promise<AutoIssuePendingRow | null>;
   resolvePending(tx: Tx, scope: FiscalScope, id: string, input: { resolution: string; resolvedBy: string }): Promise<AutoIssuePendingRow | null>;
   /** Último `seq` consumido (cria o cursor em 0 na primeira vez). Concorrência: `advanceCursor` compara e troca. */
@@ -272,6 +274,18 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
       WHERE tenant_id = ${scope.tenantId}::uuid AND company_id = ${scope.companyId}::uuid AND status = 'aberta'
         AND (establishment_id = ${establishmentId}::uuid OR establishment_id IS NULL)`);
     return Number((result.rows[0] as { total?: number } | undefined)?.total ?? 0);
+  }
+
+  async delayedSince(tx: DatabaseTransaction, scope: FiscalScope, before: Date) {
+    const result = await run(tx, sql`SELECT e.recorded_at FROM public.accounting_events AS e
+      WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.event_type = ANY (${textArray(AUTO_ISSUE_EVENT_TYPES)})
+        AND e.seq > COALESCE((SELECT c.last_seq FROM public.accounting_event_cursors AS c
+          WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.consumer = ${AUTO_ISSUE_CONSUMER}), 0)
+        AND e.recorded_at >= (SELECT pg_catalog.min(s.enabled_at) FROM public.fiscal_auto_issue_settings AS s
+          WHERE s.tenant_id = ${scope.tenantId}::uuid AND s.company_id = ${scope.companyId}::uuid AND s.enabled)
+      ORDER BY e.seq LIMIT 1`);
+    const at = iso((result.rows[0] as { recorded_at?: Date | string } | undefined)?.recorded_at ?? null);
+    return at !== null && Date.parse(at) < before.getTime() ? at : null;
   }
 
   async findPending(tx: DatabaseTransaction, scope: FiscalScope, id: string, options: { lock?: boolean } = {}) {
@@ -518,6 +532,14 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
   async countOpenPendings(_tx: unknown, scope: FiscalScope, establishmentId: string) {
     return this.pendings.filter((item) => sameScope(item, scope) && item.status === 'aberta'
       && (item.establishmentId === establishmentId.toLowerCase() || item.establishmentId === null)).length;
+  }
+
+  async delayedSince(_tx: unknown, scope: FiscalScope, before: Date) {
+    const since = Math.min(...this.settings.filter((item) => sameScope(item, scope) && item.enabled).map((item) => Date.parse(item.enabledAt!)));
+    const cursor = BigInt(this.cursors.get(this.cursorKey(scope)) ?? '0');
+    const oldest = this.events.find((item) => sameScope(item, scope) && this.visible(item) && BigInt(item.seq) > cursor
+      && (AUTO_ISSUE_EVENT_TYPES as readonly string[]).includes(item.type) && Date.parse(item.recordedAt) >= since);
+    return oldest && Date.parse(oldest.recordedAt) < before.getTime() ? oldest.recordedAt : null;
   }
 
   async findPending(_tx: unknown, scope: FiscalScope, id: string) {

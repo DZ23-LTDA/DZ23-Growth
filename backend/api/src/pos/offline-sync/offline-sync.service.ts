@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
-import { isTransientDatabaseError } from '../../accounting-events/event-cursor.js';
+import { isTransientDatabaseError } from '../../database/transient-error.js';
 import { PlanLicenseRequiredError } from '../../billing/usage/plan-limit.service.js';
 import { expandKitComponents, isInventoryLedgerError } from '../../inventory/ledger/index.js';
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';

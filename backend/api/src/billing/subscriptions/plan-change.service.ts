@@ -241,8 +241,19 @@ export class PlanChangeService {
     if (!this.gateway?.planChange) return;
     for (const { stripeSubscriptionId, status, paidUntil } of await this.repository.listSubscriptions(scope)) {
       if (!stripeSubscriptionId || stripeSubscriptionId === except || (TERMINAL_SUBSCRIPTION_STATUSES.has(status) && !paidUntil)) continue;
-      await this.locked(scope, stripeSubscriptionId, () => this.sync(stripeSubscriptionId));
+      await this.locked(scope, stripeSubscriptionId, () => this.sync(stripeSubscriptionId)).catch(async (error: unknown) => {
+        if (!(error instanceof PlanChangeError && error.cause instanceof UnknownAtProvider)) throw error;
+        await this.reportUnknown(scope, stripeSubscriptionId);
+      });
     }
+  }
+
+  /** A Stripe não conhece esta assinatura da empresa: não há o que recalcular nela. As outras seguem, e uma pessoa a vê em "O que parou". */
+  private async reportUnknown({ tenantId, companyId }: Scope, stripeSubscriptionId: string): Promise<void> {
+    await this.repository.recordBillingEvent({
+      id: crypto.randomUUID(), tenantId, companyId, eventType: 'subscription_unknown_at_provider', status: 'recorded', reasonCode: 'STRIPE_SUBSCRIPTION_UNKNOWN',
+      metadata: { stripeSubscriptionId }, createdAt: new Date().toISOString(),
+    });
   }
 
   /** Há devolução ou contestação na história da empresa? Então cada pagamento novo muda até quando vai o tempo pago. */
@@ -322,7 +333,14 @@ export class PlanChangeService {
     const facts: Facts = { sources: [stripeSubscriptionId], live: [], others: [], movements: [...own] };
     if (!hasReversal([...own, ...others.flatMap(({ movements }) => movements)])) return facts;
     for (const { sources: [id], movements } of others) {
-      const state = await provider.state(id!);
+      const state = await provider.state(id!).catch((error: unknown) => {
+        if (error instanceof UnknownAtProvider) return undefined;
+        throw error;
+      });
+      if (!state) {
+        await this.reportUnknown(local!, id!);
+        continue;
+      }
       facts.others.push(state);
       if (state.endedByRequest) continue;
       facts.sources.push(id!);
@@ -597,7 +615,7 @@ export class PlanChangeService {
     try {
       return await talk(guarded(provider));
     } catch (error) {
-      if (error instanceof ProviderFailure) throw notConfirmed(error.cause);
+      if (error instanceof ProviderFailure) throw notConfirmed(error instanceof UnknownAtProvider ? error : error.cause);
       throw error;
     }
   }
@@ -617,6 +635,8 @@ export class PlanChangeService {
 }
 
 class ProviderFailure extends Error {}
+/** A Stripe respondeu que a assinatura não existe; sem resposta é outra coisa, e o aviso tem de ser repetido. */
+class UnknownAtProvider extends ProviderFailure {}
 
 /** Só a falha da Stripe vira 503 da troca; erro do banco ou recusa nossa seguem como são. */
 function guarded(provider: ProviderPlanChange): ProviderPlanChange {
@@ -624,7 +644,9 @@ function guarded(provider: ProviderPlanChange): ProviderPlanChange {
     try { return await work; } catch (cause) { throw new ProviderFailure('provider', { cause }); }
   };
   return {
-    state: (id) => call(provider.state(id)),
+    state: (id) => call(provider.state(id)).catch((error: ProviderFailure) => {
+      throw (error.cause as { statusCode?: unknown } | undefined)?.statusCode === 404 ? new UnknownAtProvider('unknown', { cause: error.cause }) : error;
+    }),
     quote: (...args) => call(provider.quote(...args)),
     paidInvoices: (id) => call(provider.paidInvoices(id)),
     changePrice: (...args) => call(provider.changePrice(...args)),

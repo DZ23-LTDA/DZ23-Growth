@@ -324,6 +324,11 @@ describeWithDatabase('cobrança F0-D6g no Postgres real', () => {
           return snapshot('active');
         },
       });
+      // Só a sessão vigente da empresa abre assinatura: esta foi aberta depois das outras, e o checkout a grava antes de entregar o endereço.
+      const anterior = (await repository.getLatestCheckoutEvent(scope.tenantId, scope.companyId))?.metadata.checkoutSessionId;
+      expect(await repository.recordCurrentCheckout({
+        id: randomUUID(), ...scope, eventType: 'checkout_session_created', status: 'recorded', metadata: { checkoutSessionId: `cs_d6g_auth_unpaid_${run}` }, createdAt: new Date().toISOString(),
+      }, typeof anterior === 'string' ? anterior : undefined)).toBe(true);
       await signed(webhooks, authenticatedCheckout(`cs_d6g_auth_unpaid_${run}`, stripeId));
       expect(await subscriptionOf(stripeId)).toMatchObject({ ...scope, status: 'unpaid' });
     });

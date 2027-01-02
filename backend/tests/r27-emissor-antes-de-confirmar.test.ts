@@ -198,3 +198,49 @@ describe('serviço, contrato e caixa', () => {
     expect(await porta({}).readiness(SCOPE, 'nfce')).toBeNull();
   });
 });
+
+describe('o motivo só fala da empresa de quem pergunta (REQ-R27-022)', () => {
+  const OUTRA = { tenantId: SCOPE.tenantId, companyId: 'company-SINTETICO-outra' };
+  const SEGREDOS = ['Cliente Reservado', 'Produto Reservado', 'conexao-SINTETICO', CNPJ, NAO_DECLARA, DECLARA, OUTRA.companyId, SCOPE.companyId, '99888777000166'];
+  const semDadoDeEmpresa = (recusa: Recusa) => {
+    const texto = JSON.stringify({ mensagem: recusa.message, codigo: recusa.code, detalhes: recusa.details });
+    for (const segredo of SEGREDOS) expect(texto).not.toContain(segredo);
+  };
+
+  async function daOutra() {
+    const cliente = await h.parties.create(undefined, OUTRA, { kind: 'pf', roles: ['customer'], name: 'Cliente Reservado' } as never, 'dono-da-outra');
+    const item = await h.catalog.transaction((tx) => h.catalog.create(tx, OUTRA, { type: 'produto', format: 'simples', name: 'Produto Reservado', sku: 'RES', unit: 'UN', salePriceCents: 77_777,
+      fiscal: { ncm: '94036000', origin: 0 } } as never, 'dono-da-outra'));
+    return { cliente, item };
+  }
+
+  it('item ou cliente de outra empresa responde igual ao que não existe', async () => {
+    const { cliente, item } = await daOutra();
+    const nada = '00000000-0000-4000-8000-00000000ffff';
+    const linha = (itemId: string) => ({ items: [{ itemId, quantity: '1', unitPriceCents: 100_000 }] });
+    const resposta = async (extra: Extra) => { const recusa = await erro(vendas({}).create(h.salesContext(), pedido(extra))); semDadoDeEmpresa(recusa);
+      return { code: recusa.code, statusCode: recusa.statusCode, message: recusa.message, details: recusa.details }; };
+    const trocar = (valor: unknown, de: string) => JSON.parse(JSON.stringify(valor).replaceAll(de, 'ID')) as unknown;
+    expect(trocar(await resposta(linha(item.id)), item.id)).toEqual(trocar(await resposta(linha(nada)), nada));
+    expect(trocar(await resposta({ partyId: cliente.id }), cliente.id)).toEqual(trocar(await resposta({ partyId: nada }), nada));
+  });
+
+  it('nenhum motivo traz nome, documento, chave ou conexão, mesmo quando o erro de dentro traz', async () => {
+    const comDado = Object.assign(new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED'), { message: `${OUTRA.companyId} Cliente Reservado 99888777000166 ${NAO_DECLARA}` });
+    for (const emissor of [{}, { erro: new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED') }, { erro: comDado }, { baseUrl: 'http://127.0.0.1:9' }]) {
+      const recusa = await erro(vendas(emissor).create(h.salesContext(), pedido()));
+      expect(recusa.code).toBe('SALES_FISCAL_NOT_READY');
+      semDadoDeEmpresa(recusa);
+    }
+    semDadoDeEmpresa(await erro(vendas({}, TRAVA_FECHADA).create(h.salesContext(), pedido())));
+  });
+
+  it('a pergunta ao emissor leva só a empresa de quem vende', async () => {
+    const perguntas: unknown[] = [];
+    const emitter = liveSaleEmitter(() => ({ forIssue: async (scope) => { perguntas.push(scope); throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED'); } }));
+    const pergunta = { model: 'nfe' as const, establishmentId: '0c5a0000-0000-4000-8000-00000000a001', crt: '3', issuedOn: HOJE };
+    const [minha, dela] = [await emitter.ask(SCOPE, pergunta), await emitter.ask(OUTRA, pergunta)];
+    expect(perguntas).toEqual([SCOPE, OUTRA]);
+    expect(minha).toEqual(dela);
+  });
+});

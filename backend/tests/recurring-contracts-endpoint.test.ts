@@ -192,6 +192,16 @@ describe('F2-D3: acesso em contracts decidido pelo perfil antes do corpo', () =>
     expect((await call(f.app, 'leitor', 'POST', `/api/sales/contracts/${created.id}/activate`, {})).status).toBe(403);
   });
 
+  it('a lista sai em páginas, do maior número para o menor, e diz se há mais', async () => {
+    const f = await buildFixture();
+    const ids = [(await create(f, 'dono')).id, (await create(f, 'dono')).id, (await create(f, 'dono')).id].reverse();
+    const pagina = async (page: number) => (await f.app.inject({ method: 'GET', url: `/api/sales/contracts?page=${page}&pageSize=2`, headers: { 'x-test-actor': 'dono' } })).json() as { data: { items: Array<{ id: string }> }; meta: unknown };
+    const [primeira, segunda] = [await pagina(1), await pagina(2)];
+    expect([...primeira.data.items, ...segunda.data.items].map(({ id }) => id)).toEqual(ids);
+    expect([primeira.meta, segunda.meta]).toEqual([{ page: 1, pageSize: 2, hasMore: true }, { page: 2, pageSize: 2, hasMore: false }]);
+    expect((await call(f.app, 'dono', 'GET', '/api/sales/contracts?pageSize=201')).status).toBe(400);
+  });
+
   it('perfil vazio: toda rota do fragmento f2-contratos nega com 403 ACCESS_*, mesmo com corpo vazio', async () => {
     const f = await buildFixture();
     const problems: string[] = [];

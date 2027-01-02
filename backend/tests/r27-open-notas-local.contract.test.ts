@@ -34,9 +34,10 @@ interface Prova {
 const prova = await import(pathToFileURL(fileURLToPath(new URL('../scripts/provas/open-notas-local.mjs', import.meta.url))).href) as Prova;
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** Rodada de 22/12/2026 no commit abaixo. Mudou para melhor: troque aqui, com a evidência. Mudou para pior: não libere. */
-const COMMIT_DA_LINHA_DE_BASE = '2ff4aa62efaac96bce752ceeb1bc73d903cd1a0f';
-const OPENAPI_DA_LINHA_DE_BASE = 'dc496913aa96fb7559434cfca00d37ee33772be54a80091881c6a7abd18245a6';
+/** Rodada de 02/01/2027 no commit abaixo. Mudou para melhor: troque aqui, com a evidência. Mudou para pior: não libere. */
+const COMMIT_DA_LINHA_DE_BASE = 'aa20c8be4ab37880cb8095b22153701edd87a2e6';
+/** O mesmo `openapi.json` com fim de linha do Windows, como o git o grava lá, e como está no repositório do emissor. */
+const OPENAPI_DA_LINHA_DE_BASE = ['3db206522dcab3821d946744744636b2e7ada94bab4c974d6124a8d6dc333e38', 'c39ff586d324108d9d3b0165bca997ced815b43f9ae96ea1e4ccca2e3f9c1754'];
 const LINHA_DE_BASE: Readonly<Record<string, readonly string[]>> = {
   // Aceitos.
   aceito: [
@@ -64,7 +65,8 @@ const LINHA_DE_BASE: Readonly<Record<string, readonly string[]>> = {
     '0.2027-04-27.nfce.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2027-04-27.nfe.mei.sem-IBSCBS.com-a-ponte',
     '0.2027-04-27.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfe.mei.sem-IBSCBS.como-sai-do-DZ23',
     '0.2027-04-27.nfe.simples.sem-IBSCBS.com-a-ponte', '0.2027-04-27.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-04-27.nfe.simples.sem-IBSCBS.como-sai-do-DZ23', '1.2026-12-31.nfce.mei.com-IBSCBS', '1.2026-12-31.nfce.mei.sem-IBSCBS',
+    '0.2027-04-27.nfe.simples.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2027-04-27.nfce.simples.so-CST.como-sai-do-DZ23', '0.2027-04-27.nfe.simples.so-CST.como-sai-do-DZ23', '1.2026-12-31.nfce.mei.com-IBSCBS', '1.2026-12-31.nfce.mei.sem-IBSCBS',
     '1.2026-12-31.nfce.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2026-12-31.nfce.mei.sem-PIS-COFINS', '1.2026-12-31.nfce.simples.cAtivSN',
     '1.2026-12-31.nfce.simples.cAtivSN.gTribSN', '1.2026-12-31.nfce.simples.completo-pela-NT', '1.2026-12-31.nfce.simples.gIBSCBS-cheio-sem-opcao',
     '1.2026-12-31.nfce.simples.gTribSN', '1.2026-12-31.nfce.simples.gTribSN.vItem-e-vNFTot', '1.2026-12-31.nfce.simples.sem-IBSCBS',
@@ -122,8 +124,7 @@ const LINHA_DE_BASE: Readonly<Record<string, readonly string[]>> = {
   ],
   "REGRA_LEIAUTE[total/vNFTot(1004)]": [
     '0.2027-04-27.nfce.simples.so-CST.com-a-ponte', '0.2027-04-27.nfce.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-04-27.nfce.simples.so-CST.como-sai-do-DZ23', '0.2027-04-27.nfe.simples.so-CST.com-a-ponte',
-    '0.2027-04-27.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfe.simples.so-CST.como-sai-do-DZ23',
+    '0.2027-04-27.nfe.simples.so-CST.com-a-ponte', '0.2027-04-27.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
     '1.2027-04-27.nfce.simples.cAtivSN', '1.2027-04-27.nfce.simples.cAtivSN.gTribSN', '1.2027-04-27.nfce.simples.gTribSN',
     '1.2027-04-27.nfce.simples.so-CST', '1.2027-04-27.nfce.simples.so-CST.total-zerado-do-DZ23', '1.2027-04-27.nfe.simples.cAtivSN',
     '1.2027-04-27.nfe.simples.cAtivSN.gTribSN', '1.2027-04-27.nfe.simples.gTribSN', '1.2027-04-27.nfe.simples.so-CST',
@@ -177,7 +178,7 @@ const LINHA_DE_BASE: Readonly<Record<string, readonly string[]>> = {
   "estado 10 modelos com motor": [
     '0.2026-12-31.capacidades.como-sai-do-DZ23',
   ],
-  "estado ok: Simulador do open_notas_br (contrato v2) respondendo — sem valor fiscal.": [
+  "estado ok: Simulador do emissor fiscal (contrato v2) respondendo — sem valor fiscal.": [
     '0.2026-12-31.saude.como-sai-do-DZ23',
   ],
   "EVENTO_NAO_PERMITIDO_NO_ESTADO": [
@@ -186,7 +187,7 @@ const LINHA_DE_BASE: Readonly<Record<string, readonly string[]>> = {
   "FISCAL_PROVIDER_REJECTED: O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado. documento.det[1].prod.NCM: NCM do produto obrigatório no contrato do emissor (2 ou 8 dígitos).": [
     '0.2026-12-31.dce.como-sai-do-DZ23',
   ],
-  "FISCAL_PROVIDER_REJECTED: O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado. O que fazer: emita esta nota no site do Emissor Nacional da NFS-e. Se a empresa tem conta na Focus NFe, o suporte do DZ23 pode ligá-la para a NFS-e. Motivo: documento.valores.trib.tribFed: o emis": [
+  "FISCAL_PROVIDER_REJECTED: O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado. O que fazer: emita esta nota no site do Emissor Nacional da NFS-e. Se a empresa tem conta na Focus NFe, o suporte do DZ23 pode ligá-la para a NFS-e. Motivo: documento.cLocEmi: no emissor fiscal e": [
     '0.2026-12-31.nfse_nacional.como-sai-do-DZ23',
   ],
   "REGRA_LEIAUTE[?(523)]": [
@@ -337,6 +338,6 @@ describe('R27-A4: linha de base do emissor', () => {
     expect(rodada.rede.tentativas_do_emissor_durante_os_casos).toEqual([]);
     expect(rodada.casos.filter((c) => Object.values(c.xsd ?? {}).some((v) => v !== 'passa')).map((c) => c.id)).toEqual([]);
     expect(mudancas(rodada.casos)).toEqual([]);
-    if (rodada.commit === COMMIT_DA_LINHA_DE_BASE) expect(rodada.openapi_sha256).toBe(OPENAPI_DA_LINHA_DE_BASE);
+    if (rodada.commit === COMMIT_DA_LINHA_DE_BASE) expect(OPENAPI_DA_LINHA_DE_BASE).toContain(rodada.openapi_sha256);
   });
 });

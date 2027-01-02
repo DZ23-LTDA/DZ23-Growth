@@ -1,7 +1,7 @@
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import {
-  DEFAULT_STATEMENT_TIMEOUT_MS, ReportEngineError, buildReportScope, postgresCompanyTimeZone, postgresReportReadExecutor, reportRunContextOf, reportSessionOf,
+  DEFAULT_STATEMENT_TIMEOUT_MS, ReportEngineError, buildReportScope, companyModuleGate, postgresCompanyTimeZone, postgresReportReadExecutor, reportRunContextOf, reportSessionOf,
 } from '../reports/engine/index.js';
 import { postgresCustomerHealthReader } from '../reports/indicators/customer-health.reader.js';
 import { HEALTH_BANDS, HEALTH_SOURCES, HEALTH_SOURCE_MODULES, customerHealth } from '../reports/indicators/customer-health.service.js';
@@ -104,17 +104,7 @@ export async function registerCustomerHealthRoutes(app: FastifyInstance, depende
   const executor = dependencies.executor ?? postgresReportReadExecutor(app.database);
   const reader = dependencies.reader ?? postgresCustomerHealthReader;
   const timeZoneOf = dependencies.timeZoneOf ?? postgresCompanyTimeZone(app.database);
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
-    try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      // Módulo desligado, fora da licença ou do plano (4xx): a fonte não entra. Falha do banco (5xx) sobe.
-      const status = (error as { statusCode?: unknown })?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  });
+  const moduleEnabled = dependencies.moduleEnabled ?? companyModuleGate(app);
 
   const accessFirst = async (request: FastifyRequest) => {
     reportSessionOf(request);

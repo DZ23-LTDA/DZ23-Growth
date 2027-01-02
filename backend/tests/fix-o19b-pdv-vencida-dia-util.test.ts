@@ -46,12 +46,12 @@ function fakeTransaction(installment: Installment, timeZone: unknown, reads: str
       amount_cents: String(amount), paid_cents: row.status === 'paga' ? String(amount) : '0' };
   });
   const execute = async (query: SQL) => {
-    const text = new PgDialect().sqlToQuery(query).sql;
+    const { sql: text, params } = new PgDialect().sqlToQuery(query);
     reads.push(text);
-    if (text.includes('public.sales_documents')) return { rows: [{ internal_notes: posMirrorMarker(posSaleId) }] };
+    if (text.includes('public.sales_documents')) return { rows: [{ id: params[2], internal_notes: posMirrorMarker(posSaleId) }] };
     if (text.includes('public.pos_finance_ledger_entries')) {
       return { rows: [{
-        payment_index: 0, record_id: null, amount_cents: installment.amountCents ?? '10000', installment_id: installmentId,
+        sale_id: params[2], payment_index: 0, record_id: null, amount_cents: installment.amountCents ?? '10000', installment_id: installmentId,
         installment_status: installment.status, installment_amount_cents: installment.amountCents ?? '10000',
         installment_paid_cents: installment.paidCents ?? '0', installment_due_date: installment.dueDate,
       }] };

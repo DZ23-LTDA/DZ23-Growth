@@ -120,6 +120,15 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
     return row ? structuredClone(row.doc) : null;
   }
 
+  async getMany(scope: SalesScope, ids: readonly string[]): Promise<Map<string, SalesDocument>> {
+    const found = new Map<string, SalesDocument>();
+    for (const id of ids) {
+      const row = this.alive(scope, id);
+      if (row) found.set(row.doc.id, structuredClone(row.doc));
+    }
+    return found;
+  }
+
   async lock(_tx: InMemorySalesTransaction, scope: SalesScope, id: string): Promise<SalesDocument | null> {
     return this.get(scope, id);
   }

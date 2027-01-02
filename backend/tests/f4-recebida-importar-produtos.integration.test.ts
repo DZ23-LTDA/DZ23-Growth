@@ -83,7 +83,7 @@ describeWithDatabase('F4-F3 (I4): importar produtos da nota recebida no PostgreS
     audit = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(database), nodeEnv: 'test' });
     const backend: ReceivedProductImportBackend<DatabaseTransaction> = postgresReceivedProductImportBackend(database);
     // O objeto do XML vem do armazenamento (mesma leitura da conta a pagar sugerida); aqui, servido em memória.
-    service = new ReceivedProductImportService({ backend: { ...backend, xml: { read: async (_tx, _scope, id) => xmlOf.get(id) ?? null } } });
+    service = new ReceivedProductImportService({ backend: { ...backend, xml: { read: async (_scope, id) => xmlOf.get(id) ?? null } } });
     await admin.query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino SINTETICO F4-F3 produtos', 'active')", [tenantId, `tenant-f4f3p-${tenantId}`]);
     const a = await company('12345678000195');
     scope = a.scope;

@@ -17,6 +17,8 @@ import type { PlatformPaymentClosure } from "@/types/platform-admin";
 
 const repo = getPlatformAdminRepository();
 const REASON_MIN = 3;
+/** O servidor já cancelou e devolveu: não há o que liberar. */
+const REPLACED = "BILLING_CHECKOUT_NOT_CURRENT";
 
 /** Pagamento confirmado cujo acesso falhou: o servidor confere na Stripe e libera uma vez só. */
 function ReleasePaymentButton({ id }: { id: string }) {
@@ -59,7 +61,7 @@ function CloseForm({ id, onDone }: { id: string; onDone: () => void }) {
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (ready) close.mutate({ outcome, reason: written }); }}>
         <DialogHeader>
           <DialogTitle>Encerrar sem liberar o acesso?</DialogTitle>
-          <DialogDescription>Antes, cancele a assinatura e devolva o dinheiro no painel da Stripe. O DZ23 confere lá e não cancela nem devolve nada sozinho.</DialogDescription>
+          <DialogDescription>Antes, cancele a assinatura e devolva o dinheiro no painel da Stripe. O DZ23 confere lá; encerrar não cancela nem devolve nada.</DialogDescription>
         </DialogHeader>
         {close.isError && <p role="alert" className="text-sm font-medium text-destructive">{friendlyMessage(close.error)}</p>}
         <RadioGroup aria-label="O que aconteceu" value={outcome ?? ""} onValueChange={(value) => setOutcome(value as PlatformPaymentClosure["outcome"])}>
@@ -117,8 +119,11 @@ export function UnreleasedPayments() {
           {list.data?.items.map((item) => (
             <li key={item.id} className="break-words">
               Recebido em {formatInstant(item.receivedAt, zone, "completo")}. Código: <code>{item.id}</code>
+              {item.reason === REPLACED && (
+                <p>Pago numa página que outra já tinha substituído. A assinatura foi cancelada e o dinheiro devolvido ao cliente. Confira no painel da Stripe e encerre.</p>
+              )}
               <div className="mt-2 flex flex-wrap gap-2">
-                <ReleasePaymentButton id={item.id} />
+                {item.reason !== REPLACED && <ReleasePaymentButton id={item.id} />}
                 <Button size="sm" variant="ghost" onClick={() => setClosing(item.id)}>Encerrar</Button>
               </div>
             </li>

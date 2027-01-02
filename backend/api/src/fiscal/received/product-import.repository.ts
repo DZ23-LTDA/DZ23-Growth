@@ -40,11 +40,11 @@ export function postgresReceivedProductImportBackend(database: DatabaseService, 
       },
     },
     xml: {
-      async read(tx, scope, receivedId) {
-        if (!storage) return null;
-        const result = await tx.execute(sql`SELECT f.object_key FROM public.fiscal_document_files AS f
+      async read(scope, receivedId) {
+        if (!storage || !UUID.test(receivedId)) return null;
+        const result = await database.withTenantScope(scope, (tx) => tx.execute(sql`SELECT f.object_key FROM public.fiscal_document_files AS f
           WHERE f.tenant_id = ${scope.tenantId}::uuid AND f.company_id = ${scope.companyId}::uuid AND f.received_id = ${receivedId}::uuid AND f.kind = 'xml_recebido'
-          ORDER BY f.created_at DESC LIMIT 1`);
+          ORDER BY f.created_at DESC LIMIT 1`));
         const key = (result.rows[0] as { object_key?: string } | undefined)?.object_key;
         if (!key) return null;
         return (await storage.getObject(key)).body;
@@ -95,7 +95,7 @@ export function inMemoryReceivedProductImportBackend(options: { catalog?: InMemo
         return row ? { ...row } : null;
       },
     },
-    xml: { read: async (_tx, scope, receivedId) => xmls.get(key(scope, receivedId)) ?? null },
+    xml: { read: async (scope, receivedId) => xmls.get(key(scope, receivedId)) ?? null },
     catalog,
     imports: {
       find: async (_tx, scope, accessKey) => {

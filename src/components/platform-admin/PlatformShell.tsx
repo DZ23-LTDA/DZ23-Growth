@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, Search, ShieldCheck } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Activity, BadgeCheck, Bot, Boxes, Building2, Cog, Database, Flag, FileWarning,
+  Activity, BadgeCheck, Bot, Boxes, Building2, CirclePause, Cog, Database, Flag, FileWarning,
   Gauge, KeyRound, Layers3, Network, Puzzle, ScrollText, ShieldAlert, Store, Users2, Wallet, Webhook,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -21,7 +21,7 @@ const NAV = [
   ["usuarios", "Usuários", Users2], ["planos", "Planos", BadgeCheck],
   ["cobranca", "Cobrança", Wallet], ["integracoes", "Integrações", Puzzle],
   ["chaves-api", "Chaves de API", KeyRound], ["avisos-automaticos", "Avisos automáticos", Webhook],
-  ["servicos", "Serviços", Network], ["auditoria", "Auditoria", ScrollText],
+  ["o-que-parou", "O que parou", CirclePause], ["servicos", "Serviços", Network], ["auditoria", "Auditoria", ScrollText],
   ["registros", "Registros", FileWarning], ["saude", "Saúde", Activity],
   ["sofia", "Sofia", Bot], ["arquivos", "Arquivos", Database],
   ["memoria-ia", "Memória da IA", Layers3], ["automacao", "Automação", Flag],

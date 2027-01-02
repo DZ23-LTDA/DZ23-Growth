@@ -5,6 +5,7 @@ import { FiscalArchiveService, postgresFiscalArchiveBackend } from '../fiscal/ar
 import { planStorageQuota } from '../billing/index.js';
 import { requireRecordAccess } from '../access-control/record-access.js';
 import { canViewAllOf, requireAccess } from '../access-control/require-access.js';
+import { listPageQuerySchema, pageOf, rowWindow } from '../core/list-page.js';
 import { successResponse } from '../core/responses.js';
 import { eraseDocumentUnlessHeld } from '../privacy/subject-requests/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
@@ -51,8 +52,10 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:read');
     await requireAccess(request, { resource: 'documents', action: 'view' });
-    const onlyMine = (await canViewAllOf(request, 'documents')) ? undefined : requireAuthentication(request).id;
-    return successResponse((await service.listDocuments(scope, onlyMine)).map(documentView), request.id);
+    const ownerId = (await canViewAllOf(request, 'documents')) ? undefined : requireAuthentication(request).id;
+    const page = listPageQuerySchema.parse(request.query);
+    const { items, meta } = pageOf(await service.listDocuments(scope, { ownerId, window: rowWindow(page) }), page);
+    return successResponse(items.map(documentView), request.id, meta);
   });
 
   app.post('/api/documents/uploads', { config: mutation }, async (request) => {
@@ -110,7 +113,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     await requireAccess(request, { resource: 'documents', action: 'delete' });
     const { documentId } = documentParamsSchema.parse(request.params);
     await requireOwnerAccess(request, 'delete', () => service.getDocument({ ...scope, documentId }), documentNotFound);
-    return successResponse(documentView(await eraseDocumentUnlessHeld(app, scope, () => service.deleteDocument({ ...scope, documentId, actorId: actor.id, requestId: request.id }))), request.id);
+    return successResponse(documentView(await eraseDocumentUnlessHeld(app, scope, (whileLocked) => service.deleteDocument({ ...scope, documentId, actorId: actor.id, requestId: request.id, whileLocked }))), request.id);
   });
 
   app.post('/api/documents/:documentId/share', { config: mutation }, async (request) => {

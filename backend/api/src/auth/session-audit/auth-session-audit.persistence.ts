@@ -2,6 +2,7 @@ import type {
   AuthSessionAuditEvent,
   AuthSessionAuditRecordInput,
   AuthSessionAuditRepository,
+  RecentUserEvents,
 } from './auth-session-audit.types.js';
 
 export type AuthSessionAuditPersistenceRecordInput = {
@@ -36,7 +37,7 @@ export type AuthSessionAuditPersistenceRow = {
 export interface AuthSessionAuditPersistenceClient {
   insertEvent(input: AuthSessionAuditPersistenceRecordInput): Promise<AuthSessionAuditPersistenceRow>;
   listBySession(sessionId: string): Promise<AuthSessionAuditPersistenceRow[]>;
-  listByUser(userId: string): Promise<AuthSessionAuditPersistenceRow[]>;
+  listByUser(userId: string, recent?: RecentUserEvents): Promise<AuthSessionAuditPersistenceRow[]>;
   listByTenant(tenantId: string): Promise<AuthSessionAuditPersistenceRow[]>;
 }
 
@@ -80,9 +81,9 @@ export class DrizzleAuthSessionAuditRepository implements AuthSessionAuditReposi
     }
   }
 
-  async listByUser(userId: string): Promise<AuthSessionAuditEvent[]> {
+  async listByUser(userId: string, recent?: RecentUserEvents): Promise<AuthSessionAuditEvent[]> {
     try {
-      return (await this.client.listByUser(userId)).map(toEvent);
+      return (await this.client.listByUser(userId, recent)).map(toEvent);
     } catch (error) {
       throw normalizeAuthSessionAuditError(error);
     }

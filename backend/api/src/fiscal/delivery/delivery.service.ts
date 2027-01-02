@@ -36,7 +36,7 @@ import type { FiscalDeliveryBackend } from './delivery.repository.js';
 import type {
   FiscalDelivery,
   FiscalDeliveryContext,
-  FiscalDeliveryDocument,
+  FiscalDeliveryDocument, FiscalDeliveryFiles,
   FiscalDeliveryKind,
   FiscalDeliveryOutcome,
   FiscalDeliveryRow,
@@ -101,6 +101,9 @@ function defaultSettings(establishmentId: string): FiscalDeliverySettings {
 
 const earliest = (a: string | null, b: string | null): string | null => (a !== null && b !== null ? (a < b ? a : b) : (a ?? b));
 const scopeOf = (ctx: FiscalScope): FiscalScope => ({ tenantId: ctx.tenantId, companyId: ctx.companyId });
+
+type PreparedDelivery = { files: { xml: NonNullable<FiscalDeliveryFiles['xml']>; pdf: FiscalDeliveryFiles['pdf'] }; recipient: string; issuerName: string };
+type Decided = { done: FiscalDeliveryResult } | { send: { id: string; document: FiscalDeliveryDocument; prepared: PreparedDelivery } };
 
 export class FiscalDeliveryService<Tx = unknown> {
   constructor(private readonly deps: FiscalDeliveryServiceDeps<Tx>) {}
@@ -173,27 +176,26 @@ export class FiscalDeliveryService<Tx = unknown> {
     if (options.to !== undefined && (explicit === null || kind === 'contador')) throw new FiscalDeliveryError('FISCAL_DELIVERY_RECIPIENT_INVALID');
     const scope = scopeOf(ctx);
 
-    return this.deps.backend.transaction(scope, async (tx) => {
+    return this.deps.backend.transactionThen<Decided, FiscalDeliveryResult>(scope, async (tx, queue) => {
       const document = await this.repository.findDocument(tx, scope, documentId, ctx.ownOnly ? ctx.actorId : undefined);
       if (!document) throw new FiscalDeliveryError('FISCAL_DELIVERY_DOCUMENT_NOT_FOUND');
-      // Trava por nota e destinatário (não só pela chave): o envio manual e o automático da mesma nota ao mesmo destinatário
-      // nunca passam juntos pela conferência abaixo (FIX-DS-B, B-03).
-      await this.repository.lock(tx, scope, `${document.id}:${kind}`);
+      // Fila por nota e destinatário (não só pela chave), até o resultado ser gravado: o envio manual e o automático da mesma nota ao mesmo
+      // destinatário nunca passam juntos pela conferência abaixo (FIX-DS-B, B-03). O canal é chamado depois do COMMIT.
+      await queue(`${document.id}:${kind}`);
       const existing = await this.repository.findDelivery(tx, scope, { documentId: document.id, kind, idempotencyKey });
       if (existing) {
         if (explicit !== null && sha256Hex(explicit.toLowerCase()) !== existing.recipientHash) throw new FiscalDeliveryError('FISCAL_DELIVERY_IDEMPOTENCY_CONFLICT');
-        return { delivery: toDeliveryView(existing), replay: true };
+        return { done: { delivery: toDeliveryView(existing), replay: true } };
       }
       // Automático: se um envio (manual ou automático) já SAIU a este destinatário, não manda de novo — vale o que saiu.
       if (trigger === 'automatico') {
         const sent = await this.repository.findSentDelivery(tx, scope, { documentId: document.id, kind });
-        if (sent) return { delivery: toDeliveryView(sent), replay: true };
+        if (sent) return { done: { delivery: toDeliveryView(sent), replay: true } };
       }
 
       const id = deterministicId(scope.tenantId, scope.companyId, document.id, kind, idempotencyKey);
-      let prepared: Awaited<ReturnType<FiscalDeliveryService<Tx>['prepare']>>;
       try {
-        prepared = await this.prepare(tx, scope, document, kind, explicit);
+        return { send: { id, document, prepared: await this.prepare(tx, scope, document, kind, explicit) } };
       } catch (error) {
         // Envio automático sem e-mail do cliente: registra "não enviado" uma vez (a rotina não fica repetindo; a pessoa reenvia à mão).
         if (trigger === 'automatico' && error instanceof FiscalDeliveryError && error.code === 'FISCAL_DELIVERY_NO_RECIPIENT') {
@@ -201,10 +203,13 @@ export class FiscalDeliveryService<Tx = unknown> {
             recipient: NO_RECIPIENT_MASK, recipientHash: EMPTY_HASH, outcome: 'nao_enviado', errorCode: error.code, channelProvider: null, providerMessageId: null,
             xmlFileId: null, pdfFileId: null, linkExpiresAt: null,
           });
-          return this.record(ctx, tx, row);
+          return { done: await this.record(ctx, tx, row) };
         }
         throw error;
       }
+    }, async (decided) => {
+      if ('done' in decided) return decided.done;
+      const { id, document, prepared } = decided.send;
 
       const expiresAt = new Date(this.deps.clock.now().getTime() + (this.deps.linkTtlHours ?? DELIVERY_LINK_TTL_HOURS) * 3_600_000);
       const link = (file: 'xml' | 'pdf') => deliveryLinkUrl(this.deps.publicBaseUrl, signDeliveryLink(this.deps.linkSecret, {
@@ -240,12 +245,12 @@ export class FiscalDeliveryService<Tx = unknown> {
         recipient: maskEmail(prepared.recipient), recipientHash: sha256Hex(prepared.recipient.toLowerCase()), outcome, errorCode, channelProvider, providerMessageId,
         xmlFileId: prepared.files.xml.id, pdfFileId: prepared.files.pdf?.id ?? null, linkExpiresAt: delivered ? expiresAt.toISOString() : null,
       });
-      return this.record(ctx, tx, row);
+      return this.deps.backend.transaction(scope, (tx) => this.record(ctx, tx, row));
     });
   }
 
   /** Confere a nota e resolve o destinatário; lança (nada é registrado) se o envio não pode sair. */
-  private async prepare(tx: Tx, scope: FiscalScope, document: FiscalDeliveryDocument, kind: FiscalDeliveryKind, explicit: string | null) {
+  private async prepare(tx: Tx, scope: FiscalScope, document: FiscalDeliveryDocument, kind: FiscalDeliveryKind, explicit: string | null): Promise<PreparedDelivery> {
     if (document.status !== AUTHORIZED) throw new FiscalDeliveryError('FISCAL_DELIVERY_NOT_AUTHORIZED');
     const files = await this.repository.storedFiles(tx, scope, document.id);
     if (!files.xml) throw new FiscalDeliveryError('FISCAL_DELIVERY_FILES_MISSING');

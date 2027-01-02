@@ -1,4 +1,4 @@
-import { and, asc, count, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { MAX_MONEY_CENTS, toCents } from '../../../shared/src/money.js';
 import { BACEN_BRAZIL, FOREIGN_TAX_ID_ABSENCE_REASONS, FOREIGN_TAX_ID_PATTERN, isBacenCountryCode } from '../../../shared/src/pais-bacen.js';
@@ -610,6 +610,14 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
   async get(scope: PartyScope, id: string): Promise<Party | null> {
     if (!UUID.test(id)) return null;
     return this.database.withTenantScope(scope, (tx) => this.readAlive(tx, scope, id, false));
+  }
+
+  async namesOf(scope: PartyScope, ids: readonly string[]): Promise<Map<string, string>> {
+    const wanted = [...new Set(ids.filter((id) => UUID.test(id)).map((id) => id.toLowerCase()))];
+    if (wanted.length === 0) return new Map();
+    return this.database.withTenantScope(scope, async (tx) => new Map((await tx.select({ id: parties.id, name: parties.name }).from(parties)
+      .where(and(eq(parties.tenantId, scope.tenantId), eq(parties.companyId, scope.companyId), inArray(parties.id, wanted), isNull(parties.deletedAt))))
+      .map((row) => [row.id, row.name])));
   }
 
   async findByDocument(scope: PartyScope, document: PartyDocument): Promise<Party | null> {

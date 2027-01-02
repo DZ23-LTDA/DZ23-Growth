@@ -447,6 +447,15 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     });
   }
 
+  async findDocuments(tx: unknown, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, DocumentAggregate>> {
+    const found = new Map<string, DocumentAggregate>();
+    for (const id of ids) {
+      const aggregate = await this.findDocument(tx, scope, id);
+      if (aggregate) found.set(aggregate.document.id, aggregate);
+    }
+    return found;
+  }
+
   async findSettlement(_tx: unknown, scope: FinanceScope, id: string): Promise<SettlementRow | null> {
     const row = isLedgerUuid(id) ? this.store(scope).settlements.get(id.toLowerCase()) : undefined;
     return row ? structuredClone(strip(row)) : null;
@@ -518,6 +527,11 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     return null;
   }
 
+  async findDocumentsByIdempotencyKey(_tx: unknown, scope: FinanceScope, keys: readonly string[]): Promise<Map<string, string>> {
+    const wanted = new Set(keys);
+    return new Map([...this.store(scope).documents.values()].flatMap((row) => (row.idempotencyKey !== null && wanted.has(row.idempotencyKey) ? [[row.idempotencyKey, row.id] as const] : [])));
+  }
+
   async listTitles(_tx: unknown, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList> {
     const { page, pageSize } = normalizeTitleFilter(filter);
     const cutoff = overdueCutoff(filter.today ?? businessToday(this.options.now?.(), await businessTimeZoneOf(this.options.setup, undefined, scope)));
@@ -538,6 +552,8 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
         !filter.dueTo || installment.dueDate <= filter.dueTo,
         !range || (document.competenceDate >= range.from && document.competenceDate <= range.to),
         !filter.partyId || document.partyId === lowerOrNull(filter.partyId),
+        !filter.partyIds || (document.partyId !== null && filter.partyIds.some((id) => id.toLowerCase() === document.partyId)),
+        !filter.openCents || (open > 0 && filter.openCents.includes(open)),
         !filter.categoryId || allocations.some((allocation) => allocation.categoryId === lowerOrNull(filter.categoryId)),
         !filter.costCenterId || allocations.some((allocation) => allocation.costCenterId === lowerOrNull(filter.costCenterId)),
         !filter.bankAccountId || installment.expectedBankAccountId === lowerOrNull(filter.bankAccountId)

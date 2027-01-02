@@ -99,16 +99,17 @@ describeWithDatabase('F4-H4: contrato F3↔F4 no PostgreSQL', () => {
   }
 
   /** Nota autorizada pela emissão da D4 (provedor dublê, simulação) e a venda dela (fiscal_document_origins). */
-  async function authorizedNote(scope: Scope, saleId: string): Promise<FiscalDocumentFact> {
+  async function authorizedNote(scope: Scope, saleId: string, totals?: FiscalDocumentV2['totals']): Promise<FiscalDocumentFact> {
     const provider = new FakeFiscalProvider();
     provider.issueScript = (_reference, type) => authorizedOutcome(type, ++seq);
     const calculations = new PostgresTaxCalculationRepository();
+    const composer = fakeComposer();
+    const composed = { ...composer, compose: async (...args: Parameters<typeof composer.compose>) => ({ ...await composer.compose(...args), ...(totals ? { totals } : {}) }) };
     const issuance = new FiscalIssuanceService({
-      backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer: fakeComposer(), calculations, providers: fakeResolver(provider),
+      backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer: composed, calculations, providers: fakeResolver(provider),
       quota: fakeQuota(), clock: { now: () => new Date('2026-12-10T15:00:00.000Z') },
       accounting: new FiscalAccountingRecorder({ calculations, timeZones: postgresEstablishmentTimeZones }),
     });
-    const composer = fakeComposer();
     const { document } = await issuance.issue({ tenantId: scope.tenantId, companyId: scope.companyId, actorId: 'dono-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined },
       { origin: { kind: 'manual', id: randomUUID() }, type: 'nfe', establishmentId: scope.establishmentId, previewHash: composer.previewHash(), idempotencyKey: `chave-f4h4-${randomUUID()}` });
     await admin.query(`INSERT INTO fiscal_document_origins (tenant_id, company_id, fiscal_document_id, origin_kind, origin_id, sales_document_id, total_cents, created_by)
@@ -273,6 +274,32 @@ describeWithDatabase('F4-H4: contrato F3↔F4 no PostgreSQL', () => {
       .toMatchObject({ code: '23514', constraint: 'fiscal_settlement_links_contract_check' });
     expect(await refusal(database.withTenantScope(companyA, (tx) => tx.execute(sql`DELETE FROM public.fiscal_settlement_links WHERE fiscal_document_id = ${fact.id}::uuid`))))
       .toMatchObject({ code: '42501' });
+  });
+
+  it('V31: a conferência usa o que o cliente paga, com CBS e IBS por fora, também quando a venda tem duas notas', async () => {
+    withheldIss = 0;
+    const saleId = randomUUID();
+    const title = await saleTitle(companyA, saleId, [100_000, 58_610]);
+    const porFora = { documentCents: 100_000, withheldCents: 0, expectedNetCents: 108_610, payableCents: 108_610 };
+    const notes = [await authorizedNote(companyA, saleId, porFora), await authorizedNote(companyA, saleId, { documentCents: 50_000, withheldCents: 0, expectedNetCents: 50_000 })];
+    const links = new PostgresSettlementLinkRepository();
+    const conferir = () => database.withTenantScope(companyA, async (tx) => {
+      const rows = [];
+      for (const note of notes) {
+        await contract.settlement.recompute(tx, companyA, note.id);
+        rows.push(...await links.listByFiscalDocument(tx, companyA, note.id));
+      }
+      return rows.map((link) => ({ nota: link.grossCents, falta: link.differenceCents, state: link.state, reason: link.reason }));
+    });
+    const receber = (index: number, principalCents: number) => database.withTenantScope(companyA, (tx) => ledger.settle(tx, API_ACTOR, companyA, {
+      installmentId: title.installments[index]!.id, paidOn: businessToday(), bankAccountId: defaultBankAccountId(companyA), method: 'pix', principalCents, fineCents: 0,
+      interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `baixa-v31-${saleId}-${index}` }));
+    await receber(0, 100_000);
+    const parcial = await conferir();
+    expect(parcial.map(({ nota, state }) => [nota, state])).toEqual([[108_610, 'pendente'], [50_000, 'pendente']]);
+    expect(parcial.reduce((sum, row) => sum + row.falta, 0)).toBe(58_610);
+    await receber(1, 58_610);
+    expect(await conferir()).toEqual([{ nota: 108_610, falta: 0, state: 'conferido', reason: null }, { nota: 50_000, falta: 0, state: 'conferido', reason: null }]);
   });
 
   it('devolução: com parcela aberta abate; o resto vira crédito do cliente (um crédito por nota de devolução)', async () => {

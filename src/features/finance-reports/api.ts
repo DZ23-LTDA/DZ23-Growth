@@ -110,7 +110,7 @@ export interface DreReport {
   /** Meses do período que continuam com o modelo de antes, porque já estavam fechados quando ele mudou. */
   closedLayoutMonths?: string[];
   /** ICMS, PIS e Cofins das notas de venda nas deduções, menos o crédito das compras. Ausente: por caixa, ou período de antes da regra. `included: false`: filtrada por centro de custo. */
-  saleTaxes?: { included: boolean; addedCents: number; months: Record<string, number>; notesCents: number; purchaseCreditCents: number; postedCents: number; salesWithoutNote: number; salesWithoutNoteByUnit?: true };
+  saleTaxes?: { included: boolean; addedCents: number; months: Record<string, number>; notesCents: number; purchaseCreditCents: number; reformCreditCents?: number; postedCents: number; salesWithoutNote: number; salesWithoutNoteByUnit?: true };
 }
 
 export interface DreParams {

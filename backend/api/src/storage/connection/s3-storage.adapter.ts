@@ -24,6 +24,8 @@ type S3SendClient = Pick<S3Client, 'send' | 'destroy'>;
 type Presigner = typeof getSignedUrl;
 
 const defaultTimeoutMs = 1_500;
+/** Prazo do apagamento inteiro, com as repetições: menor que o tempo em que o banco solta a trava de quem ficou calado (held-connection.ts). */
+const deleteTimeoutMs = 5_000;
 
 export class S3StorageAdapter implements ObjectStorageClient, SignedUrlService {
   private readonly signedUrlClient: S3SendClient;
@@ -95,7 +97,7 @@ export class S3StorageAdapter implements ObjectStorageClient, SignedUrlService {
       await this.client.send(new DeleteObjectCommand({
         Bucket: bucket,
         Key: key,
-      }));
+      }), { abortSignal: AbortSignal.timeout(deleteTimeoutMs) });
     } catch (error) {
       throw normalizeStorageError(error, 'STORAGE_UNAVAILABLE');
     }

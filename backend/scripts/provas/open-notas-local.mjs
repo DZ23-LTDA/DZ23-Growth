@@ -90,7 +90,7 @@ function grupoIbsCbs(ex) {
 /** Item de regime regular a partir de um exemplo. `extra` troca ou acrescenta campo. */
 function itemRegular(ex, { pis = 'sem', comVItem = true, vItem, ibscbs = true, cfop = '5102', extra = {} } = {}) {
   return {
-    cProd: 'SKU-1', xProd: 'Produto SINTETICO', NCM: '94036000', CFOP: cfop, uCom: 'UN', qCom_dec: '1.0000', vUnCom_cents: ex.vProd, vProd_cents: ex.vProd,
+    cProd: 'SKU-1', xProd: 'Produto SINTETICO', NCM: '94036000', CFOP: cfop, uCom: 'UN', indTot: '1', qCom_dec: '1.0000', vUnCom_cents: ex.vProd, vProd_cents: ex.vProd,
     ...(ex.vDesc ? { vDesc_cents: ex.vDesc } : {}), ...(ex.vFrete ? { vFrete_cents: ex.vFrete } : {}),
     ICMS: { orig: '0', CST: '00', modBC: '3', vBC_cents: ex.bcICMS ?? ex.vProd - (ex.vDesc ?? 0) + (ex.vFrete ?? 0), pICMS_ppm: ex.pICMS ?? 180000, vICMS_cents: ex.vICMS },
     ...PIS_COFINS[pis],
@@ -103,7 +103,7 @@ function itemRegular(ex, { pis = 'sem', comVItem = true, vItem, ibscbs = true, c
 /** Item do Simples ou do MEI, 1.000,00. `ibscbs`: null = sem o grupo; 'cst' = só CST e cClassTrib. */
 function itemSimples({ pis = 'zero', ibscbs = null, gTribSN = false, cAtivSN = null, comVItem = false, csosn = '102', cfop = '5102', cheio = false } = {}) {
   return {
-    cProd: 'SKU-1', xProd: 'Produto SINTETICO', NCM: '94036000', CFOP: cfop, uCom: 'UN', qCom_dec: '1.0000', vUnCom_cents: 100000, vProd_cents: 100000,
+    cProd: 'SKU-1', xProd: 'Produto SINTETICO', NCM: '94036000', CFOP: cfop, uCom: 'UN', indTot: '1', qCom_dec: '1.0000', vUnCom_cents: 100000, vProd_cents: 100000,
     ICMS: { orig: '0', CSOSN: csosn }, ...PIS_COFINS[pis],
     ...(ibscbs || gTribSN || cheio ? {
       IBSCBS: {
@@ -155,8 +155,8 @@ function nota({ data, modelo = 'nfe', crt = '3', uf = 'SP', itens, total = {}, p
     referencia: referencia(), ambiente: 'simulacao', calculo: calculo(), dhEmi: data.dhEmi, natOp: 'Venda SINTETICA', serie: 1, tpNF: '1', idDest: '1', finNFe: '1',
     indFinal: '1', indPres: '1',
     emitente: { cnpj: CNPJ_SINTETICO, nome: 'Empresa SINTETICA Ltda', ie: '110042490114', crt, ...ENDERECO[uf], ...emitente },
-    ...(modelo === 'nfe' ? { destinatario: { documento: '52998224725', nome: 'Cliente SINTETICO', ...ENDERECO[uf] } } : { nfce: {} }),
-    itens, total: calculado, pag: paga, ...raiz,
+    ...(modelo === 'nfe' ? { destinatario: { documento: '52998224725', nome: 'Cliente SINTETICO', indIEDest: '9', ...ENDERECO[uf] } } : { nfce: {} }),
+    itens, total: calculado, transp: { modFrete: '9' }, pag: paga, ...raiz,
   };
 }
 
@@ -441,8 +441,14 @@ def testar_trava():
     print(json.dumps(saida, ensure_ascii=False))
 
 
-def certificado(destino):
+def certificado(destino, relogio):
+    from datetime import datetime
+
+    import time_machine
     from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, pkcs12
+
+    # O certificado nasce no relogio do primeiro caso: gerado no dia de hoje, ainda nao valeria nele.
+    time_machine.travel(datetime.fromisoformat(relogio), tick=True).start()
     from tests.icp_sintetica import PADRAO, chave_rsa
 
     chave = chave_rsa()
@@ -673,7 +679,7 @@ class Prova {
     const furos = Object.entries(this.trava).filter(([, v]) => v !== 'bloqueado');
     if (furos.length) throw new Error(`A trava de rede não segurou tudo; nada foi rodado: ${JSON.stringify(furos)}`);
     writeFileSync(this.logRede, '');
-    this.py('certificado', this.o.pasta);
+    this.py('certificado', this.o.pasta, DATAS.d2026.relogio);
     this.ambiente.CERTIFICADO_RAIZES_SINTETICAS_PEM = readFileSync(path.join(this.o.pasta, 'raiz.pem'), 'ascii');
     this.py('migrar');
   }
@@ -733,6 +739,8 @@ class Prova {
     await this.exigir('POST', '/v1/me/certificados', a1);
     await this.exigir('PUT', '/v1/me/config-fiscal', {
       municipio_ibge: '3550308', uf: 'SP', ambiente: 'homologacao', codigo_tributacao_nacional: '010701', serie_dps: '1', aliquota_iss: 0.05,
+      // O emissor exige o regime declarado; estes são os valores que ele presumia na linha de base.
+      regime_tributario: 1, simples_nacional: true,
     });
     this.versao = await this.exigir('GET', '/v2/version');
     this.capacidades = await this.exigir('GET', '/v2/capacidades');
@@ -811,7 +819,7 @@ class Prova {
     // Corpo mínimo do MDF-e de carga própria e da DC-e de pessoa física, no vocabulário do emissor. Sem CBS nem IBS (R-27-14).
     const chaveCarga = this.chaves.simples;
     const mdfe = {
-      referencia: referencia(), ambiente: 'simulacao', calculo: calculo(), serie: 1, emitente: { cnpj: CNPJ_SINTETICO, nome: 'EMPRESA SINTETICA', ie: '110042490114', municipio_ibge: '3550308', municipio: 'SAO PAULO', uf: 'SP' },
+      referencia: referencia(), ambiente: 'simulacao', calculo: calculo(), serie: 1, emitente: { cnpj: CNPJ_SINTETICO, nome: 'EMPRESA SINTETICA', ie: '110042490114', logradouro: 'RUA SINTETICA', numero: '10', bairro: 'CENTRO', municipio_ibge: '3550308', municipio: 'SAO PAULO', uf: 'SP' },
       uf_inicio: 'SP', uf_fim: 'SP', municipios_carregamento: [{ codigo_ibge: '3550308', nome: 'SAO PAULO' }], valor_carga: '1000.00', peso: '10.00', data_emissao: data.dhEmi.slice(0, 19),
       descargas: [{ codigo_ibge: '3509502', nome: 'CAMPINAS', chaves_nfe: [chaveCarga] }], tipo_emitente: '2',
       modal_rodoviario: { veiculo_tracao: { placa: 'ABC1D23', tara: 8500, tipo_rodado: '01', tipo_carroceria: '02', condutores: [{ nome: 'CONDUTOR SINTETICO', cpf: '52998224725' }] } },
@@ -842,7 +850,11 @@ class Prova {
       mode: 'simulador', baseUrl: this.url, timeoutMs: 60_000,
       fetch: async (url, init) => {
         conferirEndereco(String(url));
-        const r = await semEstourarACota(() => fetch(url, init));
+        const r = await semEstourarACota(() => fetch(url, init).catch((e) => {
+          // Conexão guardada que o emissor já fechou por ociosidade: nada foi lido do outro lado, e a prova pede de novo uma vez.
+          if (e.cause?.code !== 'ECONNRESET') throw e;
+          return fetch(url, init);
+        }));
         const texto = await r.clone().text();
         let json = null;
         try { json = JSON.parse(texto); } catch { /* sem JSON */ }

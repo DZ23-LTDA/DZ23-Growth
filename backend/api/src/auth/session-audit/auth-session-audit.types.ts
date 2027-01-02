@@ -37,6 +37,9 @@ export type AuthSessionAuditEvent = {
   createdAt: string;
 };
 
+/** Os `limit` mais novos destas ações, do inquilino pedido ou sem inquilino. */
+export type RecentUserEvents = { tenantId: string; actions: readonly AuthSessionAuditAction[]; limit: number };
+
 export type AuthSessionAuditRecordInput = Omit<AuthSessionAuditEvent, 'id' | 'createdAt'> & {
   createdAt?: string;
 };
@@ -44,7 +47,8 @@ export type AuthSessionAuditRecordInput = Omit<AuthSessionAuditEvent, 'id' | 'cr
 export interface AuthSessionAuditRepository {
   record(event: AuthSessionAuditRecordInput): Promise<AuthSessionAuditEvent>;
   listBySession(sessionId: string): Promise<AuthSessionAuditEvent[]>;
-  listByUser(userId: string): Promise<AuthSessionAuditEvent[]>;
+  /** Com `recent`, só os mais novos que interessam, filtrados e cortados no banco. */
+  listByUser(userId: string, recent?: RecentUserEvents): Promise<AuthSessionAuditEvent[]>;
   listByTenant(tenantId: string): Promise<AuthSessionAuditEvent[]>;
   listEvents?(): Promise<AuthSessionAuditEvent[]>;
   listCriticalEvents?(): Promise<AuthSessionAuditEvent[]>;

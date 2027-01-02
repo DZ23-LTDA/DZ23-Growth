@@ -113,22 +113,28 @@ export async function findOrphans(admin: Client, storage: Pick<StorageService, '
 
 export interface OrphanRemoval { removed: number; ownedNow: number; inConversation: number; held: number; failed: number }
 /**
- * Apaga os da lista que continuam sem dono e fora de conversa, um a um: a conferência e o pedido ao armazenamento ficam na mesma transação, com a
- * trava dos processos. Com processo aberto na empresa nada dela sai: não dá para saber de quem é cada arquivo.
+ * Apaga os da lista que continuam sem dono e fora de conversa, um a um: a conferência numa transação, o pedido ao armazenamento depois dela, com a
+ * trava dos processos na mão até ele responder. Com processo aberto na empresa nada dela sai: não dá para saber de quem é cada arquivo.
  */
 export async function removeOrphans(admin: Client, storage: Pick<StorageService, 'deleteObject'>, listed: readonly StoredObjectKey[]): Promise<OrphanRemoval> {
   const result: OrphanRemoval = { removed: 0, ownedNow: 0, inConversation: 0, held: 0, failed: 0 };
   for (const object of listed) {
-    result[await inCompany(admin, object, async (): Promise<keyof OrphanRemoval> => {
+    const holdKey = `dz23:legal_holds:${object.tenantId}:${object.companyId}`;
+    const checked = await inCompany(admin, object, async (): Promise<'free' | keyof OrphanRemoval> => {
       // A mesma trava de `lockLegalHolds`: processo registrado agora espera, e o já registrado aparece.
-      await admin.query('SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))', [`dz23:legal_holds:${object.tenantId}:${object.companyId}`]);
+      await admin.query('SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))', [holdKey]);
       const { orphans, cited } = await looseAmong(admin, [object]);
       if (cited.length > 0) return 'inConversation';
       if (orphans.length === 0) return 'ownedNow';
       if (((await admin.query('SELECT 1 FROM public.privacy_legal_holds WHERE tenant_id = $1 AND company_id = $2 AND released_at IS NULL LIMIT 1', [object.tenantId, object.companyId])).rowCount ?? 0) > 0) return 'held';
-      // Falhou: continua na lista, e repetir o comando tenta de novo.
-      return storage.deleteObject(object.key).then(() => 'removed' as const, () => 'failed' as const);
-    })] += 1;
+      // A trava passa para a conexão: continua valendo depois da transação, até o armazenamento responder.
+      await admin.query('SELECT pg_catalog.pg_advisory_lock_shared(pg_catalog.hashtextextended($1, 0))', [holdKey]);
+      return 'free';
+    });
+    // Falhou: continua na lista, e repetir o comando tenta de novo.
+    const outcome = checked !== 'free' ? checked : await storage.deleteObject(object.key).then(() => 'removed' as const, () => 'failed' as const)
+      .finally(() => admin.query('SELECT pg_catalog.pg_advisory_unlock_shared(pg_catalog.hashtextextended($1, 0))', [holdKey]));
+    result[outcome] += 1;
   }
   return result;
 }

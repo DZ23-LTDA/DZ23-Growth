@@ -1,9 +1,10 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne } from 'drizzle-orm';
 
 import { documentAuditEvents, documentShares, documentUploadSessions, tenantDocuments } from './document.schema.js';
 
 import type { DocumentRepository } from './document.repository.js';
 import type { DocumentAuditEvent, DocumentScope, DocumentShare, DocumentUploadSession, TenantDocument } from './document.types.js';
+import type { RowWindow } from '../core/list-page.js';
 import type { DatabaseService } from '../database/index.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/index.js';
 
@@ -56,8 +57,11 @@ export class DrizzleDocumentRepository implements DocumentRepository {
     return rows[0] ? documentFromRow(rows[0]) : undefined;
   }
 
-  async listDocuments(scope: DocumentScope, ownerId?: string) {
-    const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(tenantDocuments).where(and(eq(tenantDocuments.tenantId, scope.tenantId), eq(tenantDocuments.companyId, scope.companyId), ...(ownerId === undefined ? [] : [eq(tenantDocuments.createdBy, ownerId)]))).orderBy(desc(tenantDocuments.createdAt)));
+  async listDocuments(scope: DocumentScope, { ownerId, window }: { ownerId?: string | undefined; window?: RowWindow | undefined } = {}) {
+    const rows = await this.database.withTenantScope(scope, (tx) => {
+      const documents = tx.select().from(tenantDocuments).where(and(eq(tenantDocuments.tenantId, scope.tenantId), eq(tenantDocuments.companyId, scope.companyId), ne(tenantDocuments.status, 'deleted'), ...(ownerId === undefined ? [] : [eq(tenantDocuments.createdBy, ownerId)]))).orderBy(desc(tenantDocuments.createdAt), desc(tenantDocuments.id));
+      return window ? documents.limit(window.limit).offset(window.offset) : documents;
+    });
     return rows.filter((row) => row.status !== 'deleted').map(documentFromRow);
   }
 

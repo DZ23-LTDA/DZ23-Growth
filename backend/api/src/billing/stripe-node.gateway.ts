@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 
 import { TRIAL_DAYS } from '../../../shared/src/plan-matrix.js';
 import { disputeBlocks, disputeSettled } from './payment-movements.js';
+import { STRIPE_API_VERSION } from './stripe-api-version.js';
 import { StripePlanChange } from './stripe-plan-change.js';
 import { CUSTOMER_CANCEL_KEY, RENEWAL_STOP_KEY, RENEWAL_STOP_PENDING, isPendingServerStop, isServerStop } from './stripe-renewal-marks.js';
 import { invoicePeriodEnd, invoiceSubscriptionId, paidInvoice, stripeSubscriptionSnapshot, subscriptionStatusFromStripe } from './stripe-subscription-snapshot.js';
@@ -20,19 +21,12 @@ import type { BillingRepository } from './repositories/index.js';
 import type { BillingCheckoutGateway, CheckoutEventState, CheckoutSessionState, ConfirmedCancellation, ResolvedPaymentSubscription } from './billing.gateway.js';
 import type { StripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 
-/**
- * Versão da API Stripe fixada no cliente (F0-D6c): a mesma do SDK instalado
- * (stripe@22). O formato lido (período nos itens da assinatura, assinatura da
- * fatura em parent.subscription_details) é o desta versão; trocar o SDK exige
- * conferir o changelog e o teste billing-d6c-trial-invoice.
- */
-export const STRIPE_API_VERSION = '2026-06-24.dahlia' as const;
-
 export type StripeNodeBillingGatewayOptions = {
   secretKey: string;
   repository: BillingRepository;
 };
 
+const EVENT_READ_MS = 10_000;
 const LOCKED_CALLS_MS = 10_000;
 /**
  * Chamadas feitas com a assinatura travada (e uma conexão do banco presa): 10 segundos somados, sem repetição da biblioteca. Estourou, erro:
@@ -193,6 +187,16 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     return stripeSubscriptionSnapshot(subscription as unknown as Record<string, unknown>);
   }
 
+  /** Um aviso pelo código, para processar de novo. undefined = a Stripe não o tem mais (ela guarda 30 dias). */
+  async retrieveEvent(stripeEventId: string): Promise<unknown> {
+    try {
+      return await this.stripe.events.retrieve(stripeEventId, {}, { timeout: EVENT_READ_MS, maxNetworkRetries: 0 });
+    } catch (error) {
+      if ((error as { code?: unknown }).code === 'resource_missing') return undefined;
+      throw new StripeNodeGatewayError('STRIPE_EVENT_READ_FAILED', 'Stripe did not answer the event read.', 503);
+    }
+  }
+
   /**
    * Na versão dahlia a cobrança não traz mais a fatura; o caminho é pagamento → InvoicePayment → fatura →
    * assinatura. Contestação e estorno chegam com o payment_intent; sem ele, a cobrança é lida para achá-lo.
@@ -344,6 +348,23 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     await this.stripe.checkout.sessions.expire(checkoutSessionId, {}, lockedCallOptions()());
   }
 
+  async undoCheckout({ checkoutSessionId, stripeSubscriptionId }: { checkoutSessionId: string; stripeSubscriptionId: string }): Promise<void> {
+    await this.cancelSubscription(stripeSubscriptionId, { atPeriodEnd: false });
+    const options = lockedCallOptions();
+    const session = await found(this.stripe.checkout.sessions.retrieve(checkoutSessionId, {}, options()));
+    const invoice = typeof session?.invoice === 'string' ? session.invoice : session?.invoice?.id;
+    if (!invoice) return;
+    for (const { paymentIntentId, charge } of await this.paidCharges(invoice, options())) {
+      // Já devolvida numa tentativa anterior. Duas ao mesmo tempo: a Stripe não devolve mais do que recebeu.
+      if (charge.refunded) continue;
+      const refund = await this.stripe.refunds.create({ payment_intent: paymentIntentId },
+        { ...options(), idempotencyKey: `dz23-sessao-substituida:${paymentIntentId}:${Math.floor(Date.now() / 60_000)}` });
+      if (refund.status === 'failed' || refund.status === 'canceled') {
+        throw new StripeNodeGatewayError('STRIPE_REFUND_NOT_CONFIRMED', 'A Stripe não confirmou a devolução. Tente de novo em instantes.', 503);
+      }
+    }
+  }
+
   private async readCheckoutSession(checkoutSessionId: string, options: () => Stripe.RequestOptions, stripeEventId: string): Promise<CheckoutSessionState | undefined> {
     const session = await found(this.stripe.checkout.sessions.retrieve(checkoutSessionId, {}, options()));
     if (!session?.status) return undefined;
@@ -364,12 +385,14 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
 
   /** Todas as cobranças pagas da fatura foram devolvidas por inteiro. */
   private async invoiceRefunded(invoice: string, options: Stripe.RequestOptions): Promise<boolean> {
+    const charges = await this.paidCharges(invoice, options);
+    return charges.length > 0 && charges.every(({ charge }) => charge.refunded);
+  }
+
+  private async paidCharges(invoice: string, options: Stripe.RequestOptions): Promise<Array<{ paymentIntentId: string; charge: Stripe.Charge }>> {
     const payments = await this.stripe.invoicePayments.list({ invoice, status: 'paid', limit: 10, expand: ['data.payment.payment_intent.latest_charge'] }, options);
-    const charges = payments.data.flatMap(({ payment }) => {
-      const charge = typeof payment.payment_intent === 'object' ? payment.payment_intent?.latest_charge : undefined;
-      return charge && typeof charge === 'object' ? [charge] : [];
-    });
-    return charges.length > 0 && charges.every((charge) => charge.refunded);
+    return payments.data.flatMap(({ payment: { payment_intent: intent } }) => (
+      intent && typeof intent === 'object' && intent.latest_charge && typeof intent.latest_charge === 'object' ? [{ paymentIntentId: intent.id, charge: intent.latest_charge }] : []));
   }
 
   planChange(): StripePlanChange {

@@ -72,7 +72,8 @@ export interface ChargeContext {
  * `cobranca`). `refunded`: o provedor devolveu a tarifa (a baixa dela foi estornada). Sem registro → null.
  */
 export interface ChargeProviderFeeReader<Tx = unknown> {
-  find(tx: Tx, scope: FinanceScope, provider: string, providerChargeId: string): Promise<{ feeCents: number; refunded: boolean } | null>;
+  /** Uma resposta por cobrança pedida, na mesma ordem: a lista inteira é lida junto. */
+  find(tx: Tx, scope: FinanceScope, charges: ReadonlyArray<{ provider: string; providerChargeId: string }>): Promise<Array<{ feeCents: number; refunded: boolean } | null>>;
 }
 
 export interface ChargesBackend<Tx = unknown> {
@@ -257,13 +258,19 @@ export class ChargesService<Tx = unknown> {
   }
 
   /** F3-FIX11: tarifa e líquido da cobrança paga (na transação de quem chama). */
-  private async withFee<V extends ChargeView>(tx: Tx, scope: FinanceScope, view: V): Promise<V> {
+  private async withFees<V extends ChargeView>(tx: Tx, scope: FinanceScope, views: readonly V[]): Promise<V[]> {
     const reader = this.options.backend.providerFees;
-    if (!reader || view.status !== 'paga' || view.paidCents === null || view.providerChargeId === null) return view;
-    const fee = await reader.find(tx, scope, view.provider, view.providerChargeId);
-    if (!fee) return view;
-    const providerFeeCents = fee.refunded ? 0 : fee.feeCents;
-    return { ...view, providerFeeCents, netCents: view.paidCents - providerFeeCents };
+    const paid = views.flatMap((view) => (view.status === 'paga' && view.paidCents !== null && view.providerChargeId !== null
+      ? [{ id: view.id, provider: view.provider, providerChargeId: view.providerChargeId }] : []));
+    if (!reader || paid.length === 0) return [...views];
+    const found = await reader.find(tx, scope, paid);
+    const fees = new Map(paid.map((charge, index) => [charge.id, found[index]] as const));
+    return views.map((view) => {
+      const fee = fees.get(view.id);
+      if (!fee) return view;
+      const providerFeeCents = fee.refunded ? 0 : fee.feeCents;
+      return { ...view, providerFeeCents, netCents: view.paidCents! - providerFeeCents };
+    });
   }
 
   /* ---------------------------------------------------------------------------------- leitura */
@@ -271,18 +278,15 @@ export class ChargesService<Tx = unknown> {
   async list(scope: FinanceScope, filter: ChargeListFilter, visibility: ChargeVisibility): Promise<{ items: ChargeListItem[]; total: number; page: number; pageSize: number }> {
     return this.tx(scope, async (tx) => {
       const result = await this.repo.list(tx, scope, filter, visibility);
-      const items: ChargeListItem[] = [];
-      for (const row of result.items) {
-        items.push(await this.withFee(tx, scope, { ...this.view(row), installmentNumber: row.installmentNumber, installmentsCount: row.installmentsCount,
-          documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId }));
-      }
+      const items = await this.withFees(tx, scope, result.items.map((row): ChargeListItem => ({ ...this.view(row), installmentNumber: row.installmentNumber,
+        installmentsCount: row.installmentsCount, documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId })));
       return { items, total: result.total, page: filter.page, pageSize: filter.pageSize };
     });
   }
 
   async get(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
     const { charge } = await this.loadAuthorized(context, scope, chargeId, 'view');
-    return this.tx(scope, (tx) => this.withFee(tx, scope, this.view(charge)));
+    return this.tx(scope, async (tx) => (await this.withFees(tx, scope, [this.view(charge)]))[0]!);
   }
 
   /**

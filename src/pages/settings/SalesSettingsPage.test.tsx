@@ -77,6 +77,13 @@ describe("Configurações › Vendas (F2-G4)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("a aba de preço e impostos traz a ajuda sobre CBS e IBS (REQ-R27-047)", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<SalesSettingsPage />);
+    await user.click(screen.getByRole("tab", { name: "Preço e impostos" }));
+    expect(await screen.findByText("Ajuda: o que muda com CBS e IBS em 2027")).toBeInTheDocument();
+  });
+
   it("F2-J1: em 390 px as abas quebram linha, sem caixa de rolagem lateral", async () => {
     setViewport(390);
     renderWithClient(<SalesSettingsPage />);

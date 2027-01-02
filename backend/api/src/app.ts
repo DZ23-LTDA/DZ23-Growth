@@ -592,7 +592,10 @@ export async function buildApp(
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,
-    { requireFeature: (input) => app.billing.features.requireModuleFeature(input) },
+    {
+      requireFeature: (input) => app.billing.features.requireModuleFeature(input),
+      forRequest: (scope) => app.billing.features.moduleFeatures(scope),
+    },
     { list: (scope) => app.integrationConnections.list(scope) },
   );
   app.decorate('workspaceModuleAccess', resolvedModuleAccess);
